@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -34,10 +35,18 @@ CoverFetcher::CoverFetcher(QString cacheDirectory, HttpTransfer *transfer, QObje
 {
     if (!m_transfer)
         return;
-    // 启动整清：临时区只活一个会话，上一次进程留下的封面（含解析了但没下载的）一律清掉。
-    QDir dir(m_cacheDirectory);
-    dir.removeRecursively();
-    dir.mkpath(QStringLiteral("."));
+    // 空路径会被 QDir 当作当前目录。只清理由 stagedCoverPath 生成的封面。
+    const QDir dir(m_cacheDirectory);
+    if (!dir.isAbsolute() || dir.isRoot() || !dir.mkpath(QStringLiteral("."))) {
+        m_transfer = nullptr;
+        m_cacheDirectory.clear();
+        return;
+    }
+    const QRegularExpression coverName(QStringLiteral("^[0-9a-f]{40}\\.jpg$"));
+    for (const QString &name : dir.entryList(QDir::Files | QDir::NoSymLinks)) {
+        if (coverName.match(name).hasMatch())
+            QFile::remove(dir.filePath(name));
+    }
 
     connect(m_transfer, &HttpTransfer::finished, this, &CoverFetcher::onFinished);
 }
@@ -49,6 +58,8 @@ const QString &CoverFetcher::cacheDirectory() const
 
 QString CoverFetcher::stagedCoverPath(const QString &platform, const QString &contentId) const
 {
+    if (m_cacheDirectory.isEmpty())
+        return {};
     // 内容 ID 可能含文件系统不安全的字符，用键的 sha1 十六进制做文件名：确定、安全、可推导。
     const QByteArray key = (platform + QLatin1Char(':') + contentId).toUtf8();
     const QString name = QString::fromLatin1(

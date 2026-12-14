@@ -82,6 +82,7 @@ private slots:
     void fetchesDecodesAndScalesCoverTo320()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         transfer.script(kCoverUrl, jpegBytes(640, 360));
         CoverFetcher fetcher(cache.path(), &transfer);
@@ -101,6 +102,7 @@ private slots:
     void skipsEntriesWithoutRemoteCover()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         CoverFetcher fetcher(cache.path(), &transfer);
         QSignalSpy ready(&fetcher, &CoverFetcher::coverReady);
@@ -117,6 +119,7 @@ private slots:
     void undecodablePayloadWritesNothing()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         transfer.script(kCoverUrl, QByteArray("not-an-image"));
         CoverFetcher fetcher(cache.path(), &transfer);
@@ -132,6 +135,7 @@ private slots:
     void transferErrorIsSilent()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         transfer.scriptError(kCoverUrl, QStringLiteral("HTTP 404"));
         CoverFetcher fetcher(cache.path(), &transfer);
@@ -147,6 +151,7 @@ private slots:
     void doesNotUpscaleNarrowCover()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         transfer.script(kCoverUrl, jpegBytes(200, 120));
         CoverFetcher fetcher(cache.path(), &transfer);
@@ -158,11 +163,23 @@ private slots:
         QCOMPARE(QImage(ready.front().at(2).toString()).width(), 200);
     }
 
-    // 启动整清：上一次进程留在临时区的封面（含解析了但没下载的）构造时一律清掉。
-    void wipesCacheDirectoryOnConstruction()
+    void rejectsEmptyCacheDirectory()
+    {
+        FakeTransfer transfer;
+        CoverFetcher fetcher({}, &transfer);
+        fetcher.fetch(entryWithCover());
+        QVERIFY(transfer.requested().isEmpty());
+        QVERIFY(fetcher.stagedCoverPath("youtube", "id").isEmpty());
+    }
+
+    void removesOnlyGeneratedCoversOnConstruction()
     {
         QTemporaryDir cache;
-        const QString stale = QDir(cache.path()).filePath(QStringLiteral("stale.jpg"));
+        QVERIFY(cache.isValid());
+        const QString stale = cache.filePath(QString(40, u'a') + QStringLiteral(".jpg"));
+        QFile unrelated(cache.filePath(QStringLiteral("photo.jpg")));
+        QVERIFY(unrelated.open(QIODevice::WriteOnly));
+        unrelated.close();
         QFile file(stale);
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("old");
@@ -172,6 +189,7 @@ private slots:
         CoverFetcher fetcher(cache.path(), &transfer);
 
         QVERIFY(!QFileInfo::exists(stale));
+        QVERIFY(unrelated.exists());
         QVERIFY(QDir(cache.path()).exists());
     }
 
@@ -179,6 +197,7 @@ private slots:
     void doesNotRefetchAlreadyStagedCover()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         transfer.script(kCoverUrl, jpegBytes(640, 360));
         CoverFetcher fetcher(cache.path(), &transfer);
@@ -195,6 +214,7 @@ private slots:
     void stagedPathIsDerivedFromKey()
     {
         QTemporaryDir cache;
+        QVERIFY(cache.isValid());
         FakeTransfer transfer;
         CoverFetcher fetcher(cache.path(), &transfer);
 

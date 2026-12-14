@@ -14,7 +14,7 @@ class QTimer;
 namespace octograb {
 
 // 封面临时区的默认落点：应用缓存目录下的 covers/ 子目录（票 21，ADR-0013）。
-// 全项目唯一一处推导它。每次启动整个清空——解析了但没下载的条目封面不留孤儿账。
+// 全项目唯一一处推导它。每次启动只清理生成的封面——解析了但没下载的条目封面不留孤儿账。
 QString defaultCoverCacheDirectory();
 
 // 封面抓取器（票 21，ADR-0013）：解析结果一到就异步下载带远端 thumbnailUrl 的条目的封面，
