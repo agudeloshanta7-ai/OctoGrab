@@ -126,7 +126,7 @@ public:
                   std::optional<BackendId> backend = std::nullopt,
                   const FormatSelection &format = {});
     // 批量（spec 故事 8）：一次用户动作收下勾选的那些条目，返回真收下的那几项
-    //（没有后端接的被丢掉，不在返回值里——调用方要据此把行标成排队态，标错了就是僵尸行）。
+    //（跳过重复和没有后端接的请求）。界面须在 downloadsAccepted 时标记排队，以免覆盖同步失败。
     // 收下不等于起了进程：见 m_queued 的说明。
     QList<DownloadRequest> downloadBatch(const QList<DownloadRequest> &requests,
                                          const TierSelection &tier,
@@ -180,6 +180,8 @@ signals:
     // QML 绑不上 const 引用，条目列表要有通知才算能被界面消费。
     void resolvedEntriesChanged();
     void libraryChanged();
+    // 先创建并标记界面行，再启动可能同步失败的后端。
+    void downloadsAccepted(const QList<DownloadRequest> &requests);
     void downloadProgressed(const DownloadProgress &progress);
     // 回退穷尽之后才发。回退本身是内部过程，界面上不单独标（ui.md 状态与反馈 1）。
     void downloadFailed(const DownloadFailure &failure);
@@ -319,6 +321,7 @@ private:
     // 已暂停的尝试（v0.3 票 09）：进程已杀、.part 在临时区，恢复就是把它重新入队。
     // 会话态：不持久化，重启即散（定案 3）。
     QList<Attempt> m_paused;
+    bool m_pumping = false;
     int m_maxConcurrentDownloads = 3;
     QUrl m_pendingResolveUrl;
     QString m_resolveFailureReason;

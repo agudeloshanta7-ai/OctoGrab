@@ -1,5 +1,8 @@
 #include <QDate>
 #include <QSignalSpy>
+#include <QTemporaryDir>
+#include <core/applicationservice.h>
+#include <core/douyinadapter.h>
 #include <QUrl>
 #include <QVariant>
 
@@ -111,6 +114,7 @@ class TstEntryList : public QObject
     Q_OBJECT
 
 private slots:
+    void synchronousFailureRemainsVisible();
     void resolvedEntryBecomesARowWithDisplayTexts();
     void metadataTheBackendDidNotReportBecomesEmptyText();
     void longDurationCarriesHours();
@@ -2221,6 +2225,26 @@ void TstEntryList::pauseSupportedFollowsDisplayedBackendAndOverride()
     bareModel.setPauseCapableBackends({BackendId::YtDlp});
     bareModel.sync({candidate}, {});
     QVERIFY(!roleAt(bareModel, 0, EntryListModel::PauseSupportedRole).toBool());
+}
+
+void TstEntryList::synchronousFailureRemainsVisible()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    DouyinAdapter adapter({}, {}, temp.path());
+    ApplicationService service{MediaLibrary{temp.path()}};
+    service.addAdapter(&adapter);
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    connect(&service, &ApplicationService::downloadsAccepted, &model, &EntryListModel::markQueuedFor);
+    connect(&service, &ApplicationService::downloadFailed, &model, &EntryListModel::applyFailure);
+    QVERIFY(service.resolveUrl(QUrl("https://www.douyin.com/video/123")));
+    model.sync(service.resolvedEntries(), {});
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        QCOMPARE(service.downloadBatch(smartModeRequests(service.resolvedEntries()), {}).size(), 1);
+        QCOMPARE(roleAt(model, 0, EntryListModel::DownloadStateRole).toString(), QStringLiteral("failed"));
+        QVERIFY(!roleAt(model, 0, EntryListModel::FailureReasonRole).toString().isEmpty());
+    }
 }
 
 QTEST_GUILESS_MAIN(TstEntryList)

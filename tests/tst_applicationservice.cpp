@@ -603,6 +603,8 @@ private slots:
     void charactersWindowsRejectsAreSanitized();
     void longFieldsAreTruncatedWithinTheBaseNameBudget();
     void secondVersionOfSameContentGetsItsOwnName();
+    void duplicateAttemptsAreRejectedUntilCompletion();
+    void synchronousFailuresDrainInOrder();
     void sidecarSitsBesideMediaFileWithSameStem();
     void sidecarOmitsFieldsTheBackendDidNotReport();
     void resolvingStateSpansTheRequest();
@@ -3051,6 +3053,7 @@ void TstApplicationService::carrierRowRetiresOnlyAfterConversion()
     const FormatSelection format{ContainerFormat::Mp4, VideoCodec::Source};
     QVERIFY(seam.service.download(seam.service.resolvedEntries().first().entry, {}, std::nullopt, format));
     QCOMPARE(seam.transcoder.jobs.size(), qsizetype{1});
+    QVERIFY(!seam.service.download(candidate(), {}));
     QCOMPARE(retired.size(), 0);
     QCOMPARE(seam.service.resolvedEntries().size(), qsizetype{1});
 
@@ -4296,6 +4299,49 @@ void TstApplicationService::pausedAttemptSurvivesANewResolveBatch()
     QVERIFY(seam.service.resumeDownload(kPlatform, kContentId));
     seam.adapter.completeNextDownload();
     QVERIFY(seam.service.library().contains(kPlatform, kContentId));
+}
+
+void TstApplicationService::duplicateAttemptsAreRejectedUntilCompletion()
+{
+    MainSeam seam;
+    seam.adapter.scriptPauseSupport(true);
+    seam.adapter.holdDownload(true);
+    seam.service.setMaxConcurrentDownloads(1);
+    const auto first = candidate();
+    const auto second = candidate(kTitle, kAuthor, QStringLiteral("second"));
+    seam.adapter.scriptResolution({first});
+    const auto batch = requestsFor({first, first, second});
+    QCOMPARE(seam.service.downloadBatch(batch, {}).size(), 2);
+    QVERIFY(seam.service.resolveUrl(kYouTubeUrl));
+    QVERIFY(seam.service.downloadBatch(smartModeRequests(seam.service.resolvedEntries()), {}).isEmpty());
+    QVERIFY(!seam.service.download(second, {}));
+    QCOMPARE(seam.adapter.startedDownloads(), 1);
+    QVERIFY(seam.service.pauseDownload(first.platform, first.contentId));
+    QVERIFY(!seam.service.download(first, {}));
+    QVERIFY(seam.service.cancelDownload(first.platform, first.contentId));
+    QVERIFY(seam.service.download(first, {}));
+    seam.adapter.completeNextDownload();
+    seam.adapter.completeNextDownload();
+    QVERIFY(seam.service.download(first, {}));
+}
+
+void TstApplicationService::synchronousFailuresDrainInOrder()
+{
+    MainSeam seam;
+    seam.adapter.scriptDownloadFailure(QStringLiteral("failed"));
+    seam.service.setMaxConcurrentDownloads(1);
+    QList<MediaEntry> batch;
+    for (int i = 0; i < 256; ++i)
+        batch.append(candidate(kTitle, kAuthor, QString::number(i)));
+
+    // 若在前一次失败回调内递归泵队列，后面接入的观察者会先看到末项。
+    QStringList failures;
+    connect(&seam.adapter, &BackendAdapter::downloadFailed, this,
+            [&](const DownloadFailure &failure) { failures.append(failure.contentId); });
+    QCOMPARE(seam.service.downloadBatch(requestsFor(batch), {}).size(), batch.size());
+    QCOMPARE(failures.size(), batch.size());
+    for (qsizetype i = 0; i < batch.size(); ++i)
+        QCOMPARE(failures.at(i), batch.at(i).contentId);
 }
 
 QTEST_GUILESS_MAIN(TstApplicationService)

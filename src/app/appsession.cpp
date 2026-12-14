@@ -329,6 +329,7 @@ AppSession::AppSession(QObject *parent)
             &ApplicationService::downloadProgressed,
             &m_model,
             &EntryListModel::applyProgress);
+    connect(&m_service, &ApplicationService::downloadsAccepted, this, &AppSession::enqueueAccepted);
     // 回退穷尽之后才会到这里：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级）。
     connect(&m_service, &ApplicationService::downloadFailed, &m_model, &EntryListModel::applyFailure);
     // 暂停/恢复/取消三态（v0.3 票 09）：只住主列表（在飞与暂停的行都在那边，批次是纯挑选面）。
@@ -898,13 +899,7 @@ bool AppSession::download(int row)
     dispatched.pinTierFormats = pinFormatsFor(dispatched);
     // 用户在出处那一格换选过后端就照他选的走（覆盖）；没换选、或这一行压根没有候选
     // （已入库的条目）就交给服务层按路由表决定。
-    if (!m_service.download(dispatched, m_tier, m_model.backendChoiceAt(row), m_format))
-        return false;
-
-    // 排队态而不是下载态：服务层有并发上限，这一条可能还在等名额。
-    // 进度事件一到，行自己会提成下载中。
-    m_model.markQueued(row);
-    return true;
+    return m_service.download(dispatched, m_tier, m_model.backendChoiceAt(row), m_format);
 }
 
 bool AppSession::pauseDownload(int row)
@@ -953,16 +948,11 @@ bool AppSession::downloadSelected()
         request.entry.requestedAudioFormat = audioFormatFor(request.entry);
     }
 
-    const QList<DownloadRequest> accepted = m_service.downloadBatch(requests, m_tier, m_format);
-    if (accepted.isEmpty()) {
-        // 一条都没收下：这些链接没有后端接得了。行还挂着勾选，用户能改完再点一次。
-        setNotice(QStringLiteral("这批条目一条都没能开始下载。检查它们指向的平台是否受支持。"));
+    setNotice(QString());
+    if (m_service.downloadBatch(requests, m_tier, m_format).isEmpty()) {
+        setNotice(QStringLiteral("没有新增下载。请检查任务是否已在队列中或缺少可用后端。"));
         return false;
     }
-
-    // 入队的行离开窗口、移回主列表（票 18）：进度 / 失败 / 重试全走主列表既有状态。
-    enqueueAccepted(accepted);
-    setNotice(QString());
     return true;
 }
 
@@ -975,11 +965,7 @@ bool AppSession::downloadBatchRow(int row)
     dispatched.pinTierFormats = pinFormatsFor(dispatched);
     dispatched.requestedSubtitles = subtitleRequestsFor(dispatched);
     dispatched.requestedAudioFormat = audioFormatFor(dispatched);
-    if (!m_service.download(dispatched, m_tier, m_batchModel.backendChoiceAt(row), m_format))
-        return false;
-
-    enqueueAccepted({DownloadRequest{dispatched}});
-    return true;
+    return m_service.download(dispatched, m_tier, m_batchModel.backendChoiceAt(row), m_format);
 }
 
 void AppSession::enqueueAccepted(const QList<DownloadRequest> &accepted)
@@ -2358,17 +2344,7 @@ void AppSession::maybeSmartModeDownload()
 
     // backend 传 nullopt：自动入队时还没有行，也就没有「覆盖」可言，由服务层按路由表决定
     //（抖音单条于是落到专用后端上，出处徽章显示 douyin-downloader）。档位取工具条上的当前选择。
-    const QList<DownloadRequest> accepted = m_service.downloadBatch(requests, m_tier, m_format);
-    // 收不下（没有后端接）就什么都不记：行留在原处（窗口或主列表），用户还能手动下。
-    if (accepted.isEmpty())
-        return;
-
-    // 被领走的行移进主列表（票 18）；载体行不记——takeEntries 内部跳过 urlOnly，
-    // 它住在 resolvedEntries 里，run 结束时由服务层的退役信号收走（票 17）。
-    takeEntries(accepted);
-    syncModels();
-    // 界面不为自动下载加任何额外说明：那行直接进排队态，失败走现有失败态（票 16 的 E1）。
-    m_model.markQueuedFor(accepted);
+    m_service.downloadBatch(requests, m_tier, m_format);
 }
 
 void AppSession::syncModels()

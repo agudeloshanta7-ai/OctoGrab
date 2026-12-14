@@ -10,6 +10,8 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSet>
+#include <QScopedValueRollback>
+#include <utility>
 
 #include <core/platform.h>
 
@@ -649,13 +651,29 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                                                         const TierSelection &tier,
                                                         const FormatSelection &format)
 {
+    // 同一平台和内容 ID 共用进度、临时文件和取消句柄。只排除尚未结束的任务，
+    // 用户在入库之后仍可选择其它档位或后端重新下载。
+    QSet<QString> busy;
+    for (const auto *attempts : {&m_running, &m_queued, &m_paused}) {
+        for (const Attempt &attempt : std::as_const(*attempts))
+            busy.insert(dedupeKey(attempt.entry));
+    }
+    for (const PendingRun &run : std::as_const(m_pendingRuns))
+        busy.insert(dedupeKey(run.platform, run.contentId));
+
     QList<DownloadRequest> accepted;
     for (const DownloadRequest &request : requests) {
+        const QString key = dedupeKey(request.entry);
+        if (busy.contains(key))
+            continue;
         if (BackendAdapter *adapter = adapterForEntry(request.entry, request.backend)) {
             m_queued.append(Attempt{adapter, request.entry, tier, format});
             accepted.append(request);
+            busy.insert(key);
         }
     }
+    if (!accepted.isEmpty())
+        emit downloadsAccepted(accepted);
     // 排完再泵一次，不是每收一条泵一次：一次用户动作就是一个批次，
     // 谁先起由入队顺序决定，不由「哪一条恰好赶上还有空名额」决定。
     pumpQueue();
@@ -826,8 +844,10 @@ void ApplicationService::setMaxConcurrentDownloads(int count)
 
 void ApplicationService::pumpQueue()
 {
-    // 条件是每一轮重新算的，所以同步应答的假适配器在下载里就把完成事件发完、
-    // 并在这一句里递归回来泵一次，也不会把在飞的数量顶过上限。
+    // 同步失败时由外层循环继续派发，避免每条失败都递归进入一层。
+    if (m_pumping)
+        return;
+    QScopedValueRollback<bool> pumping(m_pumping, true);
     while (m_running.size() < m_maxConcurrentDownloads && !m_queued.isEmpty()) {
         const Attempt next = m_queued.takeFirst();
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
