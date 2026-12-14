@@ -278,3 +278,10 @@ set_tests_properties(gallery_preview PROPERTIES
 )
 
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shots")
+
+if(WIN32)
+    qt_add_executable(tst_secretsettings tst_secretsettings.cpp)
+    target_link_libraries(tst_secretsettings PRIVATE Qt6::Test octograb_core)
+    add_test(NAME tst_secretsettings COMMAND tst_secretsettings)
+    set_tests_properties(tst_secretsettings PROPERTIES ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+endif()

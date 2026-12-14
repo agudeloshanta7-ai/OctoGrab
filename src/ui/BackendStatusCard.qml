@@ -389,6 +389,7 @@ Card {
 
                 TextField {
                     id: apiKeyField
+                    echoMode: TextInput.Password
                     Layout.fillWidth: true
                     font.family: Theme.fontFamilyMono
                     font.pixelSize: Theme.fontSizeMeta

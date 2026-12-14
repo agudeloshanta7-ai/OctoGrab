@@ -17,6 +17,7 @@
 #include <core/medialibrary.h>
 #include <core/platform.h>
 #include <core/routedentry.h>
+#include <core/secretsettings.h>
 #include <core/ytdlpoutput.h>
 
 #include "tierchoices.h"
@@ -31,7 +32,7 @@ namespace {
 // 表现出来是"设置存了但重启就没了"，很难查。
 const QLatin1StringView kKeyYtdlpOverride{"backend/ytdlp/executablePath"};
 const QLatin1StringView kKeyDouyinDirectory{"backend/douyin/directory"};
-// dtk 自托管服务（票 23）：地址与 key 明文存 QSettings（照项目现有持久化，不加密）。
+// dtk 自托管服务（票 23）：地址存普通设置，key 由 Windows DPAPI 保护。
 const QLatin1StringView kKeyDtkBaseUrl{"backend/dtk/baseUrl"};
 const QLatin1StringView kKeyDtkApiKey{"backend/dtk/apiKey"};
 const QLatin1StringView kKeyLibraryDirectory{"library/directory"};
@@ -56,7 +57,7 @@ const QLatin1StringView kKeyEmbedSubtitles{"download/embedSubtitles"};
 // 旧键（票 16 的「解析后自动下载」）：只在启动迁移时读一次，读旧写新后删除。
 const QLatin1StringView kKeyAutoDownloadLegacy{"download/autoAfterResolve"};
 // 连接（v0.3 票 08）：八键住 download 组（照 audioFormat 先例）。代理类型存名字不存
-// 下标；密码明文（照 dtk key 先例，卡面注明）；限速存规范化字符串；并发存整数。
+// 下标；密码用 DPAPI 保护；限速存规范化字符串；并发存整数。
 const QLatin1StringView kKeyProxyEnabled{"download/proxyEnabled"};
 const QLatin1StringView kKeyProxyType{"download/proxyType"};
 const QLatin1StringView kKeyProxyHost{"download/proxyHost"};
@@ -115,11 +116,6 @@ QString resolvedDtkBaseUrl()
     if (!stored.isEmpty())
         return stored;
     return QStringLiteral("http://127.0.0.1:8000");
-}
-
-QString resolvedDtkApiKey()
-{
-    return storedValue(QString::fromLatin1(kKeyDtkApiKey));
 }
 
 QString resolvedYtdlpOverride()
@@ -216,7 +212,6 @@ AppSession::AppSession(QObject *parent)
       m_ytdlpOverride(resolvedYtdlpOverride()),
       m_douyinDirectory(resolvedDouyinDirectory()),
       m_dtkAddress(resolvedDtkBaseUrl()),
-      m_dtkApiKey(resolvedDtkApiKey()),
       m_provisioner(defaultBackendRoot(), &m_transfer, &m_linkProbe),
       m_adapter(QString(), QString(), stagingDirectory()),
       m_douyinAdapter(QString(), QString(), stagingDirectory()),
@@ -1326,8 +1321,12 @@ void AppSession::commitProxyPassword(const QString &password)
 {
     if (password == m_proxyPassword)
         return;
+    QSettings settings;
+    if (!writeSecret(settings, QString::fromLatin1(kKeyProxyPassword), password)) {
+        setSettingsWarning(QStringLiteral("无法安全保存代理密码。请检查 Windows 用户设置后重试。"));
+        return;
+    }
     m_proxyPassword = password;
-    storeValue(QString::fromLatin1(kKeyProxyPassword), password);
     clearProxyTest();
     applyConnectionSettings();
     emit proxyChanged();
@@ -1812,8 +1811,12 @@ void AppSession::setDtkApiKey(const QString &apiKey)
     const QString trimmed = apiKey.trimmed();
     if (trimmed == m_dtkApiKey)
         return;
+    QSettings settings;
+    if (!writeSecret(settings, QString::fromLatin1(kKeyDtkApiKey), trimmed)) {
+        setSettingsWarning(QStringLiteral("无法安全保存 API key。请检查 Windows 用户设置后重试。"));
+        return;
+    }
     m_dtkApiKey = trimmed;
-    storeValue(QString::fromLatin1(kKeyDtkApiKey), trimmed);
     m_dtkTestKey = QStringLiteral("untested");
     m_dtkTestDetail.clear();
     m_dtkVersion.clear();
@@ -2208,7 +2211,13 @@ void AppSession::loadPersistedSettings()
     }
     // 账密原样读（不修剪）：与提交侧同一条理由，真实凭证的首尾空格不被改写。
     m_proxyUser = settings.value(QString::fromLatin1(kKeyProxyUser)).toString();
-    m_proxyPassword = settings.value(QString::fromLatin1(kKeyProxyPassword)).toString();
+    const auto password = readSecret(settings, QString::fromLatin1(kKeyProxyPassword));
+    const auto apiKey = readSecret(settings, QString::fromLatin1(kKeyDtkApiKey));
+    if (!password || !apiKey)
+        setSettingsWarning(QStringLiteral("凭据读取或加密失败。请重新填写代理密码或 dtk API key。"));
+    m_proxyPassword = password.value_or(QString());
+    m_dtkApiKey = apiKey.value_or(QString()).trimmed();
+    m_dtkAdapter.setConfiguration(m_dtkAddress, m_dtkApiKey);
     m_proxyEnabled = settings.value(QString::fromLatin1(kKeyProxyEnabled), false).toBool()
                      && proxyConfigured();
     m_maxConcurrent = qBound(1, settings.value(QString::fromLatin1(kKeyMaxConcurrent), 3).toInt(), 8);

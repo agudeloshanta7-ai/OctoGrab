@@ -18,6 +18,7 @@ qt_add_library(octograb_core STATIC
     include/core/provisioning.h
     include/core/proxyprobe.h
     include/core/router.h
+    include/core/secretsettings.h
     include/core/routedentry.h
     include/core/tier.h
     include/core/thumbnailextractor.h
@@ -41,6 +42,7 @@ qt_add_library(octograb_core STATIC
     provisioning.cpp
     proxyprobe.cpp
     router.cpp
+    secretsettings.cpp
     thumbnailextractor.cpp
     wechatadapter.cpp
     wechatoutput.cpp
@@ -63,3 +65,7 @@ target_link_libraries(octograb_core
         Qt6::Network
         Qt6::Gui
 )
+
+if(WIN32)
+    target_link_libraries(octograb_core PRIVATE Crypt32)
+endif()

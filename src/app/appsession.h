@@ -426,7 +426,7 @@ public:
     Q_INVOKABLE void startDouyinCookieLogin();
     Q_INVOKABLE void setYtdlpOverride(const QString &path);
     Q_INVOKABLE void setDouyinDirectory(const QString &path);
-    // dtk 自托管服务（票 23）：地址与 key 存 QSettings 明文；测试连接打 /system/status，
+    // dtk 自托管服务（票 23）：key 用 DPAPI 加密；测试连接打 /system/status，
     // 结论由 connectionTested 异步送到状态卡。改地址/key 会把上一次测试结论清回未测试。
     Q_INVOKABLE void setDtkAddress(const QString &address);
     Q_INVOKABLE void setDtkApiKey(const QString &apiKey);
@@ -651,7 +651,7 @@ private:
 
     // ---- 连接（v0.3 票 08）----
     // 已提交的合法值（A 案：非法输入不落这里）。默认类型 SOCKS5（本地 Clash 类混合
-    // 端口最常见形态，定案 5）；账密可空 = 无鉴权，密码明文存 QSettings 照 dtk key 先例。
+    // 端口最常见形态，定案 5）；账密可空 = 无鉴权，密码用 DPAPI 加密。
     bool m_proxyEnabled = false;
     ytdlp::ProxyType m_proxyType = ytdlp::ProxyType::Socks5;
     QString m_proxyHost;

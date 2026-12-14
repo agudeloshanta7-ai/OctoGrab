@@ -661,8 +661,7 @@ Window {
                             }
 
                             HintText {
-                                text: qsTr("账号与密码可留空（无鉴权）。密码与 dtk 的 API key 一样，"
-                                           + "明文保存在本机设置里。")
+                                text: qsTr("账号和密码可留空。Windows 会为当前用户加密保存密码和 dtk API key。")
                             }
 
                             RowLayout {

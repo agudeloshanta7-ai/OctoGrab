@@ -34,7 +34,7 @@ class DtkAdapter : public BackendAdapter
 {
     Q_OBJECT
 public:
-    // 地址与 key 由设置窗给（QSettings 明文）；地址空是合法状态（还没配），动作可读失败。
+    // 地址与 key 由设置窗给；地址空是合法状态（还没配），动作可读失败。
     // 轮询间隔与两个超时留给测试注短值（照 MediaTranscoder 先例）。
     DtkAdapter(QString baseUrl,
                QString apiKey,
