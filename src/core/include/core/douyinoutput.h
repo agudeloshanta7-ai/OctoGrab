@@ -87,6 +87,7 @@ QStringList downloadArguments(const QString &douyinDirectory, const QString &con
 // 登录态两条与主页链接门禁拒绝一条是 2026-11-10 按真跑录制的 stdout 校准的（cli/main.py 启动时
 // validate_cookies 的告警、core/user_downloader.py 取不到用户信息时抛的 RuntimeError、
 // core/user_modes/base_strategy.py 的作品列表被拒文案）。
+// 2026-12-08 版 core/item_reasons.py 补齐作品级错误，入口见 ADR-0010 末次修订。
 QString failureReason(QStringView backendOutput);
 
 // 零产物的那一次 run 是不是「上游认这条链接已经在它自己的下载历史里」。

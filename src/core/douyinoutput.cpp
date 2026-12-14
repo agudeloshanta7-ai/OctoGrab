@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
+#include <QRegularExpression>
 
 #include <core/platform.h>
 
@@ -194,13 +195,33 @@ QString failureReason(QStringView backendOutput)
     //
     // 后两条锚点是 2026-11-10 真跑录制的 stdout（作者主页短链、未登录态的一次 run）：前者是
     // cli/main.py 启动时 validate_cookies 的告警，后者是 core/user_downloader.py 取不到用户信息
-    // 时抛的 RuntimeError。排在 Argus 分支之前：没登录是更根上的原因，修复入口也是同一颗按钮。
-    if (backendOutput.contains(u"LoginRequiredError") || backendOutput.contains(u"2483")
-        || backendOutput.contains(u"获取用户信息失败")
-        || backendOutput.contains(u"Cookies may be invalid or incomplete"))
-        return QStringLiteral("douyin-downloader 的登录态缺失或已过期。"
-                              "到设置里它的状态卡上点「登录 / 刷新 cookie」，再重试。");
+    // 时抛的 RuntimeError。2026-12-08 版 core/item_reasons.py 有了更具体的失败分类：
+    // 启动告警可能和作品级错误同现，只有明确的登录失败优先于作品级错误。
+    // 作品 ID 也可能包含 2483，只匹配明确的登录错误。
+    const auto login = QStringLiteral("抖音登录信息缺失或已过期。"
+                                      "请到设置里的抖音页面点「登录 / 刷新 cookie」后重试。");
+    static const QRegularExpression loginCode(
+        QStringLiteral(R"(\b(?:status_code\s*=\s*|status\s+)2483\b)"));
+    if (backendOutput.contains(u"LoginRequiredError") || loginCode.matchView(backendOutput).hasMatch()
+        || backendOutput.contains(u"登录态失效"))
+        return login;
 
+    if (backendOutput.contains(u"拒绝了本程序的请求签名"))
+        return QStringLiteral("抖音拒绝了当前后端的请求。请检查 douyin-downloader 是否有更新。");
+    if (backendOutput.contains(u"付费作品") || backendOutput.contains(u"加密视频"))
+        return QStringLiteral("该作品属于付费或加密内容。请在抖音内查看。");
+    if (backendOutput.contains(u"未返回可下载的视频地址"))
+        return QStringLiteral("这条作品没有可用的下载地址。请确认作者允许下载。");
+    if (backendOutput.contains(u"视频所有下载线路均失败") || backendOutput.contains(u"视频下载超过单条时限"))
+        return QStringLiteral("视频文件下载失败。请检查网络连接后重试。");
+    // 2026-11-10 同一次真跑录的第二句：作者主页链接的作品列表第 1 页被门禁拒绝、浏览器回补
+    // 也没补到时展示层抛这句（base_strategy.py 的 page_failure_advice）。不复用上面单条链接
+    // 那句：这一次已经站在主页链接上，劝「换作者主页链接」等于指向用户原样站着的地方。真能
+    // 走通的动作是重试——首次回补常撞在验证墙上，窗口里完成验证后再试通常就过。
+    if (backendOutput.contains(u"当前运行方式不支持该内容"))
+        return QStringLiteral("未能获取抖音作品列表。若浏览器提示验证，请完成验证后重试。");
+    if (backendOutput.contains(u"抖音日常作品没有取到详情"))
+        return QStringLiteral("未能获取抖音日常作品。请确认作品仍在有效期内且对你可见。");
     // 单条视频链接的 aweme/detail 自 2026-09-14 起被 ArgusSecurityPlugin 门禁，而签名组件
     // page_bridge 只存在于上游桌面版、CLI 恒为 None，被门禁后落回 aiohttp 恒 403
     //（2026-10-29 实测：换 cookie、把 cookie 转成 Netscape 喂 yt-dlp 都一样）。
@@ -208,18 +229,19 @@ QString failureReason(QStringView backendOutput)
     // 所以原写的那两条出路都不成立，话术照实测重写（票 17，ADR-0010）：「稍后再试」没有期限
     //（门禁是平台侧常驻且在扩张的事实），「改用 yt-dlp」是同一条同样 403。唯一实测能成的链接
     // 形状是作者主页链接——上游的浏览器兜底只接在那里（2026-10-29 实测 18/18 全成）。
-    if (backendOutput.contains(u"ArgusSecurityPlugin")
-        || backendOutput.contains(u"抖音未返回作品详情") || backendOutput.contains(u"风控"))
-        return QStringLiteral("这条链接被抖音平台拦截，两个后端都取不到。"
-                              "换作者主页链接能让 douyin-downloader 走浏览器兜底重试。");
-
-    // 2026-11-10 同一次真跑录的第二句：作者主页链接的作品列表第 1 页被门禁拒绝、浏览器回补
-    // 也没补到时展示层抛这句（base_strategy.py 的 page_failure_advice）。不复用上面单条链接
-    // 那句：这一次已经站在主页链接上，劝「换作者主页链接」等于指向用户原样站着的地方。真能
-    // 走通的动作是重试——首次回补常撞在验证墙上，窗口里完成验证后再试通常就过。
-    if (backendOutput.contains(u"当前运行方式不支持该内容"))
-        return QStringLiteral("作品列表被抖音门禁拦下，浏览器兜底这次没补到。"
-                              "再重试一次；兜底弹出的浏览器窗口里若要求验证，完成验证后再试。");
+    // 上述为票 17 当时的实测范围。新版详情失败还可能是删除或不可见，不能据此断言
+    // 两个后端均被拦截，也不建议为单条失败改投整个作者主页。
+    if (backendOutput.contains(u"抖音未返回作品详情")) {
+        if (backendOutput.contains(u"Cookies may be invalid or incomplete"))
+            return QStringLiteral("抖音未返回作品详情，登录信息可能不完整。"
+                                  "请确认作品可见且允许下载，再到设置里点「登录 / 刷新 cookie」。");
+        return QStringLiteral("抖音未返回作品详情。请在抖音中确认作品可见且允许下载。");
+    }
+    if (backendOutput.contains(u"ArgusSecurityPlugin") || backendOutput.contains(u"风控"))
+        return QStringLiteral("这次请求被抖音拦截。请在抖音内确认作品可见且允许下载。");
+    if (backendOutput.contains(u"获取用户信息失败")
+        || backendOutput.contains(u"Cookies may be invalid or incomplete"))
+        return login;
 
     return QStringLiteral("douyin-downloader 没能下完这条内容。检查它的目录与依赖是否装齐。");
 }

@@ -69,7 +69,7 @@ private slots:
     void loginExpiryPointsAtTheFix();
     void userInfoFailureFromARealRunPointsAtTheCookieLogin();
     void postListGateRejectionPointsAtRetryAndTheBrowserWindow();
-    void blockedLinkPointsAtTheAuthorPageLink();
+    void singleVideoFailuresReportTheSpecificCause();
     void skipAnchorsAreRecognisedAndEverythingElseIsNot();
     void outputWithoutAKnownAnchorGetsAGenericReason();
 
@@ -253,20 +253,28 @@ void TstDouyinAdapter::userInfoFailureFromARealRunPointsAtTheCookieLogin()
 // 只存在于上游桌面版、CLI 恒为 None，被门禁后落回 aiohttp 恒 403（2026-10-29 实测：换 cookie、
 // 把 cookie 转成 Netscape 喂 yt-dlp 都一样）。所以话术里那两条旧出路都不成立（票 17，ADR-0010）：
 // 「稍后再试」没有期限，「改用 yt-dlp」是同一条同样 403。唯一实测能成的形状是作者主页链接。
-void TstDouyinAdapter::blockedLinkPointsAtTheAuthorPageLink()
+// 以上记录限定于当时环境。新版 CLI 的作品详情失败并不唯一指向平台拦截。
+void TstDouyinAdapter::singleVideoFailuresReportTheSpecificCause()
 {
-    for (const QString &output : {QStringLiteral("抖音未返回作品详情（可能触发了风控验证）"),
-                                  QStringLiteral("blocked by ArgusSecurityPlugin")}) {
-        const QString reason = douyin::failureReason(output);
-        const QByteArray why = reason.toUtf8();
-        QVERIFY2(reason.contains(QStringLiteral("拦截")), why.constData());
-        QVERIFY2(reason.contains(QStringLiteral("作者主页链接")), why.constData());
-        // 旧话术的两条出路都实测无效，不许再出现在这一句里。
-        QVERIFY2(!reason.contains(QStringLiteral("稍后再试")), why.constData());
-        QVERIFY2(!reason.contains(QStringLiteral("yt-dlp")), why.constData());
-        // ui.md 文案格式：两句封顶，不贴后端原文。
-        QCOMPARE(reason.count(u'。'), qsizetype{2});
-    }
+    const QString warning = QStringLiteral("Cookies may be invalid or incomplete\n");
+    const QString detail = douyin::failureReason(
+        warning + QStringLiteral("抖音未返回作品详情（可能触发了风控验证，或作品已删除 / 不可见）"));
+    QVERIFY(detail.contains(QStringLiteral("作品详情")));
+    QVERIFY(detail.contains(QStringLiteral("登录")));
+    QVERIFY(!detail.contains(QStringLiteral("已过期")));
+    QVERIFY(!detail.contains(QStringLiteral("作者主页")));
+    QVERIFY(douyin::failureReason(warning + QStringLiteral("抖音拒绝了本程序的请求签名"))
+                .contains(QStringLiteral("更新")));
+    QVERIFY(douyin::failureReason(warning + QStringLiteral("付费作品未返回可下载的视频地址"))
+                .contains(QStringLiteral("付费")));
+    QVERIFY(douyin::failureReason(warning + QStringLiteral("视频所有下载线路均失败"))
+                .contains(QStringLiteral("网络")));
+    QVERIFY(douyin::failureReason(QStringLiteral("blocked by ArgusSecurityPlugin"))
+                .contains(QStringLiteral("拦截")));
+    QVERIFY(douyin::failureReason(QStringLiteral("status_code=2483")).contains("cookie"));
+    QVERIFY(!douyin::failureReason(QStringLiteral("status_code=24830")).contains("cookie"));
+    QVERIFY(!douyin::failureReason(QStringLiteral("video/74248318 抖音未返回作品详情"))
+                 .contains(QStringLiteral("已过期")));
 }
 
 // 同一次真跑录的第二句：作者主页链接的作品列表第 1 页被门禁拒绝、浏览器回补也没补到时，
@@ -640,11 +648,11 @@ void TstDouyinAdapter::blockedLinkFailsEvenThoughTheExitCodeIsZero()
 
     const DownloadFailure reported = failed.first().at(0).value<DownloadFailure>();
     QCOMPARE(reported.contentId, QStringLiteral("blocked741"));
-    // 走的是平台拦截那一条翻译，不是兜底的那一句。上游打的是中文，所以这一条也顺带盯住了
+    // 走的是作品详情那一条翻译，不是兜底的那一句。上游打的是中文，所以这一条也顺带盯住了
     // 「按 UTF-8 读它的 stdout」这件事——编码错了特征串就匹配不上，会掉进兜底话里。
     const QByteArray why = reported.reason.toUtf8();
-    QVERIFY2(reported.reason.contains(QStringLiteral("拦截")), why.constData());
-    QVERIFY2(reported.reason.contains(QStringLiteral("作者主页链接")), why.constData());
+    QVERIFY2(reported.reason.contains(QStringLiteral("作品详情")), why.constData());
+    QVERIFY2(!reported.reason.contains(QStringLiteral("作者主页链接")), why.constData());
 }
 
 QTEST_GUILESS_MAIN(TstDouyinAdapter)

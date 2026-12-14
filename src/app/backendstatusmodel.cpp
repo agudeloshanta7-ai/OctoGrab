@@ -237,7 +237,7 @@ BackendCard makeDouyinCard(const DouyinEnvironment &douyin)
     // 与目录配没配好无关。浏览器窗口是应用外的可见事件，作者主页链接跑到一半弹出来一个窗口，
     // 没预告过就会被当成出事了。
     card.routeHint = QStringLiteral("抖音链接直投本后端解析下载：作者主页链接走浏览器兜底"
-                                    "（会弹一次浏览器窗口），单条视频链接上游现状被平台拦截。");
+                                    "（会弹一次浏览器窗口），单条视频可能取不到作品详情。");
     card.versionText = douyin.upstreamVersion;
     card.pathText = douyin.directory;
     card.detailText = douyin.summary;
