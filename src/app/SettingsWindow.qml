@@ -212,7 +212,7 @@ Window {
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("在微信里要先播放、再暂停，按钮才出现。停止代理时系统代理会还原成启动前的样子。")
+                text: qsTr("在微信里播放再暂停即可看到下载按钮。停止时会尝试恢复代理设置，已安装的根证书会保留。")
                 color: Theme.fgMuted
                 font.pixelSize: Theme.fontSizeMeta
                 font.weight: Theme.fontWeightRegular

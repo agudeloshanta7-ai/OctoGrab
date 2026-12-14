@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSignalSpy>
+#include <QSettings>
 #include <QTemporaryDir>
 
 #include <QtTest>
@@ -42,6 +43,7 @@ class TstWeChatAdapter : public QObject
     Q_OBJECT
 
 private slots:
+    void restoresProxyAcrossRestarts();
     void finishedProductIsReportedWithTheMetadataInTheFileName();
     void intermediateFilesAreNotProducts();
     void aProductIsReportedOnlyOnce();
@@ -208,6 +210,69 @@ void TstWeChatAdapter::stoppingWhenNothingRunsIsNotAnError()
     adapter.stop();
     QCOMPARE(adapter.state(), ProxyState::Stopped);
     QCOMPARE(spy.count(), 0);
+}
+
+void TstWeChatAdapter::restoresProxyAcrossRestarts()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+#ifndef Q_OS_WIN
+    QSKIP("Windows DPAPI is required");
+#endif
+    QSettings system(temp.filePath("fake-system.ini"), QSettings::IniFormat);
+    const auto path = temp.filePath("backup.ini");
+    const auto address = QStringLiteral("127.0.0.1:%1").arg(wechat::kProxyPort);
+    system.setValue("ProxyEnable", 0);
+    system.setValue("ProxyServer", "old:8080");
+    {
+        QSettings backup(path, QSettings::IniFormat);
+        QVERIFY(wechat::saveProxyBackup(system, backup));
+        system.setValue("ProxyEnable", 1);
+        system.setValue("ProxyServer", address);
+        QVERIFY(!wechat::saveProxyBackup(system, backup));
+    }
+    QSettings restarted(path, QSettings::IniFormat);
+    QVERIFY(wechat::restoreProxyBackup(system, restarted));
+    QCOMPARE(system.value("ProxyEnable").toInt(), 0);
+    QCOMPARE(system.value("ProxyServer").toString(), QStringLiteral("old:8080"));
+    QVERIFY(restarted.allKeys().isEmpty());
+
+    QVERIFY(wechat::saveProxyBackup(system, restarted));
+    system.setValue("ProxyServer", "other:8081");
+    QVERIFY(wechat::restoreProxyBackup(system, restarted));
+    QCOMPARE(system.value("ProxyServer").toString(), QStringLiteral("other:8081"));
+
+    system.clear();
+    QVERIFY(wechat::saveProxyBackup(system, restarted));
+    system.setValue("ProxyServer", address);
+    system.setValue("ProxyEnable", 1);
+    QVERIFY(wechat::restoreProxyBackup(system, restarted));
+    QVERIFY(system.allKeys().isEmpty());
+
+    // 解密失败时不触碰系统值，保留备份供重试。
+    QVERIFY(wechat::saveProxyBackup(system, restarted));
+    const auto backupKey = restarted.allKeys().first();
+    restarted.setValue(backupKey, QByteArray("corrupt"));
+    system.setValue("ProxyServer", address);
+    system.setValue("ProxyEnable", 1);
+    QVERIFY(!wechat::restoreProxyBackup(system, restarted));
+    QCOMPARE(system.value("ProxyEnable").toInt(), 1);
+    QCOMPARE(system.value("ProxyServer").toString(), address);
+    QVERIFY(restarted.contains(backupKey));
+    restarted.clear();
+
+    // 没有备份时，启动检查不改代理。明确停止已接管的代理时才关闭它。
+    system.setValue("ProxyServer", address);
+    system.setValue("ProxyEnable", 1);
+    QVERIFY(wechat::restoreProxyBackup(system, restarted));
+    QCOMPARE(system.value("ProxyEnable").toInt(), 1);
+    QVERIFY(wechat::restoreProxyBackup(system, restarted, true));
+    QCOMPARE(system.value("ProxyEnable").toInt(), 0);
+    system.setValue("ProxyServer", "other:8081");
+    system.setValue("ProxyEnable", 1);
+    QVERIFY(wechat::restoreProxyBackup(system, restarted, true));
+    QCOMPARE(system.value("ProxyEnable").toInt(), 1);
+    QCOMPARE(system.value("ProxyServer").toString(), QStringLiteral("other:8081"));
 }
 
 QTEST_GUILESS_MAIN(TstWeChatAdapter)

@@ -8,6 +8,9 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkProxy>
 #include <QFileSystemWatcher>
 #include <QLibrary>
 #include <QNetworkAccessManager>
@@ -21,6 +24,7 @@
 #include <QUrl>
 
 #include <core/platform.h>
+#include <core/secretsettings.h>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -52,6 +56,8 @@ const QString kConfigFileName = QStringLiteral("config.yaml");
 const QString kCertificateFileName = QStringLiteral("octograb-root-ca.cer");
 
 const QString kDetailStopped = QStringLiteral("代理没在跑。点「启动代理」，然后到微信里播放并暂停一条视频号内容。");
+const QString kProxyBackup = QStringLiteral("backend/wechat/previousProxy");
+const QString kRestoreFailed = QStringLiteral("系统代理恢复失败。请检查 Windows 代理设置。");
 const QString kDetailStarting = QStringLiteral("正在启动代理…");
 const QString kDetailRunning =
     QStringLiteral("代理在跑（127.0.0.1:%1）。在微信里播放并暂停一条视频号内容，注入的下载按钮才会出现，"
@@ -81,7 +87,6 @@ const QString kInternetSettingsPath =
 struct SystemProxy {
     bool enabled = false;
     QString server;
-    bool hasServer = false;
 };
 
 // 系统代理就是这两个注册表值。上游也是这么设的（pkg/system/proxy_windows.go 用 reg add），
@@ -91,7 +96,6 @@ SystemProxy readSystemProxy()
     const QSettings settings(kInternetSettingsPath, QSettings::NativeFormat);
     SystemProxy proxy;
     proxy.enabled = settings.value(QStringLiteral("ProxyEnable"), 0).toInt() != 0;
-    proxy.hasServer = settings.contains(QStringLiteral("ProxyServer"));
     proxy.server = settings.value(QStringLiteral("ProxyServer")).toString();
     return proxy;
 }
@@ -110,18 +114,6 @@ void notifyProxySettingsChanged()
     constexpr DWORD kRefresh = 37;         // INTERNET_OPTION_REFRESH
     setOption(nullptr, kSettingsChanged, nullptr, 0);
     setOption(nullptr, kRefresh, nullptr, 0);
-}
-
-void writeSystemProxy(const SystemProxy &proxy)
-{
-    QSettings settings(kInternetSettingsPath, QSettings::NativeFormat);
-    settings.setValue(QStringLiteral("ProxyEnable"), proxy.enabled ? 1 : 0);
-    if (proxy.hasServer)
-        settings.setValue(QStringLiteral("ProxyServer"), proxy.server);
-    else
-        settings.remove(QStringLiteral("ProxyServer"));
-    settings.sync();
-    notifyProxySettingsChanged();
 }
 
 // 命令行里带空格的参数要引号包起来：ShellExecuteExW 收的是一整条字符串，不是一张参数表。
@@ -195,16 +187,11 @@ void runElevated(const QString &program,
 struct SystemProxy {
     bool enabled = false;
     QString server;
-    bool hasServer = false;
 };
 
 SystemProxy readSystemProxy()
 {
     return {};
-}
-
-void writeSystemProxy(const SystemProxy &)
-{
 }
 
 void runElevated(const QString &, const QStringList &, QObject *, std::function<void(const QString &)>)
@@ -214,6 +201,61 @@ void runElevated(const QString &, const QStringList &, QObject *, std::function<
 #endif
 
 } // namespace
+
+bool wechat::saveProxyBackup(QSettings &system, QSettings &backup)
+{
+    if (backup.contains(kProxyBackup))
+        return false;
+    QJsonObject original;
+    if (system.contains("ProxyEnable"))
+        original["enabled"] = system.value("ProxyEnable").toInt();
+    if (system.contains("ProxyServer"))
+        original["server"] = system.value("ProxyServer").toString();
+    if (system.status() != QSettings::NoError)
+        return false;
+    return writeSecret(backup, kProxyBackup,
+                       QString::fromUtf8(QJsonDocument(original).toJson(QJsonDocument::Compact)));
+}
+
+bool wechat::restoreProxyBackup(QSettings &system, QSettings &backup, bool stoppingActiveProxy)
+{
+    const bool hasBackup = backup.contains(kProxyBackup);
+    if (backup.status() != QSettings::NoError)
+        return false;
+    if (!hasBackup && !stoppingActiveProxy)
+        return true;
+    // 用户或其它代理程序在运行期间切换地址时，保留最新设置。
+    const QString server = system.value("ProxyServer").toString();
+    if (system.status() != QSettings::NoError)
+        return false;
+    if (server.compare(proxyAddress(), Qt::CaseInsensitive) == 0) {
+        // 旧版或外部启动的代理没有快照。仅在停止已接管的代理时关闭对应开关。
+        if (!hasBackup) {
+            system.setValue("ProxyEnable", 0);
+            system.sync();
+            return system.status() == QSettings::NoError;
+        }
+        const auto saved = readSecret(backup, kProxyBackup);
+        if (!saved)
+            return false;
+        const auto document = QJsonDocument::fromJson(saved->toUtf8());
+        if (!document.isObject())
+            return false;
+        const auto original = document.object();
+        if (original.contains("server"))
+            system.setValue("ProxyServer", original["server"].toString());
+        else
+            system.remove("ProxyServer");
+        if (original.contains("enabled"))
+            system.setValue("ProxyEnable", original["enabled"].toInt());
+        else
+            system.remove("ProxyEnable");
+        system.sync();
+        if (system.status() != QSettings::NoError)
+            return false;
+    }
+    return !hasBackup || writeSecret(backup, kProxyBackup, {});
+}
 
 WeChatAdapter::WeChatAdapter(QString executablePath,
                              QString runtimeDirectory,
@@ -292,7 +334,7 @@ bool WeChatAdapter::ownsProxyProcess() const
 
 qint64 WeChatAdapter::proxyProcessId() const
 {
-    return ownsProxyProcess() ? m_process->processId() : 0;
+    return ownsProxyProcess() ? m_process->processId() : m_recordedProcessId;
 }
 
 void WeChatAdapter::setScanInterval(int milliseconds)
@@ -330,7 +372,11 @@ void WeChatAdapter::start()
     }
 
     // 启动前记下系统代理原样：上游不保存用户原来的代理，停止时得由我们写回去。
-    snapshotSystemProxy();
+    if (!snapshotSystemProxy()) {
+        setState(ProxyState::Failed, QStringLiteral("无法备份系统代理。请检查设置或重启应用后重试。"));
+        return;
+    }
+    m_recordedProcessId = 0;
 
     ++m_requestGeneration;
     m_status = {};
@@ -363,10 +409,10 @@ void WeChatAdapter::start()
                 // 运行中自己退了（崩了、被任务管理器杀了）：系统代理还指着它，
                 // 所以要立刻复原并如实报出来，不能让界面停在"运行中"。
                 if (m_state == ProxyState::Running) {
-                    restoreSystemProxy();
                     m_healthTimer->stop();
-                    setState(ProxyState::Failed,
-                             QStringLiteral("代理进程自己退了。系统代理已经复原，可以再启动一次。"));
+                    setState(ProxyState::Failed, restoreSystemProxy()
+                                 ? QStringLiteral("代理进程已退出。可以再启动一次。")
+                                 : kRestoreFailed);
                 } else if (m_state == ProxyState::Starting) {
                     failStart(wechat::startupFailureReason(m_startupOutput));
                 }
@@ -399,19 +445,21 @@ void WeChatAdapter::start()
     // 那段时间 GUI 线程是冻住的，"启动中…"那几个字也画不出来）。
     connect(process, &QProcess::started, this, [process] { process->closeWriteChannel(); });
 
-    process->start();
     setState(ProxyState::Starting, kDetailStarting);
     m_step = StartStep::WaitApi;
     m_stepClock.start();
     m_pollTimer->start();
+    process->start();
 }
 
 void WeChatAdapter::stop()
 {
     if (m_state == ProxyState::Stopped)
         return;
-    finishStop();
-    setState(ProxyState::Stopped, kDetailStopped);
+    if (finishStop())
+        setState(ProxyState::Stopped, kDetailStopped);
+    else
+        setState(ProxyState::Failed, kRestoreFailed);
 }
 
 void WeChatAdapter::shutdown()
@@ -436,11 +484,16 @@ void WeChatAdapter::adoptIfRunning(qint64 recordedProcessId)
         reply->deleteLater();
         if (generation != m_requestGeneration || m_state != ProxyState::Stopped)
             return;
-        if (reply->error() != QNetworkReply::NoError)
+        const auto status = wechat::parseStatusResponse(reply->readAll());
+        if (reply->error() != QNetworkReply::NoError || !status.apiListening) {
+            const bool hadPid = m_recordedProcessId > 0;
+            m_recordedProcessId = 0;
+            if (!restoreSystemProxy())
+                setState(ProxyState::Failed, kRestoreFailed);
+            else if (hadPid)
+                emit stateChanged(); // 通知 AppSession 清除已失效的持久化 PID。
             return;
-        const wechat::RuntimeStatus status = wechat::parseStatusResponse(reply->readAll());
-        if (!status.apiListening)
-            return;
+        }
 
         m_status = status;
         m_healthStrikes = 0;
@@ -574,16 +627,18 @@ void WeChatAdapter::checkHealth()
         m_healthTimer->stop();
         // 接过来的那份不是我们的子进程，杀不到；系统代理照样要复原，
         // 不然整机的流量会一直指着一个死端口。
-        finishStop();
-        setState(ProxyState::Failed,
-                 QStringLiteral("代理不在跑了。系统代理已经复原，可以再启动一次。"));
+        setState(ProxyState::Failed, finishStop()
+                     ? QStringLiteral("代理不在运行。可以再启动一次。")
+                     : kRestoreFailed);
     });
 }
 
 void WeChatAdapter::ensureNetwork()
 {
-    if (!m_network)
+    if (!m_network) {
         m_network = new QNetworkAccessManager(this);
+        m_network->setProxy(QNetworkProxy::NoProxy);
+    }
 }
 
 void WeChatAdapter::requestStatus()
@@ -682,11 +737,10 @@ void WeChatAdapter::failStart(const QString &reason)
     m_step = StartStep::None;
     m_pollTimer->stop();
     // 起了一半的东西要收干净：进程可能已经设过系统代理，也可能还在阻塞等回车。
-    finishStop();
-    setState(ProxyState::Failed, reason);
+    setState(ProxyState::Failed, finishStop() ? reason : kRestoreFailed);
 }
 
-void WeChatAdapter::finishStop()
+bool WeChatAdapter::finishStop()
 {
     ++m_requestGeneration;
     m_step = StartStep::None;
@@ -718,32 +772,33 @@ void WeChatAdapter::finishStop()
         m_recordedProcessId = 0;
     }
 
-    restoreSystemProxy();
+    return restoreSystemProxy();
 }
 
-void WeChatAdapter::snapshotSystemProxy()
+bool WeChatAdapter::snapshotSystemProxy()
 {
-    const SystemProxy current = readSystemProxy();
-    m_proxySnapshot =
-        SystemProxySnapshot{true, current.enabled, current.server, current.hasServer};
+#ifdef Q_OS_WIN
+    QSettings system(kInternetSettingsPath, QSettings::NativeFormat);
+    QSettings backup;
+    return wechat::saveProxyBackup(system, backup);
+#else
+    return false;
+#endif
 }
 
-void WeChatAdapter::restoreSystemProxy()
+bool WeChatAdapter::restoreSystemProxy()
 {
-    if (m_proxySnapshot.valid) {
-        // 只还原成我们启动之前的样子：用户自己设过代理就还给他，没设过就一个值都不留。
-        writeSystemProxy(SystemProxy{m_proxySnapshot.enabled,
-                                     m_proxySnapshot.server,
-                                     m_proxySnapshot.hasServer});
-        m_proxySnapshot.valid = false;
-        return;
+#ifdef Q_OS_WIN
+    QSettings backup;
+    const bool stoppingActiveProxy = m_state == ProxyState::Running;
+    if (backup.contains(kProxyBackup) || stoppingActiveProxy) {
+        QSettings system(kInternetSettingsPath, QSettings::NativeFormat);
+        if (!wechat::restoreProxyBackup(system, backup, stoppingActiveProxy))
+            return false;
+        notifyProxySettingsChanged();
     }
-
-    // 没有快照（接过来的那份代理不是我们启的）：只把它指着我们的那一条关掉，
-    // 用户自己的代理一个字都不碰。
-    const SystemProxy current = readSystemProxy();
-    if (current.enabled && current.server.compare(proxyAddress(), Qt::CaseInsensitive) == 0)
-        writeSystemProxy(SystemProxy{});
+#endif
+    return true;
 }
 
 void WeChatAdapter::scheduleScan()

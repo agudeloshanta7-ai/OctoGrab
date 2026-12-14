@@ -395,7 +395,7 @@ AppSession::AppSession(QObject *parent)
     // 下一次起来还要能按它把那个进程收掉（接过来的代理不是我们的子进程，杀不到）。
     connect(&m_wechat, &WeChatAdapter::stateChanged, this, [this] {
         const ProxyState state = m_wechat.state();
-        // pid 只在"我们真起了一个进程"时记；进程一不在就清掉，
+        // 仅在运行时保留自己启动或接管时继承的 pid，进程一不在就清掉，
         // 留一个死 pid 会让下一次启动去 taskkill 一个被复用了的无辜进程。
         if (state == ProxyState::Running && m_wechat.proxyProcessId() > 0)
             storeValue(QString::fromLatin1(kKeyWeChatProxyPid),
@@ -1969,7 +1969,8 @@ void AppSession::stopWeChatProxy()
         return;
 
     m_wechat.stop();
-    setSettingsNotice(QStringLiteral("代理停了，系统代理已经还原成启动之前的样子。"));
+    if (m_wechat.state() == ProxyState::Stopped)
+        setSettingsNotice(QStringLiteral("代理已停止。"));
 }
 
 void AppSession::refreshBackends()

@@ -13,8 +13,15 @@ class QFileSystemWatcher;
 class QNetworkAccessManager;
 class QProcess;
 class QTimer;
+class QSettings;
 
 namespace octograb {
+
+namespace wechat {
+// system 是当前用户的 Internet Settings，backup 在应用设置中跨进程保存。
+bool saveProxyBackup(QSettings &system, QSettings &backup);
+bool restoreProxyBackup(QSettings &system, QSettings &backup, bool stoppingActiveProxy = false);
+} // namespace wechat
 
 // 代理的运行状态。取值就是界面上要区分的几种，不多也不少：
 // Starting 与 Running 分开（起代理要几秒，那段中间态显示成"已停止"就是在撒谎）；
@@ -130,12 +137,12 @@ private:
     void requestEnableSystemProxy();
     void installCertificate(const QString &pem);
     void failStart(const QString &reason);
-    void finishStop();
+    bool finishStop();
     // 系统代理的快照与复原（Windows 注册表 HKCU\...\Internet Settings）。
     // 上游只把 ProxyEnable 置 0、把 ProxyServer 字符串留着，也不保存用户原来的代理，
     // 所以这两件事由我们做：启动前记下原样，停止后写回去。
-    void snapshotSystemProxy();
-    void restoreSystemProxy();
+    bool snapshotSystemProxy();
+    bool restoreSystemProxy();
 
     void scheduleScan();
     void scan();
@@ -169,17 +176,6 @@ private:
     bool m_certificateInstalled = false;
     QString m_startupOutput;
     qint64 m_recordedProcessId = 0;
-
-    // 启动前记下的系统代理原样（Windows 注册表 HKCU\...\Internet Settings 的两个值）。
-    // 上游只把 ProxyEnable 置 0、把 ProxyServer 字符串留着，也不保存用户原来的代理，
-    // 所以"恢复干净"由我们做：停止时把这两个值写回这里记的样子。
-    struct SystemProxySnapshot {
-        bool valid = false;
-        bool enabled = false;
-        QString server;
-        bool hasServer = false;
-    };
-    SystemProxySnapshot m_proxySnapshot;
 
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_scanTimer = nullptr;
