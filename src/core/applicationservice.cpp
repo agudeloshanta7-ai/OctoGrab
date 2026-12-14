@@ -261,7 +261,6 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
                 // 条目候选是适配器从产物本身认出来的（没有解析那一步），所以这里不再去
                 // 已解析的列表里找它。入库走与 URL 下载同一条接缝（票 22）：要转换的先进
                 // 转换队列，格式取当前全局选择（微信路没有「收下」那一刻，产物到达即快照）。
-                // 入库失败只留一条日志：文件还在临时区里，下一次启动会重扫一遍再给一次机会。
                 const int runId = newRun(artifact.entry.platform, artifact.entry.contentId, false, 1);
                 beginIngest(artifact.entry,
                             artifact.stagedFilePath,
@@ -466,7 +465,7 @@ int ApplicationService::newRun(const QString &platform,
                                int total)
 {
     const int runId = m_nextRunId++;
-    m_pendingRuns.insert(runId, PendingRun{platform, contentId, carrierRow, total, total, false});
+    m_pendingRuns.insert(runId, PendingRun{platform, contentId, carrierRow, total, total, 0});
     return runId;
 }
 
@@ -560,7 +559,7 @@ void ApplicationService::ingestArtifact(const MediaEntry &entry,
     // 临时区有封面就转正、没有就抽首帧，落盘后再刷新那一行。
     if (const auto ingested = m_library.ingest(entry, stagedFilePath, provenance, subtitleFiles)) {
         queueThumbnailFor(*ingested);
-        m_pendingRuns[runId].anyIngested = true;
+        ++m_pendingRuns[runId].ingested;
     } else {
         qWarning() << "产物没能入库:" << stagedFilePath;
     }
@@ -572,6 +571,16 @@ void ApplicationService::finalizeRun(int runId)
 {
     const PendingRun run = m_pendingRuns.take(runId);
 
+    const bool succeeded = run.ingested > 0;
+    if (run.ingested < run.total) {
+        const QString reason = QStringLiteral("%1 个文件未能入库。请检查保存目录权限和剩余空间。")
+                                   .arg(run.total - run.ingested);
+        if (!succeeded)
+            emit downloadFailed({run.platform, run.contentId, reason});
+        // 微信没有下载行，批量直投也可能仅有部分文件失败。
+        emit ingestFailed(reason);
+    }
+
     // 直投的载体行在 run 结束时消失（票 17，ADR-0010）：产物各有各的内容 ID，
     // 没有一个是载体行自己的，所以它不会被任何库行吸收（票 05 的吸收靠去重键相同），
     // 留着就是一条永远停在「待下载」的僵尸行。常规后端的产物就是那一条本身，
@@ -579,22 +588,24 @@ void ApplicationService::finalizeRun(int runId)
     //
     // 产物一个都没入库时不收：那次 run 对用户来说等于没发生，行留着才能就地重试；
     // 只有一条 qWarning 而把行收掉，用户看到的是它凭空消失。
-    const bool dropped = run.carrierRow && (run.anyIngested || run.total == 0)
-                         && dropResolvedEntry(run.platform, run.contentId);
+    // 新解析可能已替换服务层列表，而旧载体仍在界面中，退役不取决于是否找到旧条目。
+    const bool retire = run.carrierRow && (succeeded || run.total == 0);
+    if (retire)
+        dropResolvedEntry(run.platform, run.contentId);
 
     // 排在 resolvedEntriesChanged 之前：界面那一层要先把这一行标记成「已收尾」，
     // 再按新的条目列表重排——它的模型会留住「还在飞」的行，顺序反了那一行就成了
     // 永远停在「排队中…」的僵尸行。
-    if (dropped)
+    if (retire)
         emit resolvedEntryRetired(run.platform, run.contentId);
 
     // 一次收尾只发一次通知：ingest 与载体行消失是同一个用户看得见的事实
     //（「这一批进库了，那一行没了」），分两发会让列表重排两遍。
-    if (run.anyIngested)
+    if (succeeded)
         markProcessed();
-    if (run.anyIngested || dropped)
+    if (succeeded || retire)
         emit resolvedEntriesChanged();
-    if (run.anyIngested)
+    if (succeeded)
         emit libraryChanged();
 }
 

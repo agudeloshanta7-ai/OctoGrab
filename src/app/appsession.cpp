@@ -348,6 +348,8 @@ AppSession::AppSession(QObject *parent)
             &ApplicationService::downloadProducedNothing,
             this,
             [this](const QString &notice) { setNotice(notice, QStringLiteral("accent")); });
+    connect(&m_service, &ApplicationService::ingestFailed, this,
+            [this](const QString &reason) { setNotice(reason); });
     // 转换三态（票 22，ADR-0014）：两个模型都接——主列表住被领走的行，解析窗住批次，
     // 转换中的行在哪边，进度就该在哪边显示。失败是 info 级（下载本身成功了，
     // 原文件照常入库），走 accent 不走 danger，与 downloadProducedNothing 同一档。

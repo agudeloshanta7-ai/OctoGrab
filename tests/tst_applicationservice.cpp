@@ -642,6 +642,9 @@ private slots:
     void douyinOverriddenToGenericStillReachesTheGenericBackend();
     void everyProductBecomesALibraryRowAndTheCarrierRowDisappears();
     void aRunWhoseProductsCannotIngestKeepsTheCarrierRow();
+    void carrierRetiresAfterNewResolve();
+    void failedSidecarCommitKeepsMedia();
+    void reportsPartialIngest();
     void anEmptyRunTheBackendDoesNotCallAFailureSaysSoInstead();
 
     void failureAfterFallbackIsReportedWithTheLastReason();
@@ -1609,12 +1612,79 @@ void TstApplicationService::aRunWhoseProductsCannotIngestKeepsTheCarrierRow()
     douyin.scriptProducts({douyinProduct(QStringLiteral("7400000000000000001"),
                                          QStringLiteral("第一条作品"))});
 
+    QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+    QSignalSpy notice(&service, &ApplicationService::ingestFailed);
     QVERIFY(service.resolveUrl(kDouyinUrl));
     QVERIFY(service.download(service.resolvedEntries().first().entry, TierSelection{}));
 
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(failed.first().first().value<DownloadFailure>().contentId, carrier.contentId);
+    QCOMPARE(notice.size(), 1);
     QCOMPARE(service.library().entries().size(), 0);
     QCOMPARE(service.resolvedEntries().size(), qsizetype{1});
     QCOMPARE(service.resolvedEntries().first().entry.contentId, carrier.contentId);
+}
+
+void TstApplicationService::carrierRetiresAfterNewResolve()
+{
+    DouyinSeam seam;
+    const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
+    seam.specialized.scriptResolution({carrier});
+    seam.specialized.scriptProducts({douyinProduct("7400000000000000001", "product")});
+    seam.specialized.holdDownload(true);
+    QVERIFY(seam.service.resolveUrl(kDouyinUrl));
+    QVERIFY(seam.service.download(carrier, {}));
+    const QUrl next("https://www.douyin.com/user/another");
+    const auto other = douyin::urlOnlyEntry(next);
+    seam.specialized.scriptResolution({other});
+    QVERIFY(seam.service.resolveUrl(next));
+    QSignalSpy retired(&seam.service, &ApplicationService::resolvedEntryRetired);
+    seam.specialized.completeNextDownload();
+    QCOMPARE(retired.size(), 1);
+    QCOMPARE(retired.first().at(1).toString(), carrier.contentId);
+    QCOMPARE(seam.service.resolvedEntries().size(), 1);
+    QCOMPARE(seam.service.resolvedEntries().first().entry.contentId, other.contentId);
+    QCOMPARE(seam.service.library().entries().size(), 1);
+}
+
+void TstApplicationService::failedSidecarCommitKeepsMedia()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    MediaLibrary library(root.filePath("library"));
+    QFile media(root.filePath("clip.a"));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    media.write("original");
+    media.close();
+    // Windows 单个文件名上限 255。主名 252，.a 可落盘，.json 无法提交。
+    auto item = candidate();
+    item.platform = "x";
+    item.contentId = QString(245, u'a');
+    QVERIFY(!library.ingest(item, media.fileName(), {BackendId::YtDlp}));
+    QVERIFY(media.open(QIODevice::ReadOnly));
+    QCOMPARE(media.readAll(), QByteArray("original"));
+    QVERIFY(library.entries().isEmpty());
+    QVERIFY(QDir(library.directory()).entryList(QDir::Files).isEmpty());
+}
+
+void TstApplicationService::reportsPartialIngest()
+{
+    DouyinSeam seam;
+    const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
+    seam.specialized.scriptResolution({carrier});
+    const auto good = douyinProduct("7400000000000000001", "ok");
+    auto bad = douyinProduct("7400000000000000002", "bad");
+    bad.contentId = QString(243, u'a');
+    seam.specialized.scriptProducts({good, bad});
+    QSignalSpy notice(&seam.service, &ApplicationService::ingestFailed);
+    QSignalSpy failed(&seam.service, &ApplicationService::downloadFailed);
+    QVERIFY(seam.service.resolveUrl(kDouyinUrl));
+    QVERIFY(seam.service.download(carrier, {}));
+    QCOMPARE(seam.service.library().entries().size(), 1);
+    QCOMPARE(notice.size(), 1);
+    QVERIFY(notice.first().first().toString().startsWith("1 "));
+    QCOMPARE(failed.size(), 0);
+    QVERIFY(seam.service.resolvedEntries().isEmpty());
 }
 
 // 零产物 + skip 锚点不是失败（票 17，ui.md 状态与反馈 9）：载体行照样收尾消失，

@@ -194,6 +194,7 @@ signals:
     // 它自己的下载历史里）。文案是适配器翻译好的那一句，界面只负责把它说出来，而且是 info 级——
     // 它不需要用户修复任何东西，所以不走 downloadFailed 那条路（那条会在行上留一个失败态）。
     void downloadProducedNothing(const QString &notice);
+    void ingestFailed(const QString &reason);
     // 一条已解析条目被服务层收走了，因为它那次下载已经收尾、而产物里没有一条接得上它
     //（票 17 的直投占位行：内容 ID 是链接的哈希，与任何入库产物都对不上）。
     // 界面据此把那一行标记成已收尾——它的模型本来会留住「还在飞」的行。
@@ -226,7 +227,7 @@ private:
         bool carrierRow = false;
         int total = 0;
         int pending = 0;
-        bool anyIngested = false;
+        int ingested = 0;
     };
     // 一个在转换队列里的产物：认临时文件路径（唯一），收尾时拿它找回条目与 run。
     struct PendingArtifact {

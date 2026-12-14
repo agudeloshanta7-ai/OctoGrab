@@ -209,8 +209,8 @@ bool writeSidecar(const QString &sidecarPath,
     QSaveFile file(sidecarPath);
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    file.write(QJsonDocument(sidecar).toJson(QJsonDocument::Indented));
-    return file.commit();
+    const QByteArray data = QJsonDocument(sidecar).toJson(QJsonDocument::Indented);
+    return file.write(data) == data.size() && file.commit();
 }
 
 } // namespace
@@ -390,6 +390,8 @@ std::optional<MediaEntry> MediaLibrary::ingest(const MediaEntry &candidate,
                                                const Provenance &provenance,
                                                const QStringList &subtitleFiles)
 {
+    if (m_libraryDirectory.isEmpty() || !QFileInfo(stagedFilePath).isFile())
+        return std::nullopt;
     QDir libraryDirectory(m_libraryDirectory);
     if (!libraryDirectory.mkpath(QStringLiteral(".")))
         return std::nullopt;
@@ -416,26 +418,32 @@ std::optional<MediaEntry> MediaLibrary::ingest(const MediaEntry &candidate,
     // 字幕附件（票 05）：临时区名是 <contentId>.<lang>.srt，语言取中段。搬不动只丢那一件
     // ——字幕是附属品，不连坐媒体入库（照首帧图「尽力」先例）。
     MediaEntry withSubtitles = candidate;
+    withSubtitles.subtitleLanguages.clear();
+    QStringList copiedSubtitles;
     for (const QString &stagedSrt : subtitleFiles) {
         const QString language = subtitleLanguageFromFileName(QFileInfo(stagedSrt).fileName());
         if (language.isEmpty())
             continue;
         const QString srtDestination = libraryDirectory.absoluteFilePath(
             fileNameFor(stem, language + QStringLiteral(".srt")));
-        if (moveFile(stagedSrt, srtDestination))
+        if (QFile::copy(stagedSrt, srtDestination)) {
+            copiedSubtitles.append(stagedSrt);
             withSubtitles.subtitleLanguages.append(language);
+        }
     }
 
     const QString sidecarPath =
         libraryDirectory.absoluteFilePath(fileNameFor(stem, kSidecarSuffix));
     if (!writeSidecar(sidecarPath, withSubtitles, provenance, mediaFileName)) {
-        // 没有 sidecar 的媒体文件在库里等于不存在（票 03 不索引它），
-        // 留一个索引不到的文件比整个入库失败更难查，所以退回。字幕跟着一起退。
-        QFile::remove(destination);
+        // 尽量还原临时区。即使原路径已被占用，也保留目标位置的唯一副本。
+        if (!moveFile(destination, stagedFilePath))
+            qWarning() << "入库回滚失败，保留媒体文件:" << destination;
         for (const QString &language : withSubtitles.subtitleLanguages)
             QFile::remove(librarySubtitlePath(destination, language));
         return std::nullopt;
     }
+    for (const QString &source : copiedSubtitles)
+        QFile::remove(source);
 
     MediaEntry ingested = withSubtitles;
     ingested.provenance = provenance;
