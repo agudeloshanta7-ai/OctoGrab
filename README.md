@@ -33,6 +33,10 @@
 
 ## 它是怎么工作的
 
+**网页视频嗅探**（v0.4）。从「粘贴链接」菜单或解析失败提示打开嗅探窗口，在左侧网页播放有权下载的视频，从右侧列表选择 HLS（M3U8）或 MP4 点播资源。可跨页勾选、改名和临时调整参数。即使开启 Smart Mode，也要手动确认候选。已入队的任务关窗后仍在主列表继续。直接粘贴 M3U8 仍走普通流程。
+
+网页使用系统 Microsoft Edge WebView2 Evergreen Runtime。缺失时仍可常规下载。需要登录时在内置网页中操作，登录态仅限当前会话。暂不支持直播录制和受保护内容。
+
 1. **粘贴提取**：点击「粘贴链接」（或按 `Ctrl + V`）读取剪贴板，从分享口令文案里提取第一条 `http(s)` 链接。
 2. **平台路由**：按域名分派给对应后端（YouTube、X 等走 `yt-dlp`，抖音默认走 `douyin-downloader` 或自托管 `dtk`，微信视频号通过本地代理捕获），需要时可在条目的「出处」格手动覆盖。
 3. **排队或挑选**：Smart Mode 开启时，单条和合集去重后直接按工具条预设入队；关闭则打开独立非模态「解析窗」，可以逐条勾选、过滤、挑档位和外挂字幕。`yt-dlp` 任务支持行内暂停、断点续传与取消。
@@ -88,6 +92,7 @@
 - **操作系统**：Windows 10 / 11（x64；Windows 10 需确认已安装 `Segoe Fluent Icons` 字体）
 - **工具链**：Visual Studio 2022（C++20 / MSVC 工具集）、CMake ≥ 3.22、Ninja
 - **依赖**：Qt 6.8.3（`msvc2022_64`，含 Core / Quick / QuickControls2 / QuickTest / Test）
+- CMake 配置时从 NuGet 获取 Microsoft.Web.WebView2 1.0.3537.50 并校验 SHA-256。离线配置可在下方配置命令末尾加 `-DOCTOGRAB_WEBVIEW2_PACKAGE=D:/sdk/microsoft.web.webview2.1.0.3537.50.nupkg`，路径替换为本地同版本包。
 
 ### 构建、测试与打包
 
