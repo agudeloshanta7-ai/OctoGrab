@@ -65,6 +65,19 @@ struct Collection {
 //
 // 元数据字段一律 optional：后端没报就是没有，界面按「缺字段整段省略」处理，
 // 不填零值、不显示「未知」。
+struct WebMedia {
+    QUrl url;
+    QUrl page;
+    QString cookie;
+    QString userAgent;
+    QString audioLanguage;
+    TierSelection tier;
+    FormatSelection format;
+    bool discovered = true;
+    // 仅暂停的原尝试可沿用断点，重新获取一律从头下载。
+    bool resuming = false;
+};
+
 struct MediaEntry {
     QString platform;
     QString contentId;
@@ -115,6 +128,8 @@ struct MediaEntry {
     // 库里实际有的外挂字幕语言（v0.3 票 05）：入库时从附件落定，写进 sidecar、重建读回。
     // 与 subtitleCandidates 的区别：那是平台上有什么（会话时效），这是库里有什么（持久）。
     QStringList subtitleLanguages;
+    // 仅排队、暂停、失败重试使用。入库前移除。
+    std::optional<WebMedia> web;
 };
 
 // 去重键：平台 + 内容 ID（GLOSSARY.md）。分隔符取换行：两者都不含它，拼起来才不会被
