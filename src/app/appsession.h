@@ -248,6 +248,7 @@ public:
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString failedResolveUrl() const;
     Q_INVOKABLE QString webRecoveryKey(int row) const;
+    Q_INVOKABLE QVariantMap webRecoveryInfo(const QString &key) const;
     Q_INVOKABLE QString webRecoveryUrl(const QString &key) const;
     Q_INVOKABLE QString downloadWebVideo(const QVariantMap &candidate, int type, int quality,
                                          int container, int codec, int audioFormat,
@@ -355,6 +356,7 @@ public:
     // 行内暂停/恢复/取消（v0.3 票 09，只主列表）：认行取条目，动作归服务层。
     // 恢复走与下载/重试同一颗主按钮，但调的是 resumeDownload（重新入队等名额）。
     Q_INVOKABLE bool pauseDownload(int row);
+    Q_INVOKABLE bool restartOnResume(int row) const;
     Q_INVOKABLE bool resumeDownload(int row);
     Q_INVOKABLE bool cancelDownload(int row);
 

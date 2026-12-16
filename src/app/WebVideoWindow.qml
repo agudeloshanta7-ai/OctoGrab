@@ -20,6 +20,7 @@ Window {
     property bool confirmed: false
     property bool maximizedBeforeVideo: false
     property string replaceKey
+    readonly property var original: replaceKey ? session.webRecoveryInfo(replaceKey) : ({})
     property string notice
     property var rows: []
     // 只排序显示下标。编辑与确认始终持有原行号，新网页的资源只追加在数据尾部。
@@ -87,14 +88,13 @@ Window {
         else
             next[i] = Object.assign({}, next[i], {
                 media: candidate, other: other,
-                queued: next[i].queued && !replaceKey,
                 checked: next[i].checked && !candidate.restricted
             })
         rows = next
     }
 
     function available(r) {
-        return !r.queued && !r.media.restricted
+        return (!r.queued || (!!replaceKey && original.url === r.media.url)) && !r.media.restricted
     }
 
     function change(i, patch) {
@@ -265,7 +265,10 @@ Window {
             IconButton {
                 glyph: Theme.iconDelete
                 hint: qsTr("清除未选候选")
-                onClicked: root.rows = root.rows.filter(r => r.checked)
+                onClicked: {
+                    browser.discardPending("", "")
+                    root.rows = root.rows.filter(r => r.checked)
+                }
             }
         }
         Button {
@@ -410,7 +413,10 @@ Window {
                                 MenuItem { text: qsTr("复制视频链接…"); onTriggered: root.edit(card.rowIndex, 2) }
                                 MenuItem {
                                     text: qsTr("移除候选")
-                                    onTriggered: root.rows = root.rows.filter((r, i) => i !== card.rowIndex)
+                                    onTriggered: {
+                                        browser.discardPending(card.media.source, card.media.url)
+                                        root.rows = root.rows.filter((r, i) => i !== card.rowIndex)
+                                    }
                                 }
                             }
                         }
@@ -473,6 +479,11 @@ Window {
             width: 6
             height: parent.height
             cursorShape: Qt.SplitHCursor
+            activeFocusOnTab: true
+            Accessible.name: qsTr("调整资源栏宽度")
+            Keys.onLeftPressed: root.side = Math.min(root.width - 410, root.panelWidth + 16)
+            Keys.onRightPressed: root.side = Math.max(340, root.panelWidth - 16)
+            Rectangle { width: 3; height: parent.height; color: Theme.accentFg; visible: parent.activeFocus }
             onPositionChanged: mouse => {
                 if (pressed)
                     root.side = Math.max(340, Math.min(root.width - 410, root.width - mapToItem(root.contentItem, mouse.x, 0).x))
@@ -542,9 +553,11 @@ Window {
                 width: parent.width
                 visible: editor.mode !== 0 && editor.mode !== 3
                 wrapMode: Text.Wrap
-                maximumLineCount: 10
+                maximumLineCount: editor.mode === 4 ? 16 : 10
                 text: editor.mode === 2 ? qsTr("链接可能包含临时授权信息，请勿分享给他人。")
-                      : editor.mode === 4 ? qsTr("将用此视频替换失败任务并从头下载。请确认是同一个视频。")
+                      : editor.mode === 4 ? qsTr("原任务（%1）\n%2\n\n新视频（%3）\n%4\n\n确认替换原任务并从头下载？")
+                        .arg(root.original.domain || "").arg((root.original.title || "").slice(0, 60))
+                        .arg(editor.row?.media.domain || "").arg(editor.row ? root.caption(editor.row).slice(0, 60) : "")
                       : editor.row ? root.caption(editor.row) + "\n" + root.summary(editor.row.media)
                         + "\n" + editor.row.media.domain + "\n" + (editor.row.media.restricted || "") : ""
             }

@@ -68,6 +68,7 @@ class TstYtDlpAdapter : public QObject
 
 private slots:
     void webDownloadUsesOwnKeyAndPrivateOptions();
+    void missingFragmentReportsIncompleteVideo();
     void directPlaylistUsesStrictPrivateDownload();
     void dumpJsonFixtureProducesEntryWithRealMetadata();
     void fpsRoundsToWholeFramesAndZeroOrAbsentStaysEmpty();
@@ -1022,6 +1023,22 @@ void TstYtDlpAdapter::directPlaylistUsesStrictPrivateDownload()
     QVERIFY(args.contains("--concurrent-fragments 4"));
 }
 
+void TstYtDlpAdapter::missingFragmentReportsIncompleteVideo()
+{
+    QTemporaryDir staging;
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    auto item = pauseCandidate(QStringLiteral("web-404"));
+    item.web.emplace();
+    item.web->url = QUrl(QStringLiteral("https://cdn.test/video.m3u8"));
+    QSignalSpy failed(&adapter, &BackendAdapter::downloadFailed);
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "missing-fragment");
+    adapter.download(item, {});
+    const bool received = failed.wait(5000);
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+    QVERIFY(received);
+    QVERIFY(failed.first().first().value<DownloadFailure>().reason.contains(QStringLiteral("分片")));
+}
+
 void TstYtDlpAdapter::webDownloadUsesOwnKeyAndPrivateOptions()
 {
     QTemporaryDir staging;
@@ -1035,12 +1052,20 @@ void TstYtDlpAdapter::webDownloadUsesOwnKeyAndPrivateOptions()
     item.web->url = QUrl(QStringLiteral("https://cdn.test/secret"));
     item.web->audioLanguage = QStringLiteral("zh");
     item.web->cookie = QStringLiteral("session=secret");
+    // 同一 URL 的内容可能已变化，不能把之前的片段拼到新文件中。
+    QFile stale(staging.filePath(QStringLiteral("web-123.mp4.part")));
+    QVERIFY(stale.open(QIODevice::WriteOnly));
+    stale.write("old-video");
+    stale.close();
     QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
     QSignalSpy progress(&adapter, &BackendAdapter::downloadProgressed);
     adapter.download(item, {});
     QVERIFY(completed.wait(5000));
     QVERIFY(!progress.isEmpty());
     QCOMPARE(progress.first().first().value<DownloadProgress>().platform, item.platform);
+    QFile product(staging.filePath(QStringLiteral("web-123.mp4")));
+    QVERIFY(product.open(QIODevice::ReadOnly));
+    QVERIFY(!product.readAll().contains("old-video"));
     QFile file(log);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QByteArray args = file.readAll();

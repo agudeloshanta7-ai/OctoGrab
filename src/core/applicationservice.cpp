@@ -737,8 +737,6 @@ bool ApplicationService::resumeDownload(const QString &platform, const QString &
         return false;
 
     // 恢复 = 重新入队等名额（定案 7，照下载派发）：不立即起进程，承诺随尝试原样继承。
-    if (taken->entry.web)
-        taken->entry.web->resuming = true;
     m_queued.append(std::move(*taken));
     emit downloadResumed(platform, contentId);
     pumpQueue();

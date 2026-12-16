@@ -55,6 +55,12 @@ struct WebVideoView::Session : QObject
     std::shared_ptr<QTemporaryDir> profile = std::make_shared<QTemporaryDir>();
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_4> web;
+    // 同一 URL 在跨页并发时无法区分响应，宁可忽略这一组。
+    struct Origin { QString source; int count = 0; };
+    QHash<QString, Origin> requests;
+    QHash<QString, quint64> revisions;
+    quint64 epoch = 0;
+    quint64 serial = 0;
     QSet<QString> children;
     QSet<QString> pending;
     QHash<QString, QString> masters;
@@ -198,6 +204,22 @@ struct WebVideoView::Session : QObject
             [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
                 return args->put_Cancel(TRUE);
             }).Get(), &token);
+        web->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) -> HRESULT {
+                ComPtr<ICoreWebView2WebResourceRequest> req;
+                if (!self || FAILED(args->get_Request(&req)) || !req)
+                    return S_OK;
+                LPWSTR text = nullptr;
+                req->get_Uri(&text);
+                auto &origin = self->requests[take(text)];
+                const auto page = self->view->m_address;
+                if (!origin.count++)
+                    origin.source = page;
+                else if (origin.source != page)
+                    origin.source.clear();
+                return S_OK;
+            }).Get(), &token);
         web->add_WebResourceResponseReceived(Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
             [self](ICoreWebView2 *, ICoreWebView2WebResourceResponseReceivedEventArgs *args) -> HRESULT {
                 if (self)
@@ -213,15 +235,21 @@ struct WebVideoView::Session : QObject
         ComPtr<ICoreWebView2WebResourceResponseView> response;
         args->get_Request(&req);
         args->get_Response(&response);
-        int code = 0;
-        if (!req || !response || FAILED(response->get_StatusCode(&code)) || code / 100 != 2)
+        if (!req)
             return;
         LPWSTR text = nullptr;
         req->get_Uri(&text);
         const auto url = take(text);
         const QUrl media(url);
-        const auto source = view->m_address;
-        if (!webUrl(media) || !webUrl(source))
+        auto request = requests.find(url);
+        if (request == requests.end())
+            return;
+        const auto source = request->source;
+        if (!--request->count)
+            requests.erase(request);
+        int code = 0;
+        if (!response || FAILED(response->get_StatusCode(&code)) || code / 100 != 2
+            || source != view->m_address || !webUrl(media) || !webUrl(source))
             return;
         ComPtr<ICoreWebView2HttpResponseHeaders> headers;
         response->get_Headers(&headers);
@@ -251,8 +279,8 @@ struct WebVideoView::Session : QObject
             return;
         }
         auto content = Callback<ICoreWebView2WebResourceResponseViewGetContentCompletedHandler>(
-            [self = QPointer<Session>(this), candidate](HRESULT hr, IStream *stream) -> HRESULT {
-                if (!self)
+            [self = QPointer<Session>(this), candidate, id, revision = revisions.value(id, epoch)](HRESULT hr, IStream *stream) -> HRESULT {
+                if (!self || self->revisions.value(id, self->epoch) != revision)
                     return S_OK;
                 QByteArray bytes;
                 char buffer[16384];
@@ -340,15 +368,17 @@ struct WebVideoView::Session : QObject
         if (waiting.contains(id))
             return;
         waiting.insert(id, c);
-        QTimer::singleShot(400, this, [this, id] {
+        QTimer::singleShot(400, this, [this, id, revision = revisions.value(id, epoch)] {
+            if (revisions.value(id, epoch) != revision)
+                return;
             pending.remove(id);
             auto item = waiting.take(id);
             if (children.contains(id))
                 return;
             if (item["protocol"] == "MP4" && item["source"] == view->m_address) {
                 const auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                    [self = QPointer<Session>(this), item](HRESULT, LPCWSTR json) mutable -> HRESULT {
-                        if (!self)
+                    [self = QPointer<Session>(this), item, id, revision](HRESULT, LPCWSTR json) mutable -> HRESULT {
+                        if (!self || self->revisions.value(id, self->epoch) != revision)
                             return S_OK;
                         const auto video = QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object();
                         if (video["src"].toString() == item["url"].toString()) {
@@ -410,6 +440,28 @@ void WebVideoView::navigate(const QString &address)
         m_session->target = target;
         if (m_session->web)
             m_session->web->Navigate(target.toStdWString().c_str());
+    }
+}
+
+void WebVideoView::discardPending(const QString &source, const QString &url)
+{
+    auto *s = m_session;
+    if (!s)
+        return;
+    if (source.isEmpty()) {
+        s->epoch = ++s->serial;
+        s->revisions.clear();
+        for (auto &request : s->requests)
+            request.source.clear();
+        s->pending.clear();
+        s->waiting.clear();
+    } else {
+        const auto id = key(source, url);
+        s->revisions[id] = ++s->serial;
+        if (auto it = s->requests.find(url); it != s->requests.end() && it->source == source)
+            it->source.clear();
+        s->pending.remove(id);
+        s->waiting.remove(id);
     }
 }
 

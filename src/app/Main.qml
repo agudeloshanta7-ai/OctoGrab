@@ -511,6 +511,7 @@ Window {
                     selected: model.selected
                     pauseSupported: model.pauseSupported
 
+                    restartOnResume: downloadState === "paused" && app.restartOnResume(index)
                     recoveryKey: downloadState === "failed" ? app.webRecoveryKey(index) : ""
                     onRecoveryClicked: key => window.showWeb(app.webRecoveryUrl(key), key)
                     onDownloadClicked: app.download(index)
