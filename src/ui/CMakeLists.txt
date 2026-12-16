@@ -60,6 +60,7 @@ qt_add_qml_module(octograb_ui
         ProxyChip.qml
         ResolveWindow.qml
         ResolveChip.qml
+        WebDrawer.qml
         SaveLocationPath.qml
         FormatSelect.qml
         SubtitleSelect.qml

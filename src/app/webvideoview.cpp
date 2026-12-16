@@ -65,13 +65,11 @@ struct WebVideoView::Session : QObject
     QSet<QString> pending;
     QHash<QString, QString> masters;
     QHash<QString, QVariantMap> waiting;
-    QTimer layout;
+    QRect lastBounds;
+    bool shown = false;
     QString target;
 
-    explicit Session(WebVideoView *owner) : view(owner)
-    {
-        connect(&layout, &QTimer::timeout, this, &Session::bounds);
-    }
+    explicit Session(WebVideoView *owner) : view(owner) {}
 
     ~Session() override
     {
@@ -86,11 +84,21 @@ struct WebVideoView::Session : QObject
         auto *window = view->window();
         if (!controller || !window)
             return;
-        const auto rect = view->mapRectToScene(view->boundingRect());
-        const auto scale = window->devicePixelRatio();
-        controller->put_IsVisible(view->isVisible() && window->isVisible() && !rect.isEmpty());
-        controller->put_Bounds({qRound(rect.left() * scale), qRound(rect.top() * scale),
-                                qRound(rect.right() * scale), qRound(rect.bottom() * scale)});
+        const bool visible = view->isVisible() && window->isVisible() && !view->boundingRect().isEmpty();
+        if (visible) {
+            const auto rect = view->mapRectToScene(view->boundingRect());
+            const auto scale = window->devicePixelRatio();
+            const auto pixels = QRectF(rect.topLeft() * scale, rect.size() * scale).toRect();
+            if (pixels != lastBounds) {
+                controller->put_Bounds({pixels.x(), pixels.y(), pixels.x() + pixels.width(),
+                                        pixels.y() + pixels.height()});
+                lastBounds = pixels;
+            }
+        }
+        if (shown != visible) {
+            controller->put_IsVisible(visible);
+            shown = visible;
+        }
     }
 
     HRESULT fail()
@@ -164,8 +172,13 @@ struct WebVideoView::Session : QObject
 
     void bind()
     {
+        // 原生子窗口不随 QML 的 Translate 移动。用每帧的最终场景坐标对齐，
+        // 避免定时轮询让网页滞后；首次绑定时控制器默认可见。
+        shown = true;
         bounds();
-        layout.start(80);
+        connect(view, &QQuickItem::visibleChanged, this, &Session::bounds);
+        connect(view->window(), &QWindow::visibleChanged, this, &Session::bounds);
+        connect(view->window(), &QQuickWindow::afterAnimating, this, &Session::bounds);
         EventRegistrationToken token{};
         QPointer<Session> self(this);
         web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(

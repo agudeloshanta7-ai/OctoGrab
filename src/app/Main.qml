@@ -20,28 +20,22 @@ Window {
     // 关主窗口就是退应用。解析窗与设置窗都关即藏、凑不出 last-window-closed，所以显式 quit；
     // quit 前的 closeAllWindows() 会把它们一并收掉（它们的 onClosing 接受关闭，见那边注释）。
     onClosing: function(event) {
-        if (webWindow && !webWindow.close()) {
+        if (web.item?.chosen)
+            web.expand()
+        if (web.item && !web.item.requestClose(true)) {
             event.accepted = false
             return
         }
         Qt.quit()
     }
 
-    property var webWindow: null
-    Component {
-        id: webFactory
-        WebVideoWindow {
-            session: app
-            onFinished: {
-                window.webWindow = null
-                destroy()
-            }
-        }
-    }
-    function showWeb(address, key = "") {
-        if (!webWindow)
-            webWindow = webFactory.createObject(window)
-        webWindow.present(address, key)
+    function showWeb(address = "", key = "") {
+        if (visibility === Window.Minimized)
+            showNormal()
+        raise()
+        requestActivate()
+        web.expand()
+        web.item.present(address, key)
     }
 
     AppSession {
@@ -73,7 +67,7 @@ Window {
     // 主窗这份快捷键不再因设置而禁。
     Shortcut {
         sequence: "Ctrl+V"
-        enabled: !searchField.activeFocus
+        enabled: !web.showing && !searchField.activeFocus
         onActivated: {
             if (pasteButton.enabled)
                 app.pasteAndResolve()
@@ -83,6 +77,7 @@ Window {
     // Ctrl+F 聚焦搜索。已经聚焦时再按一次全选，方便直接换一个新词。
     Shortcut {
         sequence: "Ctrl+F"
+        enabled: !web.showing
         onActivated: {
             searchField.forceActiveFocus()
             searchField.selectAll()
@@ -123,6 +118,7 @@ Window {
     ColumnLayout {
         id: page
 
+        enabled: !web.showing
         anchors.fill: parent
         spacing: 0
 
@@ -153,10 +149,27 @@ Window {
                 color: Theme.borderDefault
             }
 
-            RowLayout {
+            // 右端给设置和嗅探入口留出固定空间。窄窗下其余工具可以横向滚动。
+            Flickable {
+                id: toolbarStrip
                 anchors.fill: parent
                 anchors.leftMargin: Theme.space4
-                anchors.rightMargin: Theme.space4
+                anchors.rightMargin: Theme.space4 + Theme.hitAreaToolbar + settingsButton.width + Theme.space2 * 2
+                contentWidth: toolbarItems.width
+                contentHeight: height
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                T.ScrollBar.horizontal: ScrollBar {
+                    policy: toolbarStrip.contentWidth > toolbarStrip.width
+                            ? T.ScrollBar.AsNeeded : T.ScrollBar.AlwaysOff
+                }
+            }
+
+            RowLayout {
+                id: toolbarItems
+                parent: toolbarStrip.contentItem
+                width: Math.max(toolbarStrip.width, Layout.minimumWidth)
+                height: toolbarStrip.height
                 spacing: Theme.space2
 
                 Button {
@@ -324,16 +337,19 @@ Window {
                         tone: app.proxyStateTone
                         onClicked: app.showSettingsCategory("wechat")
                     }
-
-                    // 设置入口（spec 主窗口形态）。ui.md 不做菜单栏，所以它挂在工具条右端。
-                    // ToolTip 票 19 已首建（SaveLocationPath 在用），图标按钮还没接，暂时只有字形；
-                    // 键盘那条路是 Ctrl+,。点击幂等开 + 置前（设置窗非模态，被压底时该捞上来）。
-                    IconButton {
-                        Layout.alignment: Qt.AlignVCenter
-                        glyph: Theme.iconSettings
-                        onClicked: app.showSettingsWindow()
-                    }
                 }
+            }
+            IconButton {
+                id: settingsButton
+                anchors.right: parent.right
+                anchors.rightMargin: Theme.space4 + Theme.hitAreaToolbar + Theme.space2
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.hitAreaToolbar
+                height: Theme.hitAreaToolbar
+                glyph: Theme.iconSettings
+                text: qsTr("设置")
+                hint: text
+                onClicked: app.showSettingsWindow()
             }
         }
 
@@ -626,6 +642,18 @@ Window {
         Component.onCompleted: {
             if (app.provisioningOfferVisible)
                 open()
+        }
+    }
+
+    WebDrawer {
+        id: web
+        anchors.fill: parent
+        fullScreen: !!item?.videoFullScreen
+        onOpenRequested: window.showWeb()
+        panel: WebVideoPane {
+            session: app
+            onFoldRequested: web.fold()
+            onFinished: web.endSession()
         }
     }
 

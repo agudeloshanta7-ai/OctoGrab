@@ -4,20 +4,21 @@ import QtQuick.Controls.Basic as C
 import QtCore
 import OctoGrab.UI
 
-Window {
+Rectangle {
     id: root
     required property var session
     signal finished()
-    title: qsTr("网页视频嗅探 · OctoGrab")
-    width: 1100
-    height: 720
-    minimumWidth: 800
-    minimumHeight: 560
+    signal foldRequested()
+    readonly property var host: Window.window
+    readonly property bool videoFullScreen: browser.fullScreen && !confirm.visible
+    readonly property bool compact: width < 750
     color: Theme.canvasDefault
+    clip: true
     property int side: 380
     property bool folded: false
+    property bool showResources: false
     property bool expanded: false
-    property bool confirmed: false
+    property bool quitting: false
     property bool maximizedBeforeVideo: false
     property string replaceKey
     readonly property var original: replaceKey ? session.webRecoveryInfo(replaceKey) : ({})
@@ -39,33 +40,25 @@ Window {
     }
     readonly property int chosen: rows.filter(r => r.checked).length
     readonly property int others: rows.filter(r => r.other).length
-    readonly property int panelWidth: folded || browser.fullScreen ? 0 : Math.min(width - 410, Math.max(340, side))
+    readonly property int panelWidth: videoFullScreen ? 0 : compact ? (showResources ? width : 0)
+                                     : folded ? 0 : Math.min(width - 410, Math.max(340, side))
 
     Settings {
         category: "WebVideoWindow"
         property alias panel: root.side
-        property alias savedWidth: root.width
-        property alias savedHeight: root.height
-        property alias savedX: root.x
-        property alias savedY: root.y
     }
 
     function present(address, key) {
-        if (editor.visible || confirm.visible) {
-            raise()
-            requestActivate()
+        if (editor.visible || confirm.visible)
             return
+        if (address || key) {
+            folded = false
+            showResources = false
+            replaceKey = key
         }
-        if (visibility === Window.Minimized)
-            showNormal()
-        show()
-        raise()
-        requestActivate()
-        folded = false
-        replaceKey = key
         if (address)
             visit(address)
-        else
+        else if (locationField.visible)
             locationField.forceActiveFocus()
     }
 
@@ -138,16 +131,25 @@ Window {
         notice = error || qsTr("已加入主窗口下载队列")
     }
 
-    onClosing: function(event) {
-        if (chosen && !confirmed) {
-            event.accepted = false
+    function requestClose(quitApp) {
+        if (chosen) {
+            quitting = quitApp
+            editor.close()
             folded = false
+            showResources = true
             confirm.open()
-            return
+            return false
         }
         browser.shutdown()
-        rows = []
-        finished()
+        if (!quitApp)
+            finished()
+        return true
+    }
+
+    Keys.onEscapePressed: event => {
+        event.accepted = !browser.fullScreen && !editor.visible && !confirm.visible
+        if (event.accepted)
+            root.foldRequested()
     }
 
     component Label: Text {
@@ -160,10 +162,52 @@ Window {
     }
 
     Rectangle {
-        id: nav
+        id: heading
         width: parent.width
-        height: browser.fullScreen ? 0 : 54
-        visible: !browser.fullScreen
+        height: root.videoFullScreen ? 0 : Theme.controlHeight + Theme.space3 * 2
+        visible: !root.videoFullScreen
+        color: Theme.canvasSubtle
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Theme.space4
+            anchors.rightMargin: Theme.space4 + Theme.hitAreaToolbar + Theme.space2
+            spacing: Theme.space2
+            Label {
+                text: qsTr("网页视频嗅探")
+                font.pixelSize: Theme.fontSizeSection
+                font.weight: Theme.fontWeightSemibold
+                Layout.fillWidth: true
+            }
+            Button {
+                text: root.panelWidth ? (root.compact ? qsTr("返回网页") : qsTr("收起资源栏"))
+                                      : qsTr("视频资源 (%1)").arg(root.rows.length)
+                onClicked: {
+                    if (root.compact)
+                        root.showResources = !root.showResources
+                    else
+                        root.folded = !root.folded
+                }
+            }
+            Button {
+                role: Button.Ghost
+                text: qsTr("结束会话")
+                onClicked: root.requestClose(false)
+            }
+        }
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: Theme.borderWidth
+            color: Theme.borderDefault
+        }
+    }
+
+    Rectangle {
+        id: nav
+        y: heading.height
+        width: browser.width
+        height: root.videoFullScreen ? 0 : 54
+        visible: !root.videoFullScreen && width > 0
         color: Theme.canvasSubtle
         RowLayout {
             anchors.fill: parent
@@ -180,19 +224,15 @@ Window {
                 onAccepted: root.visit(text)
             }
             Button { text: qsTr("前往"); onClicked: root.visit(locationField.text) }
-            IconButton {
-                glyph: "\ue8a0"
-                hint: qsTr("展开或收起资源栏")
-                onClicked: root.folded = !root.folded
-            }
         }
     }
 
     WebVideoView {
         id: browser
         width: root.width - root.panelWidth
-        y: nav.height
-        height: root.height - y - status.height
+        y: nav.y + nav.height
+        height: Math.max(0, root.height - y - status.height)
+        visible: width > 0 && !confirm.visible && !editor.visible
         onAddressChanged: locationField.text = address
         onDiscovered: candidate => root.discover(candidate)
         onMetadataChanged: (source, url, duration, restricted) => {
@@ -207,22 +247,69 @@ Window {
         }
         onFullScreenChanged: {
             if (fullScreen) {
-                root.maximizedBeforeVideo = root.visibility === Window.Maximized
-                root.showFullScreen()
+                root.maximizedBeforeVideo = root.host.visibility === Window.Maximized
+                root.host.showFullScreen()
             } else if (root.maximizedBeforeVideo)
-                root.showMaximized()
+                root.host.showMaximized()
             else
-                root.showNormal()
+                root.host.showNormal()
+        }
+    }
+
+    Column {
+        anchors.centerIn: browser
+        visible: browser.visible && !browser.address && browser.height > height
+        spacing: Theme.space3
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: browser.height > 240
+            width: 72
+            height: 52
+            radius: Theme.radiusLg
+            color: Theme.accentMuted
+            border.color: Theme.accentFg
+            Text {
+                anchors.centerIn: parent
+                text: Theme.iconPlay
+                font.family: Theme.fontFamilyIcon
+                font.pixelSize: Theme.fontSizeDisplay
+                color: Theme.accentFg
+            }
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("打开网页，播放视频")
+            font.pixelSize: Theme.fontSizePageTitle
+            font.weight: Theme.fontWeightSemibold
+        }
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("播放时自动查找 HLS 和 MP4 视频资源")
+            color: Theme.fgMuted
+        }
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            role: Button.Primary
+            text: qsTr("粘贴链接并前往")
+            onClicked: {
+                const link = root.session.clipboardUrl()
+                if (link)
+                    root.visit(link)
+                else {
+                    root.notice = qsTr("剪贴板中没有网页链接，请在上方输入网址。")
+                    locationField.forceActiveFocus()
+                }
+            }
         }
     }
 
     Rectangle {
         id: status
         anchors.bottom: parent.bottom
-        width: browser.width
-        height: browser.fullScreen ? 0 : 44
+        width: root.compact ? root.width : browser.width
+        height: root.videoFullScreen ? 0 : 44
         color: Theme.canvasSubtle
-        visible: !browser.fullScreen
+        visible: !root.videoFullScreen && width > 0
         Label {
             anchors.fill: parent
             anchors.leftMargin: Theme.space3
@@ -230,7 +317,9 @@ Window {
             color: browser.errorText ? Theme.dangerFg : Theme.fgMuted
             font.pixelSize: Theme.fontSizeMeta
             wrapMode: Text.Wrap
-            text: browser.errorText || root.notice || qsTr("正在检测视频资源 · %1 项").arg(root.rows.length)
+            text: browser.errorText || root.notice || (browser.address
+                ? qsTr("正在检测视频资源 · %1 项").arg(root.rows.length)
+                : qsTr("收起面板可保留网页和已选资源"))
         }
     }
 
@@ -239,22 +328,36 @@ Window {
         x: browser.width
         width: root.panelWidth
         visible: width > 0
-        y: nav.height
-        height: root.height - y
+        y: heading.height
+        height: root.height - y - (root.compact ? status.height : 0)
         RowLayout {
             id: head
             width: parent.width - 32
             x: 16
             height: 54
             Label {
-                text: qsTr("视频资源  %1").arg(root.rows.length)
-                font.weight: 600
+                text: qsTr("视频资源")
+                font.weight: Theme.fontWeightSemibold
                 font.pixelSize: Theme.fontSizeSection
-                Layout.fillWidth: true
             }
+            Rectangle {
+                implicitWidth: Math.max(height, countLabel.implicitWidth + Theme.space3)
+                implicitHeight: Theme.lineHeightBody
+                radius: Theme.radiusFull
+                color: root.rows.length ? Theme.accentMuted : Theme.neutralMuted
+                Label {
+                    id: countLabel
+                    anchors.centerIn: parent
+                    text: root.rows.length
+                    color: root.rows.length ? Theme.accentFg : Theme.fgMuted
+                    font.pixelSize: Theme.fontSizeMeta
+                }
+            }
+            Item { Layout.fillWidth: true }
             Button {
                 text: root.chosen ? qsTr("取消选择") : qsTr("全选")
                 visible: !root.replaceKey
+                enabled: root.chosen > 0 || root.displayOrder.some(i => root.available(root.rows[i]))
                 onClicked: {
                     const select = !root.chosen
                     root.rows = root.rows.map(r => Object.assign({}, r, {
@@ -265,6 +368,7 @@ Window {
             IconButton {
                 glyph: Theme.iconDelete
                 hint: qsTr("清除未选候选")
+                enabled: root.rows.length > root.chosen
                 onClicked: {
                     browser.discardPending("", "")
                     root.rows = root.rows.filter(r => r.checked)
@@ -435,19 +539,20 @@ Window {
                 spacing: 10
                 visible: !root.displayOrder.length
                 Label { anchors.horizontalCenter: parent.horizontalCenter; text: root.others ? qsTr("已发现短片或预览") : qsTr("等待播放"); font.weight: 600 }
-                Label { text: root.others ? qsTr("展开上方的其他资源查看") : qsTr("在左侧播放视频，资源会出现在这里"); color: Theme.fgMuted; font.pixelSize: Theme.fontSizeMeta }
+                Label { text: root.others ? qsTr("展开上方的其他资源查看") : qsTr("在网页中播放视频，资源会出现在这里"); color: Theme.fgMuted; font.pixelSize: Theme.fontSizeMeta }
             }
         }
         Rectangle {
             id: foot
             width: parent.width
-            height: 220
+            readonly property bool twoPairs: root.compact && panel.width >= 480
+            height: twoPairs ? 136 : 220
             anchors.bottom: parent.bottom
             color: Theme.canvasSubtle
             GridLayout {
                 anchors.fill: parent
                 anchors.margins: 14
-                columns: 2
+                columns: foot.twoPairs ? 4 : 2
                 columnSpacing: 14
                 rowSpacing: 6
                 Label { text: qsTr("类型") }
@@ -463,7 +568,7 @@ Window {
                     text: root.replaceKey ? qsTr("取消重新获取，返回普通下载") : qsTr("下载所选 (%1)").arg(root.chosen)
                     role: root.replaceKey ? Button.Default : Button.Primary
                     Layout.fillWidth: true
-                    Layout.columnSpan: 2
+                    Layout.columnSpan: parent.columns
                     enabled: !!root.replaceKey || root.chosen > 0
                     onClicked: {
                         if (root.replaceKey)
@@ -477,6 +582,7 @@ Window {
         Rectangle { width: 1; height: parent.height; color: Theme.borderDefault }
         MouseArea {
             width: 6
+            visible: !root.compact
             height: parent.height
             cursorShape: Qt.SplitHCursor
             activeFocusOnTab: true
@@ -486,7 +592,7 @@ Window {
             Rectangle { width: 3; height: parent.height; color: Theme.accentFg; visible: parent.activeFocus }
             onPositionChanged: mouse => {
                 if (pressed)
-                    root.side = Math.max(340, Math.min(root.width - 410, root.width - mapToItem(root.contentItem, mouse.x, 0).x))
+                    root.side = Math.max(340, Math.min(root.width - 410, root.width - mapToItem(root, mouse.x, 0).x))
             }
         }
     }
@@ -521,32 +627,49 @@ Window {
         editor.open()
     }
 
-    C.Dialog {
+    Dialog {
         id: confirm
-        parent: root.contentItem
-        x: root.width - width - 16
-        y: 100
-        title: qsTr("放弃未下载的选择？")
-        modal: true
-        standardButtons: C.Dialog.Ok | C.Dialog.Cancel
+        parent: root
+        anchors.centerIn: parent
+        width: Math.min(implicitWidth, root.width - Theme.space6)
+        title: root.quitting ? qsTr("退出 OctoGrab？") : qsTr("结束网页嗅探会话？")
+        contentItem: ColumnLayout {
+            spacing: Theme.space3
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("还有 %1 项已选资源未下载，结束后将清空选择。").arg(root.chosen)
+                wrapMode: Text.Wrap
+                color: Theme.fgMuted
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: qsTr("取消"); onClicked: confirm.reject() }
+                Button {
+                    text: root.quitting ? qsTr("退出") : qsTr("结束会话")
+                    role: Button.Danger
+                    onClicked: confirm.accept()
+                }
+            }
+        }
         onAccepted: {
-            root.confirmed = true
-            root.close()
+            root.rows = []
+            if (root.quitting)
+                root.host.close()
+            else
+                root.requestClose(false)
         }
     }
-    C.Dialog {
+    Dialog {
         id: editor
         property int idx: 0
         property int mode: 0
         readonly property var row: root.rows[idx]
-        parent: root.contentItem
-        x: root.width - width - 12
-        y: 112
-        width: 312
-        modal: true
+        parent: root
+        anchors.centerIn: parent
+        width: Math.min(implicitWidth, root.width - Theme.space6)
         title: [qsTr("重命名"), qsTr("详细信息"), qsTr("复制视频链接"), qsTr("选择音轨"), qsTr("重新获取视频")][mode]
-        standardButtons: C.Dialog.Ok | C.Dialog.Cancel
         contentItem: Column {
+            spacing: Theme.space3
             TextField { id: nameField; width: parent.width; visible: !editor.mode; selectByMouse: true }
             ComboBox { id: language; width: parent.width; visible: editor.mode === 3 }
             Label {
@@ -560,6 +683,16 @@ Window {
                         .arg(editor.row?.media.domain || "").arg(editor.row ? root.caption(editor.row).slice(0, 60) : "")
                       : editor.row ? root.caption(editor.row) + "\n" + root.summary(editor.row.media)
                         + "\n" + editor.row.media.domain + "\n" + (editor.row.media.restricted || "") : ""
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Theme.space2
+                Button { text: qsTr("取消"); visible: editor.mode !== 1; onClicked: editor.reject() }
+                Button {
+                    text: editor.mode === 2 ? qsTr("复制") : qsTr("确定")
+                    role: Button.Primary
+                    onClicked: editor.accept()
+                }
             }
         }
         onAccepted: {

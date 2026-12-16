@@ -24,6 +24,43 @@ TestCase {
     ComboBox { id: comboBox; model: ListModel { ListElement { text: "1080p · 245 MB" } } }
     CheckBox { id: checkBox; text: "已勾选"; checked: true }
     IconButton { id: iconButtonDemo; glyph: Theme.iconCheck }
+    Component {
+        id: drawerFixture
+        WebDrawer {
+            width: 1000
+            height: 560
+            property bool moved: false
+            panel: Item { property int selection: 0 }
+            onOpenRequested: expand()
+            onRevealChanged: if (reveal > 0 && reveal < 1) moved = true
+        }
+    }
+
+    function test_web_drawer_motion_and_session() {
+        const drawer = createTemporaryObject(drawerFixture, testCase)
+        const toggle = findChild(drawer, "webToggle")
+        compare(toggle.width, Theme.hitAreaToolbar)
+        compare(toggle.height, Theme.hitAreaToolbar)
+        verify(!drawer.showing && !drawer.item)
+        mouseClick(toggle)
+        tryCompare(drawer, "reveal", 1)
+        verify(drawer.moved)
+        const pane = drawer.item
+        pane.selection = 3
+        const position = pane.mapToItem(drawer, 0, 0)
+        compare(position.x + pane.width, drawer.width)
+        drawer.moved = false
+        mouseClick(toggle)
+        verify(drawer.showing)
+        tryCompare(drawer, "showing", false)
+        verify(drawer.moved)
+        compare(drawer.item, pane)
+        drawer.expand()
+        tryCompare(drawer, "reveal", 1)
+        compare(drawer.item.selection, 3)
+        drawer.endSession()
+        tryVerify(() => !drawer.item && !drawer.showing)
+    }
     ProgressBar { id: progressBar; value: 0.35 }
     ScrollBar { id: scrollBar; orientation: Qt.Vertical; size: 0.4; position: 0.2; policy: ScrollBar.AlwaysOn }
 

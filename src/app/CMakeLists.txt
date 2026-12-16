@@ -10,7 +10,7 @@ qt_add_qml_module(octograb
     QML_FILES
         Main.qml
         SettingsWindow.qml
-        WebVideoWindow.qml
+        WebVideoPane.qml
 
     SOURCES
         appsession.h
