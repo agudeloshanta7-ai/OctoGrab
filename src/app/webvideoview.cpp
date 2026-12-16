@@ -1,0 +1,442 @@
+#define NOMINMAX
+#include <windows.h>
+#include <wrl.h>
+#include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
+
+#include "webvideoview.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QTimer>
+
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+
+namespace {
+QString take(LPWSTR text)
+{
+    const QString value = QString::fromWCharArray(text);
+    CoTaskMemFree(text);
+    return value;
+}
+
+bool webUrl(const QUrl &url)
+{
+    return url.isValid() && (url.scheme() == "https" || url.scheme() == "http")
+        && !url.host().isEmpty() && url.userInfo().isEmpty();
+}
+
+template<class Headers>
+QString header(Headers *headers, LPCWSTR name)
+{
+    LPWSTR text = nullptr;
+    if (headers)
+        headers->GetHeader(name, &text);
+    return take(text);
+}
+
+QString key(const QString &source, const QString &url)
+{
+    return source + '\n' + url;
+}
+}
+
+// 每次开窗、切换代理均新建会话。COM 回调只持 QPointer，关窗后到达的响应直接丢弃。
+struct WebVideoView::Session : QObject
+{
+    WebVideoView *view;
+    std::shared_ptr<QTemporaryDir> profile = std::make_shared<QTemporaryDir>();
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2_4> web;
+    QSet<QString> children;
+    QSet<QString> pending;
+    QHash<QString, QString> masters;
+    QHash<QString, QVariantMap> waiting;
+    QTimer layout;
+    QString target;
+
+    explicit Session(WebVideoView *owner) : view(owner)
+    {
+        connect(&layout, &QTimer::timeout, this, &Session::bounds);
+    }
+
+    ~Session() override
+    {
+        if (controller)
+            controller->Close();
+        // WebView2 进程异步释放用户目录，等待文件锁释放。浏览数据始终使用 InPrivate。
+        QTimer::singleShot(3000, qApp, [dir = profile] {});
+    }
+
+    void bounds()
+    {
+        auto *window = view->window();
+        if (!controller || !window)
+            return;
+        const auto rect = view->mapRectToScene(view->boundingRect());
+        const auto scale = window->devicePixelRatio();
+        controller->put_IsVisible(view->isVisible() && window->isVisible() && !rect.isEmpty());
+        controller->put_Bounds({qRound(rect.left() * scale), qRound(rect.top() * scale),
+                                qRound(rect.right() * scale), qRound(rect.bottom() * scale)});
+    }
+
+    HRESULT fail()
+    {
+        view->setError("无法启动网页，请安装或更新 Microsoft Edge WebView2 Runtime 后重试。");
+        return S_OK;
+    }
+
+    void start()
+    {
+        if (!view->window() || !profile->isValid()) {
+            view->setError("无法创建网页会话，请重新打开窗口。");
+            return;
+        }
+        auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        if (!view->m_proxy.isEmpty()) {
+            const QUrl proxy(view->m_proxy);
+            if (!proxy.isValid() || proxy.host().isEmpty() || proxy.port() <= 0
+                || !QStringList{"http", "https", "socks5"}.contains(proxy.scheme())) {
+                view->setError("网页代理配置无效，请检查连接设置。");
+                return;
+            }
+            if (proxy.scheme() == "socks5" && !proxy.userInfo().isEmpty()) {
+                view->setError("网页不支持带认证的 SOCKS5 代理，请更换代理。");
+                return;
+            }
+            // 认证交给浏览器弹窗，避免把代理凭据传入命令行或发给网页。
+            const auto arg = "--proxy-server=" + proxy.toString(QUrl::RemoveUserInfo | QUrl::RemovePath
+                                                                 | QUrl::RemoveQuery | QUrl::RemoveFragment);
+            if (FAILED(options->put_AdditionalBrowserArguments(arg.toStdWString().c_str()))) {
+                view->setError("网页代理设置失败。");
+                return;
+            }
+        }
+        QPointer<Session> self(this);
+        auto ready = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+            [self](HRESULT hr, ICoreWebView2Controller *c) -> HRESULT {
+                if (!self) {
+                    if (c)
+                        c->Close();
+                    return S_OK;
+                }
+                if (FAILED(hr) || !c)
+                    return self->fail();
+                self->controller = c;
+                ComPtr<ICoreWebView2> base;
+                if (FAILED(c->get_CoreWebView2(&base)) || FAILED(base.As(&self->web)))
+                    return self->fail();
+                self->bind();
+                return S_OK;
+            });
+        auto created = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+            [self, ready](HRESULT hr, ICoreWebView2Environment *env) -> HRESULT {
+                if (!self)
+                    return S_OK;
+                ComPtr<ICoreWebView2Environment10> env10;
+                ComPtr<ICoreWebView2ControllerOptions> opts;
+                if (FAILED(hr) || !env || !self->view->window()
+                    || FAILED(env->QueryInterface(IID_PPV_ARGS(&env10)))
+                    || FAILED(env10->CreateCoreWebView2ControllerOptions(&opts))
+                    || FAILED(opts->put_IsInPrivateModeEnabled(TRUE))
+                    || FAILED(env10->CreateCoreWebView2ControllerWithOptions(
+                        reinterpret_cast<HWND>(self->view->window()->winId()), opts.Get(), ready.Get())))
+                    return self->fail();
+                return S_OK;
+            });
+        const auto path = QDir::toNativeSeparators(profile->path()).toStdWString();
+        if (FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr, path.c_str(), options.Get(), created.Get())))
+            fail();
+    }
+
+    void bind()
+    {
+        bounds();
+        layout.start(80);
+        EventRegistrationToken token{};
+        QPointer<Session> self(this);
+        web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
+            [self](ICoreWebView2 *w, auto *) -> HRESULT {
+                if (self) {
+                    LPWSTR text = nullptr;
+                    w->get_Source(&text);
+                    self->view->m_address = take(text);
+                    emit self->view->addressChanged();
+                }
+                return S_OK;
+            }).Get(), &token);
+        web->add_ContainsFullScreenElementChanged(Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+            [self](ICoreWebView2 *w, IUnknown *) -> HRESULT {
+                BOOL active = FALSE;
+                if (self && SUCCEEDED(w->get_ContainsFullScreenElement(&active))) {
+                    self->view->m_fullScreen = active;
+                    emit self->view->fullScreenChanged();
+                }
+                return S_OK;
+            }).Get(), &token);
+        web->add_NewWindowRequested(Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                args->put_Handled(TRUE);
+                BOOL user = FALSE;
+                if (self && SUCCEEDED(args->get_IsUserInitiated(&user)) && user) {
+                    LPWSTR text = nullptr;
+                    args->get_Uri(&text);
+                    const auto url = take(text);
+                    if (webUrl(url))
+                        self->view->navigate(url);
+                }
+                return S_OK;
+            }).Get(), &token);
+        web->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>(
+            [](ICoreWebView2 *, ICoreWebView2DownloadStartingEventArgs *args) -> HRESULT {
+                return args->put_Cancel(TRUE);
+            }).Get(), &token);
+        web->add_WebResourceResponseReceived(Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2WebResourceResponseReceivedEventArgs *args) -> HRESULT {
+                if (self)
+                    self->inspect(args);
+                return S_OK;
+            }).Get(), &token);
+        web->Navigate(target.toStdWString().c_str());
+    }
+
+    void inspect(ICoreWebView2WebResourceResponseReceivedEventArgs *args)
+    {
+        ComPtr<ICoreWebView2WebResourceRequest> req;
+        ComPtr<ICoreWebView2WebResourceResponseView> response;
+        args->get_Request(&req);
+        args->get_Response(&response);
+        int code = 0;
+        if (!req || !response || FAILED(response->get_StatusCode(&code)) || code / 100 != 2)
+            return;
+        LPWSTR text = nullptr;
+        req->get_Uri(&text);
+        const auto url = take(text);
+        const QUrl media(url);
+        const auto source = view->m_address;
+        if (!webUrl(media) || !webUrl(source))
+            return;
+        ComPtr<ICoreWebView2HttpResponseHeaders> headers;
+        response->get_Headers(&headers);
+        const auto mime = header(headers.Get(), L"Content-Type").toLower();
+        const auto path = media.path().toLower();
+        const bool hls = mime.contains("mpegurl") || path.endsWith(".m3u8");
+        if (path.endsWith(".m4s") || path.endsWith(".ts")
+            || (!hls && !path.endsWith(".mp4") && !mime.startsWith("video/mp4")))
+            return;
+        const auto id = key(source, url);
+        if (pending.contains(id) || (!hls && children.contains(id)))
+            return;
+        pending.insert(id);
+        ComPtr<ICoreWebView2HttpRequestHeaders> sent;
+        req->get_Headers(&sent);
+        web->get_DocumentTitle(&text);
+        const auto title = take(text).trimmed();
+        QVariantMap candidate{
+            {"source", source}, {"url", url}, {"domain", QUrl(source).host()},
+            {"title", title.isEmpty() ? media.fileName() : title}, {"duration", 0},
+            {"protocol", hls ? "HLS" : "MP4"}, {"heights", QVariantList{}},
+            {"audioLanguages", QStringList{}}, {"thumbnail", ""}, {"restricted", ""},
+            {"cookie", header(sent.Get(), L"Cookie")}, {"userAgent", header(sent.Get(), L"User-Agent")}
+        };
+        if (!hls) {
+            publish(candidate);
+            return;
+        }
+        auto content = Callback<ICoreWebView2WebResourceResponseViewGetContentCompletedHandler>(
+            [self = QPointer<Session>(this), candidate](HRESULT hr, IStream *stream) -> HRESULT {
+                if (!self)
+                    return S_OK;
+                QByteArray bytes;
+                char buffer[16384];
+                ULONG n = 0;
+                while (SUCCEEDED(hr) && stream && bytes.size() < 4 * 1024 * 1024
+                       && SUCCEEDED(stream->Read(buffer, sizeof(buffer), &n)) && n)
+                    bytes.append(buffer, n);
+                self->manifest(candidate, QString::fromUtf8(bytes));
+                return S_OK;
+            });
+        if (FAILED(response->GetContent(content.Get())))
+            manifest(candidate, {});
+    }
+
+    void manifest(QVariantMap c, const QString &body)
+    {
+        const auto source = c["source"].toString();
+        const QUrl url(c["url"].toString());
+        const auto id = key(source, c["url"].toString());
+        pending.remove(id);
+        QVariantList heights;
+        QStringList languages;
+        double duration = 0;
+        bool master = false;
+        const QRegularExpression resolution("RESOLUTION=\\d+x(\\d+)");
+        const QRegularExpression language("LANGUAGE=\"([^\"]+)\"");
+        const QRegularExpression uri("URI=\"([^\"]+)\"");
+        bool variant = false;
+        auto child = [&](const QString &ref, bool playlist = false) {
+            if (ref.isEmpty())
+                return;
+            const auto sub = key(source, url.resolved(QUrl(ref)).toString(QUrl::FullyEncoded));
+            children.insert(sub);
+            if (playlist && sub != id)
+                masters.insert(sub, id);
+        };
+        for (const auto &raw : body.split('\n')) {
+            const auto line = raw.trimmed();
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                master = true;
+                variant = true;
+                const int height = resolution.match(line).captured(1).toInt();
+                if (height > 0 && !heights.contains(height))
+                    heights.append(height);
+            } else if (line.startsWith("#EXT-X-MEDIA:")) {
+                child(uri.match(line).captured(1));
+                const auto lang = language.match(line).captured(1);
+                if (line.contains("TYPE=AUDIO") && !lang.isEmpty() && !languages.contains(lang))
+                    languages.append(lang);
+            } else if (line.startsWith("#EXTINF:")) {
+                duration += line.mid(8).section(',', 0, 0).toDouble();
+            } else if (line.startsWith("#EXT-X-MAP:")) {
+                child(uri.match(line).captured(1));
+            } else if (!line.isEmpty() && !line.startsWith('#')) {
+                if (variant || !QUrl(line).path().endsWith(".ts", Qt::CaseInsensitive))
+                    child(line, variant);
+                variant = false;
+            }
+        }
+        c["heights"] = heights;
+        c["audioLanguages"] = languages;
+        c["duration"] = duration;
+        if (body.contains("METHOD=SAMPLE-AES") || body.contains("KEYFORMAT=\"com.apple"))
+            c["restricted"] = "暂不支持受保护的视频";
+        else if (!master && body.startsWith("#EXTM3U") && !body.contains("#EXT-X-ENDLIST"))
+            c["restricted"] = "暂不支持直播";
+        if (masters.contains(id)) {
+            const auto parent = masters.value(id);
+            if (waiting.contains(parent)) {
+                auto &entry = waiting[parent];
+                entry["duration"] = duration;
+                if (!c["restricted"].toString().isEmpty())
+                    entry["restricted"] = c["restricted"];
+            } else {
+                emit view->metadataChanged(source, parent.section('\n', 1), duration, c["restricted"].toString());
+            }
+            return;
+        }
+        publish(c);
+    }
+
+    void publish(QVariantMap c)
+    {
+        const auto id = key(c["source"].toString(), c["url"].toString());
+        if (waiting.contains(id))
+            return;
+        waiting.insert(id, c);
+        QTimer::singleShot(400, this, [this, id] {
+            pending.remove(id);
+            auto item = waiting.take(id);
+            if (children.contains(id))
+                return;
+            if (item["protocol"] == "MP4" && item["source"] == view->m_address) {
+                const auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                    [self = QPointer<Session>(this), item](HRESULT, LPCWSTR json) mutable -> HRESULT {
+                        if (!self)
+                            return S_OK;
+                        const auto video = QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object();
+                        if (video["src"].toString() == item["url"].toString()) {
+                            item["duration"] = video["duration"].toDouble();
+                            item["currentPlaying"] = video["playing"].toBool();
+                            const auto poster = video["poster"].toString();
+                            if (webUrl(poster))
+                                item["thumbnail"] = poster;
+                        }
+                        emit self->view->discovered(item);
+                        return S_OK;
+                    });
+                if (SUCCEEDED(web->ExecuteScript(LR"JS((() => {
+                    const v = document.querySelector('video');
+                    return v && {src:v.currentSrc, duration:v.duration, playing:!v.paused, poster:v.poster};
+                })())JS", done.Get())))
+                    return;
+            }
+            emit view->discovered(item);
+        });
+    }
+};
+
+WebVideoView::WebVideoView(QQuickItem *parent) : QQuickItem(parent)
+{
+    m_comReady = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    connect(this, &WebVideoView::proxyUrlChanged, this, &WebVideoView::shutdown);
+}
+
+WebVideoView::~WebVideoView()
+{
+    shutdown();
+    if (m_comReady)
+        CoUninitialize();
+}
+
+void WebVideoView::setError(const QString &message)
+{
+    m_error = message;
+    emit errorTextChanged();
+}
+
+void WebVideoView::navigate(const QString &address)
+{
+    const auto url = QUrl::fromUserInput(address.trimmed());
+    if (!webUrl(url)) {
+        setError("请输入有效的 HTTP 或 HTTPS 网页地址。");
+        return;
+    }
+    if (!m_error.isEmpty() && m_session && !m_session->web)
+        shutdown();
+    setError({});
+    const auto target = url.toString(QUrl::FullyEncoded);
+    if (!m_session) {
+        m_session = new Session(this);
+        m_session->target = target;
+        m_session->start();
+    } else {
+        m_session->target = target;
+        if (m_session->web)
+            m_session->web->Navigate(target.toStdWString().c_str());
+    }
+}
+
+void WebVideoView::back()
+{
+    if (m_session && m_session->web)
+        m_session->web->GoBack();
+}
+
+void WebVideoView::forward()
+{
+    if (m_session && m_session->web)
+        m_session->web->GoForward();
+}
+
+void WebVideoView::reload()
+{
+    if (m_session && m_session->web)
+        m_session->web->Reload();
+}
+
+void WebVideoView::shutdown()
+{
+    delete m_session;
+    m_session = nullptr;
+    if (m_fullScreen) {
+        m_fullScreen = false;
+        emit fullScreenChanged();
+    }
+}
