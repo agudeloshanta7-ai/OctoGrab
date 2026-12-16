@@ -17,6 +17,13 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     const QStringList args = app.arguments();
+    const auto expected = qgetenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL");
+    if (!expected.isEmpty()) {
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)
+            || !input.readAll().trimmed().endsWith("'" + expected + "'"))
+            return 2;
+    }
 
     const int printIndex = args.indexOf(QStringLiteral("--print-to-file"));
     if (printIndex < 0 || printIndex + 2 >= args.size())

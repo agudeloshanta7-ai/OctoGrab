@@ -68,6 +68,7 @@ class TstYtDlpAdapter : public QObject
 
 private slots:
     void webDownloadUsesOwnKeyAndPrivateOptions();
+    void cctvPlayerPlaylistUsesMatchingPage();
     void missingFragmentReportsIncompleteVideo();
     void directPlaylistUsesStrictPrivateDownload();
     void dumpJsonFixtureProducesEntryWithRealMetadata();
@@ -1076,8 +1077,35 @@ void TstYtDlpAdapter::webDownloadUsesOwnKeyAndPrivateOptions()
     QVERIFY(args.contains("--config-locations -"));
 }
 
+void TstYtDlpAdapter::cctvPlayerPlaylistUsesMatchingPage()
+{
+    QTemporaryDir staging;
+    const QString log = staging.filePath(QStringLiteral("log"));
+    qputenv("OCTOGRAB_FAKEYTDLP_LOG", log.toUtf8());
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    auto item = pauseCandidate(QStringLiteral("web-cctv"));
+    item.platform = QStringLiteral("v.cctv.com");
+    item.sourceUrl = QUrl(QStringLiteral("https://v.cctv.com/2026/08/12/VIDEexample.shtml"));
+    item.web.emplace();
+    item.web->url = QUrl(QStringLiteral("https://dh5wx.cntv.kfcbest.com/asp/h5e/hls/main/"
+                                       "0303000a/3/default/a92a4984c14c4c32bc9c885b938f92fe/main.m3u8?secret"));
+    item.web->cookie = QStringLiteral("session=secret");
+    qputenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL", item.sourceUrl.toEncoded());
+    QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
+    adapter.download(item, {});
+    QVERIFY(completed.wait(5000));
+    QFile file(log);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto args = file.readAll();
+    QVERIFY(!args.contains("--force-generic-extractor"));
+    QVERIFY(!args.contains("--cookies"));
+    QVERIFY(!args.contains("secret"));
+    QVERIFY(args.contains("!is_live & id = a92a4984c14c4c32bc9c885b938f92fe"));
+}
+
 void TstYtDlpAdapter::cleanup()
 {
+    qunsetenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL");
     qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
     qunsetenv("OCTOGRAB_FAKEYTDLP_LOG");
 }

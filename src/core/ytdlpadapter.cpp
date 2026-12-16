@@ -42,6 +42,20 @@ bool directPlaylist(const QUrl &url)
     return url.path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive);
 }
 
+// 央视播放器专用分片可成功封装却无法正常解码。用网页解析公开流，
+// 并核对清单中的 GUID，避免把同页其他候选下载成主视频。
+QString cctvPlayerId(const MediaEntry &entry)
+{
+    if (!entry.web || !entry.web->discovered)
+        return {};
+    const auto host = entry.sourceUrl.host();
+    if (host != QStringLiteral("cctv.com") && !host.endsWith(QStringLiteral(".cctv.com")))
+        return {};
+    static const QRegularExpression playlist(QStringLiteral(
+        R"(^/asp/(?:h5e|enc2?)/hls/(?:[^/]+/)+([0-9a-fA-F]{32})/[^/]+\.m3u8$)"));
+    return playlist.match(entry.web->url.path()).captured(1).toLower();
+}
+
 // yt-dlp 的 stdin 配置使用 shlex。带签名的 URL 及认证参数不进入进程参数表。
 QByteArray quotedOption(QString value)
 {
@@ -270,9 +284,14 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
     QByteArray input;
     if (privateMedia) {
         arguments.removeLast();
+        const auto cctvId = cctvPlayerId(entry);
         arguments << QStringLiteral("--ignore-config") << QStringLiteral("--config-locations")
-                  << QStringLiteral("-") << QStringLiteral("--force-generic-extractor")
-                  << QStringLiteral("--match-filter") << QStringLiteral("!is_live")
+                  << QStringLiteral("-");
+        if (cctvId.isEmpty())
+            arguments << QStringLiteral("--force-generic-extractor");
+        arguments << QStringLiteral("--match-filter")
+                  << (cctvId.isEmpty() ? QStringLiteral("!is_live")
+                                       : QStringLiteral("!is_live & id = %1").arg(cctvId))
                   << QStringLiteral("--downloader") << QStringLiteral("m3u8:native")
                   << QStringLiteral("--abort-on-unavailable-fragments")
                   << QStringLiteral("--fragment-retries") << QStringLiteral("5")
@@ -284,7 +303,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
             staging.filePath(entry.contentId + QStringLiteral(".%(ext)s"));
         auto &selector = arguments[arguments.indexOf(QStringLiteral("-f")) + 1];
         selector.replace(QStringLiteral("height<="), QStringLiteral("height<=?"));
-        if (entry.web) {
+        if (entry.web && cctvId.isEmpty()) {
             const auto &media = *entry.web;
             if (!media.audioLanguage.isEmpty()) {
                 selector = selector.section(QLatin1Char('/'), 0, 0);
@@ -306,7 +325,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         }
         if (tier.mediaType == MediaType::Audio)
             arguments << QStringLiteral("--extract-audio");
-        const auto mediaUrl = entry.web ? entry.web->url : entry.sourceUrl;
+        const auto mediaUrl = entry.web && cctvId.isEmpty() ? entry.web->url : entry.sourceUrl;
         input += quotedOption(mediaUrl.toString(QUrl::FullyEncoded));
     }
     QProcess *process = prepareProcess(arguments);
