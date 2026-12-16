@@ -288,6 +288,7 @@ TestCase {
         title: "还没下载的条目"
         author: "作者"
     }
+    SignalSpy { id: recoverySpy; target: overlayRowPending; signalName: "recoveryClicked" }
     SignalSpy { id: overlayPlaySpy; target: overlayRowLibrary; signalName: "playClicked" }
 
     Item { id: ringTarget; width: 100; height: Theme.controlHeight }
@@ -1375,6 +1376,25 @@ TestCase {
                 return c
         }
         return null
+    }
+
+    function test_web_recovery_requires_failed_web_task() {
+        const row = overlayRowPending
+        try {
+            row.downloadState = "failed"
+            verify(!row.recoveryButton.visible)
+            row.recoveryKey = "web-1"
+            verify(row.recoveryButton.visible)
+            row.recoveryButton.click()
+            compare(recoverySpy.count, 1)
+            compare(recoverySpy.signalArguments[0][0], "web-1")
+            row.downloadState = "queued"
+            verify(!row.recoveryButton.visible)
+        } finally {
+            row.downloadState = "pending"
+            row.recoveryKey = ""
+            recoverySpy.clear()
+        }
     }
 
     function test_entry_row_pause_resume_states() {

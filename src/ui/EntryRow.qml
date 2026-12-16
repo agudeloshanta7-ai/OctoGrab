@@ -39,6 +39,9 @@ Item {
     readonly property alias pauseButton: pauseAction
     readonly property alias cancelButton: cancelAction
 
+    property string recoveryKey
+    readonly property alias recoveryButton: recover
+    signal recoveryClicked(string key)
     signal downloadClicked()
     signal playClicked()
     signal openFolderClicked()
@@ -205,6 +208,13 @@ Item {
             verticalAlignment: Text.AlignVCenter
             lineHeightMode: Text.FixedHeight
             lineHeight: Theme.lineHeightBody
+        }
+
+        Button {
+            id: recover
+            visible: row.failed && row.recoveryKey.length > 0
+            text: qsTr("重新获取视频")
+            onClicked: row.recoveryClicked(row.recoveryKey)
         }
 
         Button {
