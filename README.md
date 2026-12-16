@@ -148,7 +148,7 @@ scripts\devenv.bat scripts\package.bat
 <details>
 <summary>为什么只有 yt-dlp 任务支持暂停、恢复和取消？</summary>
 
-`yt-dlp` 路可以通过终止进程保留 `.part` 临时文件，并在恢复时依赖 `--continue` 从断点偏移续传；而 `douyin-downloader`、`wx_channels_download` 与 `dtk` 的上游机制均不支持单条断点续传或粒度一致的中途取消，因此界面上对这三类任务会禁用暂停和取消按钮并给出提示。
+常规 `yt-dlp` 任务通过保留 `.part` 临时文件和 `--continue` 尝试断点续传。网页嗅探和直接粘贴的 M3U8 任务暂停后恢复时会从头下载，避免相同地址的内容发生变化后拼错分片。网页视频地址过期时，可在失败行点击「重新获取视频」，回到来源页重新播放并确认。其他三个后端不支持单条暂停和取消，界面会禁用相关按钮并给出提示。
 
 </details>
 
