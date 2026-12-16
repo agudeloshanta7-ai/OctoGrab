@@ -295,6 +295,7 @@ Window {
                 width: list.width
                 readonly property bool firstOnPage: !index || root.rows[root.displayOrder[index - 1]]?.media.source !== media.source
                 height: 98 + pageTitle.height
+                color: row.checked ? Theme.accentMuted : Theme.canvasDefault
                 Label {
                     id: pageTitle
                     x: 12
@@ -309,7 +310,7 @@ Window {
                     width: parent.width
                     y: pageTitle.height
                     height: 98
-                color: row.checked ? Theme.accentMuted : Theme.canvasDefault
+
                     Rectangle {
                         width: 3
                         height: parent.height
