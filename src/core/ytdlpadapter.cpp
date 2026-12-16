@@ -1,11 +1,15 @@
 #include <core/ytdlpadapter.h>
 
+#include <memory>
 #include <QDebug>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QTimer>
+#include <QTemporaryFile>
+#include <QRegularExpression>
 
 #include <core/platform.h>
 #include <core/ytdlpoutput.h>
@@ -32,6 +36,62 @@ const char kKilledProperty[] = "octograbKilled";
 const char kDiscardOnDeathProperty[] = "octograbDiscardOnDeath";
 // 取消那一刻的删净代际：finished 迟到时新下载可能已递增代际，守卫要认取消时的值。
 const char kDiscardRevisionProperty[] = "octograbDiscardRevision";
+
+bool directPlaylist(const QUrl &url)
+{
+    return url.path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive);
+}
+
+// 央视播放器专用分片可成功封装却无法正常解码。用网页解析公开流，
+// 并核对清单中的 GUID，避免把同页其他候选下载成主视频。
+QString cctvPlayerId(const MediaEntry &entry)
+{
+    if (!entry.web || !entry.web->discovered)
+        return {};
+    const auto host = entry.sourceUrl.host();
+    if (host != QStringLiteral("cctv.com") && !host.endsWith(QStringLiteral(".cctv.com")))
+        return {};
+    static const QRegularExpression playlist(QStringLiteral(
+        R"(^/asp/(?:h5e|enc2?)/hls/(?:[^/]+/)+([0-9a-fA-F]{32})/[^/]+\.m3u8$)"));
+    return playlist.match(entry.web->url.path()).captured(1).toLower();
+}
+
+// yt-dlp 的 stdin 配置使用 shlex。带签名的 URL 及认证参数不进入进程参数表。
+QByteArray quotedOption(QString value)
+{
+    return "'" + value.replace(QLatin1Char(39), QStringLiteral("'\\''")).toUtf8() + "'\n";
+}
+
+void startProcess(QProcess *process, const QByteArray &input)
+{
+    process->start();
+    if (!input.isEmpty()) {
+        process->write(input);
+        process->closeWriteChannel();
+    }
+}
+
+// 用每进程独占的 Netscape cookie jar，避免向其他 CDN 全局附加 Cookie 请求头。
+bool writeCookies(QTemporaryFile &file, const WebMedia &media)
+{
+    if (!file.open())
+        return false;
+    QByteArray data("# Netscape HTTP Cookie File\n");
+    const auto domain = media.url.host(QUrl::FullyEncoded).toUtf8();
+    for (const QString &pair : media.cookie.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        const auto pos = pair.indexOf(QLatin1Char('='));
+        if (pos <= 0 || pair.contains(QLatin1Char('\t')) || pair.contains(QLatin1Char('\n'))
+            || pair.contains(QLatin1Char('\r')))
+            return false;
+        data += domain + "\tFALSE\t/\t"
+                + (media.url.scheme() == QStringLiteral("https") ? "TRUE" : "FALSE")
+                + "\t0\t" + pair.left(pos).trimmed().toUtf8() + '\t'
+                + pair.mid(pos + 1).trimmed().toUtf8() + '\n';
+    }
+    const bool ok = file.write(data) == data.size() && file.flush();
+    file.close();
+    return ok;
+}
 
 bool succeeded(int exitCode, QProcess::ExitStatus exitStatus)
 {
@@ -138,6 +198,21 @@ QProcess *YtDlpAdapter::prepareProcess(const QStringList &arguments)
 
 void YtDlpAdapter::resolve(const QUrl &url)
 {
+    if (directPlaylist(url)) {
+        // 直链不需要解析网页。避免上游把临时路径作为标题、ID 或缩略图。
+        MediaEntry entry;
+        entry.platform = url.host();
+        entry.contentId = QStringLiteral("hls-") + QString::fromLatin1(
+            QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex().left(24));
+        entry.title = url.host();
+        entry.sourceUrl = url.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
+                                       | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        entry.web.emplace();
+        entry.web->url = url;
+        entry.web->discovered = false;
+        QTimer::singleShot(0, this, [this, url, entry] { emit resolved(url, {entry}); });
+        return;
+    }
     QProcess *process = prepareProcess(ytdlp::resolveArguments(url, m_proxyUrl));
 
     // 解析结果要回带请求 URL：真实子进程是异步的，迟到的结果不能覆盖更新的一次请求。
@@ -196,10 +271,66 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
     // 上一次失败留下的结果文件会让这一次读到旧路径。
     QFile::remove(resultFilePath);
 
-    QProcess *process = prepareProcess(
-        ytdlp::downloadArguments(tier, m_stagingDirectory, resultFilePath, entry.sourceUrl,
-                                 m_ffmpegLocation, ytdlp::pinnedFormatFor(entry, tier),
-                                 entry.requestedSubtitles, m_proxyUrl, m_limitRate));
+    const bool privateMedia = entry.web || directPlaylist(entry.sourceUrl);
+    auto cookies = std::make_unique<QTemporaryFile>();
+    if (privateMedia && removeStagedFilesFor(entry.contentId)) {
+        emit downloadFailed({entry.platform, entry.contentId, kReasonProductMissing});
+        return;
+    }
+    QStringList arguments = ytdlp::downloadArguments(
+        tier, m_stagingDirectory, resultFilePath, entry.sourceUrl, m_ffmpegLocation,
+        ytdlp::pinnedFormatFor(entry, tier), entry.requestedSubtitles,
+        privateMedia ? QString() : m_proxyUrl, m_limitRate);
+    QByteArray input;
+    if (privateMedia) {
+        arguments.removeLast();
+        const auto cctvId = cctvPlayerId(entry);
+        arguments << QStringLiteral("--ignore-config") << QStringLiteral("--config-locations")
+                  << QStringLiteral("-");
+        if (cctvId.isEmpty())
+            arguments << QStringLiteral("--force-generic-extractor");
+        arguments << QStringLiteral("--match-filter")
+                  << (cctvId.isEmpty() ? QStringLiteral("!is_live")
+                                       : QStringLiteral("!is_live & id = %1").arg(cctvId))
+                  << QStringLiteral("--downloader") << QStringLiteral("m3u8:native")
+                  << QStringLiteral("--abort-on-unavailable-fragments")
+                  << QStringLiteral("--fragment-retries") << QStringLiteral("5")
+                  << QStringLiteral("--retries") << QStringLiteral("5")
+                  << QStringLiteral("--concurrent-fragments") << QStringLiteral("4");
+        if (!m_proxyUrl.isEmpty())
+            input += "--proxy " + quotedOption(m_proxyUrl);
+        arguments[arguments.indexOf(QStringLiteral("-o")) + 1] =
+            staging.filePath(entry.contentId + QStringLiteral(".%(ext)s"));
+        auto &selector = arguments[arguments.indexOf(QStringLiteral("-f")) + 1];
+        selector.replace(QStringLiteral("height<="), QStringLiteral("height<=?"));
+        if (entry.web && cctvId.isEmpty()) {
+            const auto &media = *entry.web;
+            if (!media.audioLanguage.isEmpty()) {
+                selector = selector.section(QLatin1Char('/'), 0, 0);
+                selector.replace(QStringLiteral("bestaudio"),
+                                 QStringLiteral("bestaudio[language=%1]").arg(media.audioLanguage));
+            }
+            if (!media.cookie.isEmpty()) {
+                if (!writeCookies(*cookies, media)) {
+                    emit downloadFailed({entry.platform, entry.contentId,
+                                         QStringLiteral("未能准备登录信息。请重新获取视频。")});
+                    return;
+                }
+                arguments << QStringLiteral("--cookies") << cookies->fileName();
+            }
+            if (!media.userAgent.isEmpty())
+                input += "--user-agent " + quotedOption(media.userAgent);
+            if (media.discovered)
+                input += "--referer " + quotedOption(entry.sourceUrl.toString(QUrl::FullyEncoded));
+        }
+        if (tier.mediaType == MediaType::Audio)
+            arguments << QStringLiteral("--extract-audio");
+        const auto mediaUrl = entry.web && cctvId.isEmpty() ? entry.web->url : entry.sourceUrl;
+        input += quotedOption(mediaUrl.toString(QUrl::FullyEncoded));
+    }
+    QProcess *process = prepareProcess(arguments);
+    if (!cookies->fileName().isEmpty())
+        cookies.release()->setParent(process);
     const QString key = dedupeKey(entry.platform, entry.contentId);
     m_downloadProcesses.insert(key, process);
     // 代际递增：取消后立刻重下时，旧进程迟到的退避删文件认代际即弃，
@@ -208,11 +339,15 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
 
     // --newline 保证一行一条进度，所以能按行读；半行留在 QIODevice 的行缓冲里等下一次。
     // 被杀的进程缓冲里可能还有迟到的进度行：不吞掉会把已暂停的行翻回下载中（票 09）。
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process, privateMedia, entry] {
         if (process->property(kKilledProperty).toBool())
             return;
         while (process->canReadLine()) {
-            const auto progress = ytdlp::parseProgressLine(QString::fromUtf8(process->readLine()));
+            auto progress = ytdlp::parseProgressLine(QString::fromUtf8(process->readLine()));
+            if (progress && privateMedia) {
+                progress->platform = entry.platform;
+                progress->contentId = entry.contentId;
+            }
             if (progress.has_value())
                 emit downloadProgressed(*progress);
         }
@@ -221,7 +356,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
     connect(process,
             &QProcess::finished,
             this,
-            [this, entry, resultFilePath, process, key](int exitCode, QProcess::ExitStatus exitStatus) {
+            [this, entry, resultFilePath, process, key, privateMedia](int exitCode, QProcess::ExitStatus exitStatus) {
                 // 摘账只认自己：暂停后立刻恢复时新进程已登记同一个键，旧进程的迟到
                 // finished 不许把新进程的账摘掉。
                 if (m_downloadProcesses.value(key) == process)
@@ -243,13 +378,16 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                 }
 
                 if (!report.ok) {
-                    qWarning() << "yt-dlp 下载失败:" << entry.sourceUrl.toString()
-                               << report.backendOutput;
-                    emit downloadFailed(
-                        DownloadFailure{entry.platform,
-                                        entry.contentId,
-                                        ytdlp::downloadFailureReason(report.backendOutput,
-                                                                     entry.platform)});
+                    if (!privateMedia)
+                        qWarning() << "yt-dlp 下载失败:" << entry.sourceUrl.toString()
+                                   << report.backendOutput;
+                    const bool missingFragment = privateMedia
+                        && report.backendOutput.contains(QRegularExpression(
+                            QStringLiteral(R"((?i)(?:fragment \d+ (?:not found|unavailable)|unable to download (?:video )?fragment|giving up after .*fragment))")));
+                    const auto reason = missingFragment
+                        ? QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")
+                        : ytdlp::downloadFailureReason(report.backendOutput, entry.platform);
+                    emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, reason});
                     return;
                 }
 
@@ -264,7 +402,9 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                 result.close();
                 QFile::remove(resultFilePath);
 
-                if (stagedFilePath.isEmpty() || !QFileInfo::exists(stagedFilePath)) {
+                if (stagedFilePath.isEmpty() || !QFileInfo::exists(stagedFilePath)
+                    || (privateMedia && !QFileInfo(stagedFilePath).fileName().startsWith(
+                            entry.contentId + QLatin1Char('.')))) {
                     qWarning() << "yt-dlp 报的产物不在临时区里:" << stagedFilePath;
                     emit downloadFailed(DownloadFailure{
                         entry.platform,
@@ -282,10 +422,15 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                      ytdlp::stagedSubtitleFiles(stagedNames, entry.contentId))
                     subtitleFiles.append(QDir(m_stagingDirectory).absoluteFilePath(name));
 
+                MediaEntry product = entry;
+                product.web.reset();
+                if (privateMedia && !entry.web)
+                    product.sourceUrl = entry.sourceUrl.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
+                                                                 | QUrl::RemoveQuery | QUrl::RemoveFragment);
                 emit downloadCompleted(DownloadOutcome{
                     entry.platform,
                     entry.contentId,
-                    {DownloadArtifact{entry, stagedFilePath, subtitleFiles}},
+                    {DownloadArtifact{product, stagedFilePath, subtitleFiles}},
                     provenanceFor(entry.platform),
                     QString(),
                 });
@@ -304,7 +449,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                     DownloadFailure{entry.platform, entry.contentId, kReasonNotStarted});
             });
 
-    process->start();
+    startProcess(process, input);
 }
 
 bool YtDlpAdapter::canPauseDownloads() const

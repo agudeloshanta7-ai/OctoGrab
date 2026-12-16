@@ -7,7 +7,7 @@
   反而让"只有装证书才提权"这个契约失真。其余几项是 Windows 桌面发布的常规声明。
 -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="OctoGrab" version="0.3.0.0"/>
+  <assemblyIdentity type="win32" name="OctoGrab" version="0.4.0.0"/>
 
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

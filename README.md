@@ -33,6 +33,10 @@
 
 ## 它是怎么工作的
 
+**网页视频嗅探**（v0.4）。从「粘贴链接」菜单或解析失败提示打开嗅探窗口，在左侧网页播放有权下载的视频，从右侧列表选择 HLS（M3U8）或 MP4 点播资源。可跨页勾选、改名和临时调整参数。即使开启 Smart Mode，也要手动确认候选。已入队的任务关窗后仍在主列表继续。直接粘贴 M3U8 仍走普通流程。
+
+网页使用系统 Microsoft Edge WebView2 Evergreen Runtime。缺失时仍可常规下载。需要登录时在内置网页中操作，登录态仅限当前会话。暂不支持直播录制和受保护内容。
+
 1. **粘贴提取**：点击「粘贴链接」（或按 `Ctrl + V`）读取剪贴板，从分享口令文案里提取第一条 `http(s)` 链接。
 2. **平台路由**：按域名分派给对应后端（YouTube、X 等走 `yt-dlp`，抖音默认走 `douyin-downloader` 或自托管 `dtk`，微信视频号通过本地代理捕获），需要时可在条目的「出处」格手动覆盖。
 3. **排队或挑选**：Smart Mode 开启时，单条和合集去重后直接按工具条预设入队；关闭则打开独立非模态「解析窗」，可以逐条勾选、过滤、挑档位和外挂字幕。`yt-dlp` 任务支持行内暂停、断点续传与取消。
@@ -88,6 +92,7 @@
 - **操作系统**：Windows 10 / 11（x64；Windows 10 需确认已安装 `Segoe Fluent Icons` 字体）
 - **工具链**：Visual Studio 2022（C++20 / MSVC 工具集）、CMake ≥ 3.22、Ninja
 - **依赖**：Qt 6.8.3（`msvc2022_64`，含 Core / Quick / QuickControls2 / QuickTest / Test）
+- CMake 配置时从 NuGet 获取 Microsoft.Web.WebView2 1.0.3537.50 并校验 SHA-256。离线配置可在下方配置命令末尾加 `-DOCTOGRAB_WEBVIEW2_PACKAGE=D:/sdk/microsoft.web.webview2.1.0.3537.50.nupkg`，路径替换为本地同版本包。
 
 ### 构建、测试与打包
 
@@ -143,7 +148,7 @@ scripts\devenv.bat scripts\package.bat
 <details>
 <summary>为什么只有 yt-dlp 任务支持暂停、恢复和取消？</summary>
 
-`yt-dlp` 路可以通过终止进程保留 `.part` 临时文件，并在恢复时依赖 `--continue` 从断点偏移续传；而 `douyin-downloader`、`wx_channels_download` 与 `dtk` 的上游机制均不支持单条断点续传或粒度一致的中途取消，因此界面上对这三类任务会禁用暂停和取消按钮并给出提示。
+常规 `yt-dlp` 任务通过保留 `.part` 临时文件和 `--continue` 尝试断点续传。网页嗅探和直接粘贴的 M3U8 任务暂停后恢复时会从头下载，避免相同地址的内容发生变化后拼错分片。网页视频地址过期时，可在失败行点击「重新获取视频」，回到来源页重新播放并确认。其他三个后端不支持单条暂停和取消，界面会禁用相关按钮并给出提示。
 
 </details>
 

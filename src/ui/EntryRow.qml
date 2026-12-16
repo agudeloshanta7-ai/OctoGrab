@@ -39,6 +39,10 @@ Item {
     readonly property alias pauseButton: pauseAction
     readonly property alias cancelButton: cancelAction
 
+    property bool restartOnResume: false
+    property string recoveryKey
+    readonly property alias recoveryButton: recover
+    signal recoveryClicked(string key)
     signal downloadClicked()
     signal playClicked()
     signal openFolderClicked()
@@ -208,6 +212,13 @@ Item {
         }
 
         Button {
+            id: recover
+            visible: row.failed && row.recoveryKey.length > 0
+            text: qsTr("重新获取视频")
+            onClicked: row.recoveryClicked(row.recoveryKey)
+        }
+
+        Button {
             id: downloadButton
 
             role: Button.Primary
@@ -216,7 +227,7 @@ Item {
             //（v0.3 票 09），排队中是禁用进行时。
             text: row.failed ? qsTr("重试")
                                : row.queued ? qsTr("排队中…")
-                               : row.paused ? qsTr("恢复") : qsTr("下载")
+                               : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
             enabled: !row.queued
             visible: !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting

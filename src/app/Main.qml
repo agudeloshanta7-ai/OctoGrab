@@ -19,7 +19,30 @@ Window {
 
     // 关主窗口就是退应用。解析窗与设置窗都关即藏、凑不出 last-window-closed，所以显式 quit；
     // quit 前的 closeAllWindows() 会把它们一并收掉（它们的 onClosing 接受关闭，见那边注释）。
-    onClosing: Qt.quit()
+    onClosing: function(event) {
+        if (webWindow && !webWindow.close()) {
+            event.accepted = false
+            return
+        }
+        Qt.quit()
+    }
+
+    property var webWindow: null
+    Component {
+        id: webFactory
+        WebVideoWindow {
+            session: app
+            onFinished: {
+                window.webWindow = null
+                destroy()
+            }
+        }
+    }
+    function showWeb(address, key = "") {
+        if (!webWindow)
+            webWindow = webFactory.createObject(window)
+        webWindow.present(address, key)
+    }
 
     AppSession {
         id: app
@@ -30,6 +53,7 @@ Window {
     // 窗体对象常驻：藏只是 visible=false，批次视图的滚动等状态留在窗体里；
     // 批次与勾选本来就在 AppSession 的模型里，跨重启不保留。
     ResolveWindow {
+        onWebRequested: window.showWeb(app.failedResolveUrl())
         session: app
         hostWindow: window
     }
@@ -144,6 +168,22 @@ Window {
                     text: app.resolving ? qsTr("解析中…") : qsTr("粘贴链接")
                     enabled: app.ytdlpReady && !app.resolving
                     onClicked: app.pasteAndResolve()
+                }
+
+                IconButton {
+                    id: pasteOptions
+                    glyph: Theme.iconChevronDown
+                    text: qsTr("粘贴选项")
+                    hint: text
+                    onClicked: pasteMenu.open()
+                    Menu {
+                        id: pasteMenu
+                        y: pasteOptions.height + Theme.space1
+                        MenuItem {
+                            text: qsTr("网页视频嗅探…")
+                            onTriggered: window.showWeb(app.clipboardUrl())
+                        }
+                    }
                 }
 
                 // 「智能模式」常驻开关（票 16，ui.md 屏幕骨架 9；v0.3 票 03 从勾选框升级为
@@ -424,6 +464,15 @@ Window {
             }
         }
 
+        Button {
+            Layout.leftMargin: Theme.space4
+            property string failedUrl: app.notice.length && app.noticeTone === "danger"
+                                       ? app.failedResolveUrl() : ""
+            visible: !!failedUrl
+            text: qsTr("尝试网页视频嗅探…")
+            onClicked: window.showWeb(failedUrl)
+        }
+
         // ---- 通栏列表 ----
         //
         // ui.md 屏幕骨架 4：主列表是「库 + 在飞下载」，下载中的条目就在库列表里。
@@ -462,6 +511,9 @@ Window {
                     selected: model.selected
                     pauseSupported: model.pauseSupported
 
+                    restartOnResume: downloadState === "paused" && app.restartOnResume(index)
+                    recoveryKey: downloadState === "failed" ? app.webRecoveryKey(index) : ""
+                    onRecoveryClicked: key => window.showWeb(app.webRecoveryUrl(key), key)
                     onDownloadClicked: app.download(index)
                     onPauseClicked: app.pauseDownload(index)
                     onResumeClicked: app.resumeDownload(index)

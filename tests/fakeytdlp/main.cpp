@@ -17,6 +17,13 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     const QStringList args = app.arguments();
+    const auto expected = qgetenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL");
+    if (!expected.isEmpty()) {
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)
+            || !input.readAll().trimmed().endsWith("'" + expected + "'"))
+            return 2;
+    }
 
     const int printIndex = args.indexOf(QStringLiteral("--print-to-file"));
     if (printIndex < 0 || printIndex + 2 >= args.size())
@@ -51,6 +58,10 @@ int main(int argc, char *argv[])
             QThread::msleep(50);
     };
 
+    if (mode == QLatin1String("missing-fragment")) {
+        QTextStream(stderr) << "ERROR: fragment 3 not found, unable to continue. HTTP Error 404: Not Found";
+        return 1;
+    }
     if (mode == QLatin1String("merge-hang")) {
         // 两条分流已下完、正处在 ffmpeg 合并窗口（探针 09 的窄窗口边界）。
         for (const QString &name : {id + QStringLiteral(".f160.mp4"),

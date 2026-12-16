@@ -10,10 +10,13 @@ qt_add_qml_module(octograb
     QML_FILES
         Main.qml
         SettingsWindow.qml
-    # 只有 AppSession 带 QML_ELEMENT：它是 QML 面前那一层，也是全项目唯一链接 Qml 的类型。
+        WebVideoWindow.qml
+
     SOURCES
         appsession.h
         appsession.cpp
+        webvideoview.h
+        webvideoview.cpp
     IMPORTS
         TARGET octograb_ui
         # 设置窗选目录用 QtQuick.Dialogs 的 FolderDialog。声明在 IMPORTS 里，
@@ -73,3 +76,29 @@ install(TARGETS octograb RUNTIME DESTINATION .)
 # 包里留一张自述版本，解压出来就知道这是哪一版。CMAKE_INSTALL_PREFIX 转义后在
 # 安装期求值，才会跟着 --prefix 走，而不是写死 configure 时的前缀。
 install(CODE "file(WRITE \"\${CMAKE_INSTALL_PREFIX}/version.txt\" \"OctoGrab ${PROJECT_VERSION}\n\")")
+
+# WebView2 仅静态链接加载器，浏览器运行时由系统提供。离线构建可指定同版本 NuGet 包。
+set(webview_version "1.0.3537.50")
+set(webview_hash "5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa")
+set(webview_dir "${CMAKE_BINARY_DIR}/webview2-${webview_version}")
+set(OCTOGRAB_WEBVIEW2_PACKAGE "" CACHE FILEPATH "Local Microsoft.Web.WebView2 NuGet package")
+set(webview_package "${OCTOGRAB_WEBVIEW2_PACKAGE}")
+if(NOT webview_package)
+    set(webview_package "${webview_dir}.zip")
+    file(DOWNLOAD
+        "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${webview_version}/microsoft.web.webview2.${webview_version}.nupkg"
+        "${webview_package}" EXPECTED_HASH SHA256=${webview_hash} TLS_VERIFY ON TIMEOUT 120)
+else()
+    file(SHA256 "${webview_package}" actual_hash)
+    if(NOT actual_hash STREQUAL webview_hash)
+        message(FATAL_ERROR "Expected Microsoft.Web.WebView2 ${webview_version} package (SHA256 mismatch)")
+    endif()
+endif()
+if(NOT EXISTS "${webview_dir}/ready")
+    file(ARCHIVE_EXTRACT INPUT "${webview_package}" DESTINATION "${webview_dir}"
+        PATTERNS "build/native/include/*" "build/native/x64/WebView2LoaderStatic.lib" "LICENSE.txt")
+    file(TOUCH "${webview_dir}/ready")
+endif()
+target_include_directories(octograb SYSTEM PRIVATE "${webview_dir}/build/native/include")
+target_link_libraries(octograb PRIVATE "${webview_dir}/build/native/x64/WebView2LoaderStatic.lib" version shlwapi)
+install(FILES "${webview_dir}/LICENSE.txt" DESTINATION . RENAME WebView2-LICENSE.txt)

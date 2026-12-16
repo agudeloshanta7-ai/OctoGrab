@@ -17,6 +17,7 @@ Window {
     property var session
     // 主窗口：打开时居中于它。位置不跨次记忆——每次从藏到显都重新居中。
     property var hostWindow
+    signal webRequested()
 
     width: 900
     height: 640
@@ -314,6 +315,15 @@ Window {
                 visible: !session.resolving && session.resolveFailureReason.length > 0
                 title: qsTr("解析失败")
                 hint: session.resolveFailureReason
+            }
+
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Theme.space4
+                visible: !session.resolving && session.resolveFailureReason.length > 0
+                text: qsTr("尝试网页视频嗅探…")
+                onClicked: resolveWindow.webRequested()
             }
 
             // 零条：原主列表 notice 的「没解析出条目…」移来这里（票 18）。

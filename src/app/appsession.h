@@ -150,6 +150,7 @@ class AppSession : public QObject
     // 读当前值——代理是网络环境不是内容属性，不做逐条派发承诺（定案 6）。
     // 抖音/微信/dtk 各自上游机制不受影响；微信系统代理（抓包用）与这里完全两层。
     // 这一组属性共用一个通知：它们在提交边界上一起变（照 resolveWindowChanged 先例）。
+    Q_PROPERTY(QString webProxyUrl READ webProxyUrl NOTIFY proxyChanged)
     Q_PROPERTY(bool proxyEnabled READ proxyEnabled NOTIFY proxyChanged)
     // Switch 可用性：仅「从未配好过」（地址+端口从未合法提交）时灰 + 原因细行（定案 5，
     // 照票 05 嵌入开关缺 ffmpeg 先例）——杜绝「开了代理却静默直连」的隐私泄漏式失败。
@@ -243,6 +244,15 @@ public:
     QAbstractItemModel *entries();
     QAbstractItemModel *batchEntries();
     bool resolving() const;
+    QString webProxyUrl() const;
+    Q_INVOKABLE QString clipboardUrl() const;
+    Q_INVOKABLE QString failedResolveUrl() const;
+    Q_INVOKABLE QString webRecoveryKey(int row) const;
+    Q_INVOKABLE QVariantMap webRecoveryInfo(const QString &key) const;
+    Q_INVOKABLE QString webRecoveryUrl(const QString &key) const;
+    Q_INVOKABLE QString downloadWebVideo(const QVariantMap &candidate, int type, int quality,
+                                         int container, int codec, int audioFormat,
+                                         const QString &audioLanguage, const QString &replaceKey);
     QString notice() const;
     QString noticeTone() const;
     QString settingsNotice() const;
@@ -346,6 +356,7 @@ public:
     // 行内暂停/恢复/取消（v0.3 票 09，只主列表）：认行取条目，动作归服务层。
     // 恢复走与下载/重试同一颗主按钮，但调的是 resumeDownload（重新入队等名额）。
     Q_INVOKABLE bool pauseDownload(int row);
+    Q_INVOKABLE bool restartOnResume(int row) const;
     Q_INVOKABLE bool resumeDownload(int row);
     Q_INVOKABLE bool cancelDownload(int row);
 

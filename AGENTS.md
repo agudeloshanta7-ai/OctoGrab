@@ -7,6 +7,7 @@
 - **v0.1 已全部收口**：票 01–11、13–23 done，12 置 `wontfix`；09（Windows 打包）实机人工验收通过，发布包单目录解压即运行（含 Qt 与 app-local MSVC 运行时）。
 - **v0.2 已收口**：票 01（粘贴入口一键按钮）、02（设置改独立分类窗口）done。
 - **v0.3 已收口**（对齐 4K Video Downloader+ 的 UI 与功能面）：票 01–09 全部 done——列表信息、内联工具条、Smart Mode、解析窗质量选择、字幕、音频格式、导出/导入、连接设置（代理/并发/限速）、行内暂停/恢复/取消。总计划与定案住 `.scratch/v0.3/plan.md`。
+- **v0.4**：网页视频嗅探（WebView2、HLS / MP4 点播、跨页选择、主队列下载与重新获取）。验收范围和限制见 `.scratch/v0.4/issues/04-integration.md`。
 - 待办：窄窗工具条溢出降级待独立票（v0.3 票 02 既有缺口）；订阅与合集实体行属 P3 待独立 grilling（见 plan.md「P3 与不做」）。
 
 技术栈：Qt 6.8 LTS + MSVC（VS 2022 工具集）+ CMake/Ninja + C++20，CTest 接入 Qt Test，应用服务层主接缝与适配器注入点可测。
@@ -30,7 +31,7 @@
   命令行的底，兜不到 VS 内部）。VS 断点只覆盖 C++，QML 靠日志与测试。
 - 交互式 shell：`scripts\devenv.bat` 不带参数
 
-没有包管理器。唯一依赖是 Qt 6.8.3 的 `msvc2022_64`（Qt Online Installer 安装），靠 `CMAKE_PREFIX_PATH` 定位。`devenv.bat` 默认 `C:\Qt\6.8.3\msvc2022_64` 与 Visual Studio 2022 Community，可用 `OCTOGRAB_QTDIR` / `OCTOGRAB_VSPATH` 覆盖。
+WebView2 SDK 由 CMake 从 NuGet 获取并校验，离线包参数见 README。Qt 依赖是 Qt 6.8.3 的 `msvc2022_64`（Qt Online Installer 安装），靠 `CMAKE_PREFIX_PATH` 定位。`devenv.bat` 默认 `C:\Qt\6.8.3\msvc2022_64` 与 Visual Studio 2022 Community，可用 `OCTOGRAB_QTDIR` / `OCTOGRAB_VSPATH` 覆盖。
 
 lint、格式化、静态分析均未配置。
 

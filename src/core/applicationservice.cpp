@@ -557,7 +557,9 @@ void ApplicationService::ingestArtifact(const MediaEntry &entry,
 {
     // 入库不挡预览图（票 20/21）：条目先登记、行先出现（骨架），
     // 临时区有封面就转正、没有就抽首帧，落盘后再刷新那一行。
-    if (const auto ingested = m_library.ingest(entry, stagedFilePath, provenance, subtitleFiles)) {
+    MediaEntry product = entry;
+    product.web.reset();
+    if (const auto ingested = m_library.ingest(product, stagedFilePath, provenance, subtitleFiles)) {
         queueThumbnailFor(*ingested);
         ++m_pendingRuns[runId].ingested;
     } else {
@@ -677,8 +679,15 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         const QString key = dedupeKey(request.entry);
         if (busy.contains(key))
             continue;
-        if (BackendAdapter *adapter = adapterForEntry(request.entry, request.backend)) {
-            m_queued.append(Attempt{adapter, request.entry, tier, format});
+        const auto &web = request.entry.web;
+        if (web && m_library.contains(request.entry.platform, request.entry.contentId))
+            continue;
+        const auto backend = web ? BackendId::YtDlp : request.backend;
+        if (BackendAdapter *adapter = adapterForEntry(request.entry, backend)) {
+            const bool snapshot = web && web->discovered;
+            m_queued.append(Attempt{adapter, request.entry,
+                                    snapshot ? web->tier : tier,
+                                    snapshot ? web->format : format});
             accepted.append(request);
             busy.insert(key);
         }

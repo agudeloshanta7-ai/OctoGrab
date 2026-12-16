@@ -67,6 +67,10 @@ class TstYtDlpAdapter : public QObject
     Q_OBJECT
 
 private slots:
+    void webDownloadUsesOwnKeyAndPrivateOptions();
+    void cctvPlayerPlaylistUsesMatchingPage();
+    void missingFragmentReportsIncompleteVideo();
+    void directPlaylistUsesStrictPrivateDownload();
     void dumpJsonFixtureProducesEntryWithRealMetadata();
     void fpsRoundsToWholeFramesAndZeroOrAbsentStaysEmpty();
     void dumpJsonSkipsLinesThatAreNotInfoObjects();
@@ -998,8 +1002,110 @@ QString fakeYtdlpPath()
 
 } // namespace
 
+void TstYtDlpAdapter::directPlaylistUsesStrictPrivateDownload()
+{
+    QTemporaryDir staging;
+    QVERIFY(staging.isValid());
+    const QString log = staging.filePath(QStringLiteral("arguments"));
+    qputenv("OCTOGRAB_FAKEYTDLP_LOG", log.toUtf8());
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    MediaEntry entry = pauseCandidate(QStringLiteral("direct"));
+    entry.sourceUrl = QUrl(QStringLiteral("https://cdn.test/private/master.m3u8?signature=secret"));
+    QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
+    adapter.download(entry, TierSelection{});
+    QVERIFY(completed.wait(5000));
+    QFile file(log);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray args = file.readAll();
+    QVERIFY(!args.contains("secret"));
+    QVERIFY(args.contains("--abort-on-unavailable-fragments"));
+    QVERIFY(args.contains("--fragment-retries 5"));
+    QVERIFY(args.contains("--retries 5"));
+    QVERIFY(args.contains("--concurrent-fragments 4"));
+}
+
+void TstYtDlpAdapter::missingFragmentReportsIncompleteVideo()
+{
+    QTemporaryDir staging;
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    auto item = pauseCandidate(QStringLiteral("web-404"));
+    item.web.emplace();
+    item.web->url = QUrl(QStringLiteral("https://cdn.test/video.m3u8"));
+    QSignalSpy failed(&adapter, &BackendAdapter::downloadFailed);
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "missing-fragment");
+    adapter.download(item, {});
+    const bool received = failed.wait(5000);
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+    QVERIFY(received);
+    QVERIFY(failed.first().first().value<DownloadFailure>().reason.contains(QStringLiteral("分片")));
+}
+
+void TstYtDlpAdapter::webDownloadUsesOwnKeyAndPrivateOptions()
+{
+    QTemporaryDir staging;
+    const QString log = staging.filePath(QStringLiteral("log"));
+    qputenv("OCTOGRAB_FAKEYTDLP_LOG", log.toUtf8());
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    auto item = pauseCandidate(QStringLiteral("web-123"));
+    item.platform = QStringLiteral("page.test");
+    item.sourceUrl = QUrl(QStringLiteral("https://page.test/watch"));
+    item.web.emplace();
+    item.web->url = QUrl(QStringLiteral("https://cdn.test/secret"));
+    item.web->audioLanguage = QStringLiteral("zh");
+    item.web->cookie = QStringLiteral("session=secret");
+    // 同一 URL 的内容可能已变化，不能把之前的片段拼到新文件中。
+    QFile stale(staging.filePath(QStringLiteral("web-123.mp4.part")));
+    QVERIFY(stale.open(QIODevice::WriteOnly));
+    stale.write("old-video");
+    stale.close();
+    QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
+    QSignalSpy progress(&adapter, &BackendAdapter::downloadProgressed);
+    adapter.download(item, {});
+    QVERIFY(completed.wait(5000));
+    QVERIFY(!progress.isEmpty());
+    QCOMPARE(progress.first().first().value<DownloadProgress>().platform, item.platform);
+    QFile product(staging.filePath(QStringLiteral("web-123.mp4")));
+    QVERIFY(product.open(QIODevice::ReadOnly));
+    QVERIFY(!product.readAll().contains("old-video"));
+    QFile file(log);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray args = file.readAll();
+    QVERIFY(!args.contains("secret"));
+    QVERIFY(args.contains("web-123.%(ext)s"));
+    QVERIFY(args.contains("language=zh"));
+    QVERIFY(args.contains("--cookies"));
+    QVERIFY(args.contains("--config-locations -"));
+}
+
+void TstYtDlpAdapter::cctvPlayerPlaylistUsesMatchingPage()
+{
+    QTemporaryDir staging;
+    const QString log = staging.filePath(QStringLiteral("log"));
+    qputenv("OCTOGRAB_FAKEYTDLP_LOG", log.toUtf8());
+    YtDlpAdapter adapter(fakeYtdlpPath(), QString(), staging.path());
+    auto item = pauseCandidate(QStringLiteral("web-cctv"));
+    item.platform = QStringLiteral("v.cctv.com");
+    item.sourceUrl = QUrl(QStringLiteral("https://v.cctv.com/2026/08/12/VIDEexample.shtml"));
+    item.web.emplace();
+    item.web->url = QUrl(QStringLiteral("https://dh5wx.cntv.kfcbest.com/asp/h5e/hls/main/"
+                                       "0303000a/3/default/a92a4984c14c4c32bc9c885b938f92fe/main.m3u8?secret"));
+    item.web->cookie = QStringLiteral("session=secret");
+    qputenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL", item.sourceUrl.toEncoded());
+    QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
+    adapter.download(item, {});
+    QVERIFY(completed.wait(5000));
+    QFile file(log);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto args = file.readAll();
+    QVERIFY(!args.contains("--force-generic-extractor"));
+    QVERIFY(!args.contains("--cookies"));
+    QVERIFY(!args.contains("secret"));
+    QVERIFY(args.contains("!is_live & id = a92a4984c14c4c32bc9c885b938f92fe"));
+}
+
 void TstYtDlpAdapter::cleanup()
 {
+    qunsetenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL");
     qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
     qunsetenv("OCTOGRAB_FAKEYTDLP_LOG");
 }
