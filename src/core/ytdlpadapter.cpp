@@ -9,6 +9,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QTemporaryFile>
+#include <QRegularExpression>
 
 #include <core/platform.h>
 #include <core/ytdlpoutput.h>
@@ -258,7 +259,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
 
     const bool privateMedia = entry.web || directPlaylist(entry.sourceUrl);
     auto cookies = std::make_unique<QTemporaryFile>();
-    if (privateMedia && !(entry.web && entry.web->resuming) && removeStagedFilesFor(entry.contentId)) {
+    if (privateMedia && removeStagedFilesFor(entry.contentId)) {
         emit downloadFailed({entry.platform, entry.contentId, kReasonProductMissing});
         return;
     }
@@ -361,11 +362,13 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                     if (!privateMedia)
                         qWarning() << "yt-dlp 下载失败:" << entry.sourceUrl.toString()
                                    << report.backendOutput;
-                    emit downloadFailed(
-                        DownloadFailure{entry.platform,
-                                        entry.contentId,
-                                        ytdlp::downloadFailureReason(report.backendOutput,
-                                                                     entry.platform)});
+                    const bool missingFragment = privateMedia
+                        && report.backendOutput.contains(QRegularExpression(
+                            QStringLiteral(R"((?i)(?:fragment \d+ (?:not found|unavailable)|unable to download (?:video )?fragment|giving up after .*fragment))")));
+                    const auto reason = missingFragment
+                        ? QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")
+                        : ytdlp::downloadFailureReason(report.backendOutput, entry.platform);
+                    emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, reason});
                     return;
                 }
 

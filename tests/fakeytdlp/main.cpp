@@ -51,6 +51,10 @@ int main(int argc, char *argv[])
             QThread::msleep(50);
     };
 
+    if (mode == QLatin1String("missing-fragment")) {
+        QTextStream(stderr) << "ERROR: fragment 3 not found, unable to continue. HTTP Error 404: Not Found";
+        return 1;
+    }
     if (mode == QLatin1String("merge-hang")) {
         // 两条分流已下完、正处在 ffmpeg 合并窗口（探针 09 的窄窗口边界）。
         for (const QString &name : {id + QStringLiteral(".f160.mp4"),

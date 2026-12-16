@@ -74,8 +74,6 @@ struct WebMedia {
     TierSelection tier;
     FormatSelection format;
     bool discovered = true;
-    // 仅暂停的原尝试可沿用断点，重新获取一律从头下载。
-    bool resuming = false;
 };
 
 struct MediaEntry {

@@ -901,6 +901,17 @@ QString AppSession::webRecoveryKey(int row) const
     return entry && entry->web && entry->web->discovered ? dedupeKey(*entry) : QString();
 }
 
+QVariantMap AppSession::webRecoveryInfo(const QString &key) const
+{
+    for (const auto &row : m_taken) {
+        const auto &entry = row.entry;
+        if (entry.web && entry.web->discovered && dedupeKey(entry) == key)
+            return {{"title", entry.title}, {"domain", entry.web->page.host()},
+                    {"url", entry.web->url.toString(QUrl::FullyEncoded)}};
+    }
+    return {};
+}
+
 QString AppSession::webRecoveryUrl(const QString &key) const
 {
     for (const auto &routed : m_taken) {
@@ -961,10 +972,13 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
     if (seconds > 0)
         entry.durationSeconds = seconds;
     if (!replaceKey.isEmpty()) {
-        if (webRecoveryUrl(replaceKey).isEmpty())
+        const auto original = std::ranges::find_if(std::as_const(m_taken), [&](const RoutedEntry &row) {
+            return row.entry.web && row.entry.web->discovered && dedupeKey(row.entry) == replaceKey;
+        });
+        if (original == m_taken.cend())
             return QStringLiteral("找不到原任务。请重新选择视频。");
-        entry.platform = replaceKey.section(QLatin1Char('\n'), 0, 0);
-        entry.contentId = replaceKey.section(QLatin1Char('\n'), 1);
+        entry.platform = original->entry.platform;
+        entry.contentId = original->entry.contentId;
     }
     for (const auto &row : std::as_const(m_taken)) {
         if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
@@ -1004,10 +1018,23 @@ bool AppSession::pauseDownload(int row)
     return entry && m_service.pauseDownload(entry->platform, entry->contentId);
 }
 
+bool AppSession::restartOnResume(int row) const
+{
+    const auto entry = m_model.entryAt(row);
+    return entry && entry->web.has_value();
+}
+
 bool AppSession::resumeDownload(int row)
 {
     const auto entry = m_model.entryAt(row);
-    return entry && m_service.resumeDownload(entry->platform, entry->contentId);
+    if (!entry)
+        return false;
+    const bool restart = entry->web.has_value();
+    if (!m_service.resumeDownload(entry->platform, entry->contentId))
+        return false;
+    if (restart)
+        setNotice(QStringLiteral("无法确认视频内容未变，已从头下载。"));
+    return true;
 }
 
 bool AppSession::cancelDownload(int row)

@@ -19,6 +19,7 @@ public:
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
     Q_INVOKABLE void reload();
+    Q_INVOKABLE void discardPending(const QString &source, const QString &url);
     Q_INVOKABLE void shutdown();
 
 signals:
