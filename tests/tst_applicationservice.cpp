@@ -596,6 +596,34 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void webMediaKeepsSnapshotAndDropsSessionOnIngest()
+    {
+        QTemporaryDir libraryDir, staging;
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, staging.path());
+        ApplicationService service{MediaLibrary{libraryDir.path()}};
+        service.addAdapter(&adapter);
+        MediaEntry item = candidate();
+        WebMedia media;
+        media.url = QUrl(QStringLiteral("https://cdn.test/private.m3u8?token=secret"));
+        media.cookie = QStringLiteral("session=secret");
+        media.tier.quality = QualityTier::Resolution720;
+        item.web = media;
+        adapter.holdDownload(true);
+        QVERIFY(service.download(item, TierSelection{}));
+        QVERIFY(!service.download(item, TierSelection{}));
+        QCOMPARE(adapter.lastRequestedTier()->quality, QualityTier::Resolution720);
+        QCOMPARE(adapter.lastRequestedEntry()->web->url, media.url);
+        adapter.completeNextDownload();
+        QCOMPARE(service.library().entries().size(), 1);
+        const auto stored = service.library().entries().first();
+        QVERIFY(!stored.web);
+        QCOMPARE(stored.sourceUrl, kYouTubeUrl);
+        QFile sidecar(sidecarPathFor(stored.libraryPath));
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QVERIFY(!sidecar.readAll().contains("secret"));
+        QVERIFY(!service.download(item, TierSelection{}));
+    }
+
     void resolvedEntryIsIngestedIntoLibraryWithProvenance();
     void urlNoAdapterAcceptsIsRejected();
     void ingestedFileFollowsUnifiedNamingTemplate();

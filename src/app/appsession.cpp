@@ -1,6 +1,8 @@
 #include "appsession.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QRegularExpression>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -876,9 +878,106 @@ bool AppSession::resolveUrl(const QString &pastedText)
     return true;
 }
 
+QString AppSession::webProxyUrl() const
+{
+    if (!m_proxyEnabled || !proxyConfigured())
+        return {};
+    return ytdlp::proxyUrlFor(m_proxyType, m_proxyHost, m_proxyPort, {}, {}).value_or(QString());
+}
+
+QString AppSession::clipboardUrl() const
+{
+    return extractFirstHttpUrl(QGuiApplication::clipboard()->text());
+}
+
+QString AppSession::failedResolveUrl() const
+{
+    return resolveFailureReason().isEmpty() ? QString() : m_resolveUrlText;
+}
+
+QString AppSession::webRecoveryKey(int row) const
+{
+    const auto entry = m_model.entryAt(row);
+    return entry && entry->web && entry->web->discovered ? dedupeKey(*entry) : QString();
+}
+
+QString AppSession::webRecoveryUrl(const QString &key) const
+{
+    for (const auto &routed : m_taken) {
+        const auto &entry = routed.entry;
+        if (entry.web && entry.web->discovered && dedupeKey(entry) == key)
+            return entry.web->page.toString(QUrl::FullyEncoded);
+    }
+    return {};
+}
+
+QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int quality,
+                                     int container, int codec, int audioFormat,
+                                     const QString &audioLanguage, const QString &replaceKey)
+{
+    const auto text = [&candidate](const char *key) {
+        return candidate.value(QString::fromLatin1(key)).toString().trimmed();
+    };
+    if (!text("restricted").isEmpty())
+        return text("restricted");
+    const auto tier = tierSelection(type, quality);
+    const auto target = containerFormatAt(container);
+    const auto video = videoCodecAt(codec);
+    const auto audio = audioFormatAt(audioFormat);
+    static const QRegularExpression language(QStringLiteral("^[a-zA-Z0-9_-]{1,35}$"));
+    if (!tier || !target || !video || !audio
+        || (!audioLanguage.isEmpty() && !language.match(audioLanguage).hasMatch()))
+        return QStringLiteral("下载选项无效。请重新选择。");
+
+    WebMedia media;
+    media.url = QUrl(text("url"));
+    media.page = QUrl(text("source"));
+    media.cookie = text("cookie");
+    media.userAgent = text("userAgent").simplified();
+    media.audioLanguage = audioLanguage;
+    media.tier = *tier;
+    media.format = {*target, *video};
+    if (!m_adapter.accepts(media.url) || !m_adapter.accepts(media.page)
+        || !media.url.userInfo().isEmpty() || !media.page.userInfo().isEmpty()
+        || (text("protocol") != QStringLiteral("HLS") && text("protocol") != QStringLiteral("MP4")))
+        return QStringLiteral("无法使用这个视频地址。请刷新网页。");
+
+    MediaEntry entry;
+    entry.web = media;
+    entry.platform = media.page.host();
+    entry.author = entry.platform;
+    entry.sourceUrl = media.page.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
+    if (entry.sourceUrl == media.url.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment))
+        entry.sourceUrl = entry.sourceUrl.adjusted(QUrl::RemovePath);
+    entry.contentId = QStringLiteral("web-") + QString::fromLatin1(
+        QCryptographicHash::hash(media.url.toEncoded(), QCryptographicHash::Sha256).toHex().left(24));
+    entry.title = text("title");
+    if (entry.title.isEmpty() || entry.title.contains(QStringLiteral("://")))
+        entry.title = entry.platform;
+    entry.mediaType = tier->mediaType;
+    if (entry.mediaType == MediaType::Audio)
+        entry.requestedAudioFormat = *audio;
+    const auto seconds = candidate.value(QStringLiteral("duration")).toLongLong();
+    if (seconds > 0)
+        entry.durationSeconds = seconds;
+    if (!replaceKey.isEmpty()) {
+        if (webRecoveryUrl(replaceKey).isEmpty())
+            return QStringLiteral("找不到原任务。请重新选择视频。");
+        entry.platform = replaceKey.section(QLatin1Char('\n'), 0, 0);
+        entry.contentId = replaceKey.section(QLatin1Char('\n'), 1);
+    }
+    for (const auto &row : std::as_const(m_taken)) {
+        if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
+            return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
+    }
+    if (!m_service.download(entry, *tier, BackendId::YtDlp, media.format))
+        return QStringLiteral("视频已入库、正在下载或后端不可用。请检查下载列表。");
+    return {};
+}
+
 bool AppSession::pasteAndResolve()
 {
-    const QString url = extractFirstHttpUrl(QGuiApplication::clipboard()->text());
+    const QString url = clipboardUrl();
     if (url.isEmpty()) {
         setNotice(QStringLiteral("剪贴板里没有链接。先复制一条视频链接再点。"));
         return false;
@@ -2395,6 +2494,13 @@ void AppSession::syncModels()
 void AppSession::takeEntries(const QList<DownloadRequest> &accepted)
 {
     for (const DownloadRequest &request : accepted) {
+        if (request.entry.web && request.entry.web->discovered) {
+            m_taken.removeIf([&request](const RoutedEntry &old) {
+                return dedupeKey(old.entry) == dedupeKey(request.entry);
+            });
+            m_taken.append(RoutedEntry{request.entry, {m_adapter.provenanceFor(request.entry.platform)}});
+            continue;
+        }
         for (const RoutedEntry &routed : m_service.resolvedEntries()) {
             if (routed.urlOnly)
                 continue;
