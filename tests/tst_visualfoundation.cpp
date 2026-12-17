@@ -10,6 +10,11 @@ class QueueFixture : public octograb::EntryListModel
 {
     Q_OBJECT
 public:
+    Q_INVOKABLE void dispatchNext()
+    {
+        applyStarted("YouTube", "4", {octograb::BackendId::YtDlp, true});
+    }
+
     Q_INVOKABLE void populate(int count)
     {
         using namespace octograb;
@@ -23,7 +28,10 @@ public:
             entry.author = "纪录片工作室";
             entry.resolutionHeight = 1080;
             entry.durationSeconds = 601;
-            rows.append(RoutedEntry{entry, {{BackendId::YtDlp, true}}});
+            QList<Provenance> routes{{BackendId::YtDlp, true}};
+            if (i == 3)
+                routes.append({BackendId::Dtk, false});
+            rows.append(RoutedEntry{entry, routes});
             requests.append(DownloadRequest{entry});
         }
         setSelectionEnabled(false);

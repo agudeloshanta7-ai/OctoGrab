@@ -181,7 +181,11 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
     connect(adapter,
             &BackendAdapter::downloadProgressed,
             this,
-            &ApplicationService::downloadProgressed);
+            [this, adapter](const DownloadProgress &progress) {
+                // 与完成、失败一样，只接收仍在执行的尝试，避免已取消的任务被迟到进度复活。
+                if (peekAttempt(m_running, progress.platform, progress.contentId, adapter) != m_running.end())
+                    emit downloadProgressed(progress);
+            });
 
     connect(adapter,
             &BackendAdapter::downloadCompleted,

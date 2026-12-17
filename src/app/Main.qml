@@ -521,39 +521,10 @@ Window {
                 visible: !window.inQueue
                 model: window.inQueue ? null : app.entries
 
-                delegate: EntryRow {
+                delegate: MainEntryRow {
                     width: entryList.width
-                    title: model.title
-                    author: model.author
-                    durationText: model.durationText
-                    sizeText: model.sizeText
-                    resolutionText: model.resolutionText
-                    fpsText: model.fpsText
-                    thumbnailSource: model.thumbnailUrl
-                    downloadState: model.downloadState
-                    progress: model.downloadProgress
-                    speedText: model.speedText
-                    backendName: model.backendName
-                    watermarkFree: model.watermarkFree
-                    backendChoices: model.backendChoices
-                    backendChoiceIndex: model.backendChoiceIndex
-                    failureReason: model.failureReason
-                    selectable: model.selectable
-                    selected: model.selected
-                    pauseSupported: model.pauseSupported
-
-                    restartOnResume: downloadState === "paused" && app.restartOnResume(index)
-                    recoveryKey: downloadState === "failed" ? app.webRecoveryKey(index) : ""
+                    session: app
                     onRecoveryClicked: key => window.showWeb(app.webRecoveryUrl(key), key)
-                    onDownloadClicked: app.download(index)
-                    onPauseClicked: app.pauseDownload(index)
-                    onResumeClicked: app.resumeDownload(index)
-                    onCancelClicked: app.cancelDownload(index)
-                    // 主列表没有勾选（票 18：批次只住解析窗），不接 onSelectionToggled——
-                    // 接了就会把主列表行号递进批次模型，是一条跨模型的暗线。
-                    onBackendChoiceSelected: function (choice) {
-                        app.setBackendChoice(index, choice)
-                    }
                     onPlayClicked: app.play(index)
                     onOpenFolderClicked: app.openContainingFolder(index)
                     onRemoveClicked: {

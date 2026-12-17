@@ -4522,6 +4522,10 @@ void TstApplicationService::cancelRunningKillsDiscardsAndFreesTheSlot()
     QCOMPARE(seam.adapter.startedDownloads(), 2);
     // 取消掉的尝试不留在暂停账上：恢复无从谈起。
     QVERIFY(!seam.service.resumeDownload(kPlatform, QStringLiteral("idA")));
+    // 迟到的进度不能把取消项重新放回进行中。
+    QSignalSpy progress(&seam.service, &ApplicationService::downloadProgressed);
+    emit seam.adapter.downloadProgressed({kPlatform, "idA", 42, 100});
+    QCOMPARE(progress.size(), 0);
 }
 
 void TstApplicationService::cancelPausedDiscardsFilesWithoutAProcess()

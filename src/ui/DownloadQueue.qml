@@ -39,6 +39,35 @@ Item {
         model: queue.entries
         T.ScrollBar.vertical: ScrollBar {}
 
+        // 跨区和入库会刷新模型。正在检查队尾时跟住队尾，中间位置保留滚动距离。
+        Connections {
+            target: queue.entries
+            property real offset: 0
+            property bool followEnd: false
+            property bool pending: false
+            function onModelAboutToBeReset() {
+                if (pending || list.atYBeginning)
+                    return
+                offset = list.contentY - list.originY
+                followEnd = list.atYEnd
+                pending = true
+                Qt.callLater(restore)
+            }
+            function restore() {
+                if (!pending)
+                    return
+                pending = false
+                list.forceLayout()
+                if (followEnd)
+                    list.positionViewAtEnd()
+                else {
+                    list.contentY = list.originY + offset
+                    list.returnToBounds()
+                }
+            }
+            function onQueueFilterChanged() { pending = false }
+        }
+
         delegate: Loader {
             id: delegate
             required property int index
@@ -55,17 +84,27 @@ Item {
                     height: Theme.controlHeight
                     text: delegate.model.title + "  " + delegate.model.sectionCount
                     onClicked: queue.entries.toggleGroup(delegate.index)
-                    background: Rectangle {
-                        color: sectionButton.hovered ? Theme.rowHover : Theme.canvasSubtle
-                        FocusRing { anchors.fill: parent; visible: sectionButton.visualFocus }
+                    background: ControlSurface {
+                        cornerRadius: 0
+                        fill: Theme.canvasSubtle
+                        fillHover: sectionButton.fillHover
+                        fillActive: sectionButton.fillActive
+                        edge: sectionButton.edgeColor
+                        hovered: sectionButton.hovered
+                        pressed: sectionButton.down
+                        focused: sectionButton.visualFocus
+                        scale: sectionButton.pressAmount
                     }
                     contentItem: Row {
+                        scale: sectionButton.pressAmount
                         spacing: Theme.space2
                         Text {
                             height: parent.height
                             verticalAlignment: Text.AlignVCenter
                             font.family: Theme.fontFamilyIcon
                             font.pixelSize: Theme.fontSizeMeta
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: Theme.lineHeightMeta
                             color: Theme.fgMuted
                             text: delegate.model.groupExpanded ? Theme.iconChevronDown : Theme.iconChevronRight
                         }
@@ -74,7 +113,10 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             text: sectionButton.text
                             color: Theme.fgDefault
-                            font.pixelSize: Theme.fontSizeBody
+                            font.pixelSize: Theme.fontSizeSection
+                            lineHeightMode: Text.FixedHeight
+                            lineHeight: Theme.lineHeightSection
+                            font.features: Theme.fontFeaturesTabular
                             font.weight: Theme.fontWeightSemibold
                             font.contextFontMerging: true
                         }
@@ -84,30 +126,12 @@ Item {
 
             Component {
                 id: task
-                EntryRow {
+                MainEntryRow {
                     queueMode: true
-                    title: delegate.model.title
-                    author: delegate.model.author
-                    durationText: delegate.model.durationText
-                    sizeText: delegate.model.sizeText
-                    resolutionText: delegate.model.resolutionText
-                    thumbnailSource: delegate.model.thumbnailUrl
-                    platform: delegate.model.platform
-                    formatText: delegate.model.formatText
-                    downloadState: delegate.model.downloadState
-                    progress: delegate.model.downloadProgress
-                    speedText: delegate.model.speedText
-                    remainingText: delegate.model.remainingText
-                    backendName: delegate.model.backendName
-                    failureReason: delegate.model.failureReason
-                    pauseSupported: delegate.model.pauseSupported
-                    restartOnResume: paused && queue.session.restartOnResume(delegate.index)
-                    recoveryKey: failed ? queue.session.webRecoveryKey(delegate.index) : ""
+                    session: queue.session
+                    model: delegate.model
+                    index: delegate.index
                     onRecoveryClicked: key => queue.recoveryRequested(key)
-                    onDownloadClicked: queue.session.download(delegate.index)
-                    onPauseClicked: queue.session.pauseDownload(delegate.index)
-                    onResumeClicked: queue.session.resumeDownload(delegate.index)
-                    onCancelClicked: queue.session.cancelDownload(delegate.index)
                 }
             }
         }

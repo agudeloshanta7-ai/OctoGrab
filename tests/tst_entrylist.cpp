@@ -142,6 +142,7 @@ private slots:
     void tierNamesAreThePersistedFormatAndUnknownNamesAreRejected();
     void queueFollowsAllAndCountsOnlyUnfinishedTasks();
     void failedTaskStaysInMainQueueUntilRetryOrIngest();
+    void directQueueTitleOmitsCredentialsAndSignatures();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
@@ -649,6 +650,22 @@ void TstEntryList::queueFollowsAllAndCountsOnlyUnfinishedTasks()
     QCOMPARE(model.rowCount(), 0);
 }
 
+void TstEntryList::directQueueTitleOmitsCredentialsAndSignatures()
+{
+    EntryListModel model;
+    const QUrl link("https://user:secret@www.douyin.com/user/example?sign=secret#token");
+    auto direct = withTwoRoutes(entry("hash", link.toString()));
+    direct.urlOnly = true;
+    direct.entry.sourceUrl = link;
+    model.sync({direct}, {});
+    model.markQueuedFor({{direct.entry}});
+    model.setCategory(EntryListModel::Category::Queue);
+    const auto title = roleAt(model, 1, EntryListModel::TitleRole).toString();
+    QVERIFY(!title.contains("secret"));
+    QVERIFY(!title.contains("token"));
+    QVERIFY(title.contains("example"));
+}
+
 void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()
 {
     EntryListModel model;
@@ -720,6 +737,8 @@ void TstEntryList::dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgres
     EntryListModel model;
     const auto a = entry("a", "A");
     auto b = audio("b", "B");
+    b.resolutionHeight = 1080;
+    b.sizeBytes = 1048576;
     b.requestedAudioFormat = AudioFormat::Mp3;
     model.sync({withTwoRoutes(a), {b}}, {});
     model.markQueuedFor({{a}, {b}}, {ContainerFormat::Mp4});
@@ -731,6 +750,12 @@ void TstEntryList::dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgres
     QCOMPARE(roleAt(model, 1, EntryListModel::ProgressRole), -1.0);
     QCOMPARE(roleAt(model, 1, EntryListModel::BackendNameRole), "yt-dlp");
     QCOMPARE(roleAt(model, 3, EntryListModel::FormatTextRole), "MP3");
+    QVERIFY(roleAt(model, 3, EntryListModel::ResolutionTextRole).toString().isEmpty());
+    QVERIFY(roleAt(model, 3, EntryListModel::SizeTextRole).toString().isEmpty());
+    model.applyConversionQueued(kPlatform, "a");
+    QCOMPARE(roleAt(model, 1, EntryListModel::BackendNameRole), "yt-dlp");
+    model.applyConversionProgress(kPlatform, "a", 21);
+    QCOMPARE(roleAt(model, 1, EntryListModel::BackendNameRole), "yt-dlp");
 }
 
 void TstEntryList::videoAndAudioCategoriesSplitTheList()

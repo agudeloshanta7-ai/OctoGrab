@@ -35,6 +35,7 @@ Item {
     // choices 少于两个就没有可选的，那一格退回票 02 的静态芯片。
     property var backendChoices: []
     property int backendChoiceIndex: 0
+    readonly property bool showQueueChoice: queueMode && failed && backendChoices.length > 1
     // 回退穷尽之后的失败原因。适配器翻译好的两句话，行上原样显示（ui.md 反馈三级：内联）。
     property string failureReason
     // 批量勾选（票 05）。selectable 为假的行不画方块、只留白占位：库条目是既成事实，
@@ -83,6 +84,7 @@ Item {
 
     // 元数据的数值列。固定列宽、列内右对齐，两个数值列才会在行与行之间对齐。
     component MetricColumn: Text {
+        visible: !row.queueMode
         width: Theme.metadataColumnWidth
         horizontalAlignment: Text.AlignRight
         anchors.verticalCenter: parent.verticalCenter
@@ -286,7 +288,7 @@ Item {
     // Row 会跳过不可见的子项，所以已处理徽章隐去时不会在数值列右边留一个空洞。
     Row {
         id: rightCluster
-        visible: !row.queueMode
+        visible: !row.queueMode || row.showQueueChoice
 
         anchors.right: actionArea.left
         anchors.rightMargin: Theme.space3
@@ -336,11 +338,12 @@ Item {
         // （Theme.provenanceColumnWidth），后端名长短只改变列内留白，不推着左边的
         // 已处理徽章与数值列逐行漂移；右对齐保住右端观感（水印徽章仍钉行右端）。
         Item {
-            width: Theme.provenanceColumnWidth
+            width: row.queueMode ? provenanceBadge.implicitWidth : Theme.provenanceColumnWidth
             height: provenanceBadge.implicitHeight
 
             ProvenanceBadge {
                 id: provenanceBadge
+                objectName: "backendChoice"
 
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
@@ -357,7 +360,7 @@ Item {
 
     Column {
         id: queueMetrics
-        visible: row.queueMode
+        visible: row.queueMode && !row.showQueueChoice
         anchors.right: actionArea.left
         anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
@@ -366,6 +369,8 @@ Item {
         Text {
             text: row.queueStatus
             font.pixelSize: Theme.fontSizeMeta
+            lineHeightMode: Text.FixedHeight
+            lineHeight: Theme.lineHeightMeta
             font.features: Theme.fontFeaturesTabular
             font.contextFontMerging: true
             color: row.failed ? Theme.dangerFg : row.downloading || row.converting
@@ -383,7 +388,7 @@ Item {
 
         anchors.left: thumbnail.right
         anchors.leftMargin: Theme.space3
-        anchors.right: row.queueMode ? queueMetrics.left : rightCluster.left
+        anchors.right: row.queueMode && !row.showQueueChoice ? queueMetrics.left : rightCluster.left
         anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
         spacing: 0
@@ -415,7 +420,7 @@ Item {
 
             width: textColumn.width
             text: row.queueMode
-                ? [row.platform, row.resolutionText, row.formatText, row.backendName, row.author,
+                ? [row.platform, row.resolutionText, row.formatText, row.showQueueChoice ? "" : row.backendName, row.author,
                    row.sizeText].filter(Boolean).join("  ·  ") : row.author
             textFormat: Text.PlainText
             color: Theme.fgMuted
@@ -434,6 +439,8 @@ Item {
                   .filter(Boolean).join("    ")
             color: Theme.accentFg
             font.pixelSize: Theme.fontSizeMeta
+            lineHeightMode: Text.FixedHeight
+            lineHeight: Theme.lineHeightMeta
             font.contextFontMerging: true
             font.features: Theme.fontFeaturesTabular
             elide: Text.ElideRight

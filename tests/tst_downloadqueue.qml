@@ -38,6 +38,7 @@ TestCase {
     }
 
     function test_queue(data) {
+        failOnWarning(/.*(TypeError|ReferenceError|Unable to assign).*/)
         const host = createTemporaryObject(fixture, test, { width: data.width })
         verify(host)
         tryVerify(() => host.visible)
@@ -61,6 +62,8 @@ TestCase {
         tryCompare(list, "count", data.count + 2)
         mouseClick(findChild(host.contentItem, "queueFilter4"))
         tryCompare(list, "count", 2)
+        tryVerify(() => list.itemAtIndex(1) && !!findChild(list.itemAtIndex(1), "backendChoice"))
+        verify(findChild(list.itemAtIndex(1), "backendChoice").visible)
         host.drawer.expand()
         tryCompare(host.drawer, "reveal", 1)
         host.drawer.fold()
@@ -70,6 +73,9 @@ TestCase {
         tryCompare(list, "count", data.count + 2)
         list.positionViewAtEnd()
         tryVerify(() => list.itemAtIndex(list.count - 1) !== null)
+        host.entries.dispatchNext()
+        waitForRendering(list)
+        tryVerify(() => list.atYEnd)
         host.close()
     }
 

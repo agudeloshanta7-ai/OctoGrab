@@ -24,6 +24,11 @@ QString rowKey(const MediaEntry &entry)
     return QStringLiteral("key\n") + dedupeKey(entry);
 }
 
+QString displaySource(const QUrl &url)
+{
+    return url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+
 struct CategoryChoice {
     QStringView label;
     EntryListModel::Category value;
@@ -40,21 +45,23 @@ constexpr std::array kCategoryChoices{
     CategoryChoice{u"已处理", EntryListModel::Category::Processed},
 };
 
+// 正值同时是筛选项下标，0 在筛选器里表示全部任务。
+enum QueueSection { NoSection, InProgress, Waiting, Paused, Failed };
 const QStringList queueLabels{"全部任务", "进行中", "等待中", "已暂停", "失败"};
 
-int queueSection(const QString &state)
+QueueSection queueSection(const QString &state)
 {
     using Model = EntryListModel;
     if (state == Model::stateDownloading || state == Model::stateWaitingConvert
         || state == Model::stateConverting)
-        return 1;
+        return InProgress;
     if (state == Model::stateQueued)
-        return 2;
+        return Waiting;
     if (state == Model::statePaused)
-        return 3;
+        return Paused;
     if (state == Model::stateFailed)
-        return 4;
-    return 0;
+        return Failed;
+    return NoSection;
 }
 
 struct SortChoice {
@@ -138,7 +145,7 @@ std::optional<Provenance> EntryListModel::displayedProvenance(const Row &row)
 {
     if (row.entry.provenance)
         return row.entry.provenance;
-    if (row.runningBackend && (row.downloadState == stateDownloading || row.downloadState == statePaused))
+    if (row.runningBackend && (queueSection(row.downloadState) == InProgress || row.downloadState == statePaused))
         return row.runningBackend;
     if (row.routeIndex < row.routes.size())
         return row.routes.at(row.routeIndex);
@@ -242,6 +249,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     const int source = m_visible.at(index.row());
     const Row &row = source < 0 ? m_queueHeaders.constFind(-source).value() : m_rows.at(source);
     const MediaEntry &entry = row.entry;
+    const bool audioTask = entry.requestedAudioFormat && row.downloadState != stateLibrary;
 
     switch (role) {
     case RemainingTextRole:
@@ -278,17 +286,25 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case PreviewStatusRole:
         return row.previewStatus;
     case TitleRole:
-        return row.direct ? QStringLiteral("抖音直投（视频数量未知）") : entry.title;
+        if (row.direct)
+            return row.group >= 0 ? QStringLiteral("抖音直投（视频数量未知）") : displaySource(entry.sourceUrl);
+        return entry.title;
     case AuthorRole:
         return entry.author;
     case DurationTextRole:
         return entry.durationSeconds ? formatDuration(*entry.durationSeconds) : QString();
     case SizeTextRole:
+        if (audioTask)
+            return QString();
         return entry.sizeBytes ? formatBytes(*entry.sizeBytes) : QString();
     case ResolutionTextRole:
+        if (audioTask)
+            return QString();
         return entry.resolutionHeight ? QStringLiteral("%1p").arg(*entry.resolutionHeight)
                                       : QString();
     case FpsTextRole:
+        if (audioTask)
+            return QString();
         return entry.fps ? QStringLiteral("%1fps").arg(*entry.fps) : QString();
     case ThumbnailUrlRole:
         // 本地优先、远端兜底（票 21，ADR-0013；翻转票 20 的远端优先）：本地 jpg 在就用本地
@@ -384,8 +400,7 @@ void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
         header.header = true;
         header.group = i;
         header.collapsed = collapsed.contains(i);
-        const QString source = group.url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery
-                                                          | QUrl::RemoveFragment);
+        const QString source = displaySource(group.url);
         const QString title = hasEntries && next->entry.collection
             ? next->entry.collection->title : QString();
         header.entry.title = QStringLiteral("%1 · %2").arg(i + 1).arg(
@@ -560,6 +575,7 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
                 ? std::optional{old.routes.at(old.routeIndex).backend}
                 : std::nullopt;
         row.entry = routed.entry;
+        row.direct = routed.urlOnly;
         row.routes = routed.routes;
         row.routeIndex = 0;
         if (chosen) {
@@ -589,6 +605,7 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
         const RoutedEntry &routed = current.value(key);
         Row row;
         row.entry = routed.entry;
+        row.direct = routed.urlOnly;
         row.routes = routed.routes;
         if (inLibrary.contains(key)) {
             row.downloadState = stateLibrary;
@@ -722,7 +739,8 @@ bool EntryListModel::matches(const Row &row) const
 
     if (m_searchText.isEmpty())
         return true;
-    return row.entry.title.contains(m_searchText, Qt::CaseInsensitive)
+    const QString title = row.direct ? displaySource(row.entry.sourceUrl) : row.entry.title;
+    return title.contains(m_searchText, Qt::CaseInsensitive)
            || row.entry.author.contains(m_searchText, Qt::CaseInsensitive);
 }
 
