@@ -162,6 +162,11 @@ Item {
         // 未勾选时只留白占位，悬停或键盘聚焦才把方块放出来。
         indicatorRevealed: row.queueMode || checked || hovered || activeFocus
         onClicked: row.queueMode ? row.queueSelectionToggled(checked, false) : row.selectionToggled(checked)
+        Keys.onSpacePressed: event => {
+            event.accepted = row.queueMode && !!(event.modifiers & Qt.ShiftModifier)
+            if (event.accepted && !event.isAutoRepeat)
+                row.queueSelectionToggled(!row.selected, true)
+        }
         MouseArea {
             anchors.fill: parent
             enabled: row.queueMode

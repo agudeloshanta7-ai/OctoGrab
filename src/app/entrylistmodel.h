@@ -131,6 +131,7 @@ public:
     void setQueueFilter(int filter);
     int queueResultCount() const { return m_queueResults; }
     Q_INVOKABLE void selectQueueRow(int row, bool selected, bool extend);
+    enum class QueueAction { Pause, Resume, Retry, Cancel, Remove };
     struct QueueTarget {
         DownloadRequest request;
         qint64 order;
@@ -138,6 +139,7 @@ public:
         bool started;
     };
     struct QueuePlan {
+        QueueAction action;
         QList<QueueTarget> targets;
         QMap<QString, int> skipped;
     };
@@ -310,6 +312,8 @@ private:
     // 状态机内部（markQueued / markQueuedFor / 进度与失败的迁移）只问 isSelectable，
     // 对外的勾选查询与操作问它——主列表模型关掉勾选后一行可勾的都没有。
     bool offersSelection(const Row &row) const;
+    enum class Eligibility { Allowed, Unsupported, Converting, WrongState };
+    Eligibility eligibility(const Row &row, QueueAction action) const;
 
     bool matches(const Row &row) const;
     void queueStateChanged();

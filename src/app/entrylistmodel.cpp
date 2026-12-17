@@ -131,6 +131,11 @@ constexpr std::array kCategoryChoices{
 
 // 正值同时是筛选项下标，0 在筛选器里表示全部任务。
 enum QueueSection { NoSection, InProgress, Waiting, Paused, Failed };
+using QueueAction = EntryListModel::QueueAction;
+const QMap<QString, QueueAction> queueCommands{
+    {"pause", QueueAction::Pause}, {"resume", QueueAction::Resume}, {"retry", QueueAction::Retry},
+    {"cancel", QueueAction::Cancel}, {"remove", QueueAction::Remove}
+};
 const QStringList queueLabels{"全部任务", "进行中", "等待中", "已暂停", "失败"};
 
 QueueSection queueSection(const QString &state)
@@ -1032,7 +1037,7 @@ void EntryListModel::setSelected(int row, bool selected)
     target.selected = selected;
     const QModelIndex changed = index(row);
     emit dataChanged(changed, changed);
-    if (target.group >= 0) {
+    if (target.group >= 0 && m_category != Category::Queue) {
         int header = row - 1;
         while (header >= 0 && !m_rows.at(m_visible.at(header)).header)
             --header;
@@ -1041,30 +1046,53 @@ void EntryListModel::setSelected(int row, bool selected)
     emit selectionChanged();
 }
 
-EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &action, const QString &singleKey) const
+EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAction action) const
 {
-    QueuePlan plan;
+    const auto &state = row.downloadState;
+    if (action == QueueAction::Pause || action == QueueAction::Cancel) {
+        if (state == stateDownloading) {
+            const auto backend = displayedProvenance(row);
+            return backend && m_pauseCapableBackends.contains(backend->backend)
+                ? Eligibility::Allowed : Eligibility::Unsupported;
+        }
+        if (state == stateQueued || (action == QueueAction::Cancel && state == statePaused))
+            return Eligibility::Allowed;
+        if (state == stateConverting || state == stateWaitingConvert)
+            return Eligibility::Converting;
+    } else if (action == QueueAction::Resume ? state == statePaused : state == stateFailed) {
+        return Eligibility::Allowed;
+    }
+    return Eligibility::WrongState;
+}
+
+EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, const QString &singleKey) const
+{
+    const auto action = queueCommands.constFind(command);
+    if (action == queueCommands.cend())
+        return {};
+    QueuePlan plan{action.value()};
     const bool selected = singleKey.isEmpty() && selectedCount() > 0;
     const bool global = singleKey.isEmpty() && !selected;
-    if (global && (action == "cancel" || action == "remove"))
+    if (global && (plan.action == QueueAction::Cancel || plan.action == QueueAction::Remove))
         return plan;
     for (const Row &row : m_rows) {
         if (!row.task || (selected && !row.selected)
             || (!singleKey.isEmpty() && dedupeKey(row.entry) != singleKey))
             continue;
-        const auto &state = row.downloadState;
-        const bool stop = action == "pause" || action == "cancel";
-        if (stop && state == stateDownloading
-            && (!row.runningBackend || !m_pauseCapableBackends.contains(row.runningBackend->backend))) {
+        switch (eligibility(row, plan.action)) {
+        case Eligibility::Allowed:
+            plan.targets.append({*row.task, row.queueOrder, row.downloadState, row.runningBackend.has_value()});
+            break;
+        case Eligibility::Unsupported:
             ++plan.skipped[tr("后端不支持")];
-        } else if (stop && (state == stateConverting || state == stateWaitingConvert)) {
+            break;
+        case Eligibility::Converting:
             ++plan.skipped[tr("已进入转换阶段")];
-        } else if ((stop && (state == stateQueued || state == stateDownloading))
-                   || ((action == "resume" || action == "cancel") && state == statePaused)
-                   || ((action == "retry" || action == "remove") && state == stateFailed)) {
-            plan.targets.append({*row.task, row.queueOrder, state, row.runningBackend.has_value()});
-        } else if (!global) {
-            ++plan.skipped[tr("任务状态不适用")];
+            break;
+        case Eligibility::WrongState:
+            if (!global)
+                ++plan.skipped[tr("任务状态不适用")];
+            break;
         }
     }
     // 暂停或取消在途任务会释放名额，先处理目标中的等待项，防止它们被提前派发。
@@ -1079,8 +1107,18 @@ EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &action, const
 QVariantMap EntryListModel::queueCounts() const
 {
     QVariantMap counts;
-    for (const QString &action : QStringList{"pause", "resume", "retry", "cancel", "remove"})
-        counts.insert(action, int(queuePlan(action).targets.size()));
+    const bool selected = selectedCount() > 0;
+    for (auto it = queueCommands.cbegin(); it != queueCommands.cend(); ++it) {
+        const auto action = it.value();
+        int count = 0;
+        if (selected || (action != QueueAction::Cancel && action != QueueAction::Remove)) {
+            for (const Row &row : m_rows) {
+                if (row.task && (!selected || row.selected) && eligibility(row, action) == Eligibility::Allowed)
+                    ++count;
+            }
+        }
+        counts.insert(it.key(), count);
+    }
     return counts;
 }
 

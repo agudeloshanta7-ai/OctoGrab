@@ -97,8 +97,22 @@ TestCase {
         tryCompare(host.entries, "queueSelectedCount", 6)
         mouseClick(findChild(host.contentItem, "selectQueue"))
         compare(host.entries.queueSelectedCount, 0)
+        one.forceActiveFocus()
+        keyClick(Qt.Key_Space)
+        three.forceActiveFocus()
+        keyClick(Qt.Key_Space, Qt.ShiftModifier)
+        compare(host.entries.queueSelectedCount, 3)
         mouseDrag(list.itemAtIndex(1), 85, 35, 0, 152, Qt.LeftButton)
         tryCompare(host.queueActions, "moved", "YouTube\n4/YouTube\n6")
+        for (const placement of ["First", "Last"]) {
+            mouseClick(findChild(list.itemAtIndex(2), "taskMenuButton"))
+            const move = findChild(host.contentItem, "move" + placement)
+            tryVerify(() => move.visible && move.enabled)
+            waitForRendering(move)
+            mouseClick(move)
+            tryCompare(host.queueActions, "moved", "YouTube\n5/" + placement.toLowerCase())
+            tryVerify(() => !move.visible)
+        }
         host.close()
     }
 
@@ -145,6 +159,7 @@ TestCase {
             const action = findChild(host.contentItem, name)
             verify(!!action, name)
             tryVerify(() => action.visible && action.enabled)
+            waitForRendering(action)
             mouseClick(action)
             tryVerify(() => !action.visible)
         }
@@ -163,6 +178,8 @@ TestCase {
         verify(!host.copied.includes("secret"))
         choose("toggleDetails")
         tryCompare(row, "height", collapsed)
+        choose("removeFailed")
+        compare(host.queueActions.requested, "remove/YouTube\n3")
         host.close()
     }
 

@@ -22,7 +22,7 @@ signals:
     void failedTasksRemoved(const QSet<QString> &keys);
 
 private:
-    void execute(const QString &action, EntryListModel::QueuePlan plan);
+    void execute(EntryListModel::QueuePlan plan);
     EntryListModel &m_model;
     ApplicationService &m_service;
     QString m_action;

@@ -1,5 +1,6 @@
 #include <QDate>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -117,6 +118,8 @@ private slots:
     void pauseDuringMergeSelfHealsOnResume();
     void cancellationWithoutOwnershipPreservesFiles();
     void cleanupEstimateExcludesUnrelatedAndCompleteFiles();
+    void cleanupDoesNotClaimAnotherTasksStreamName();
+    void cleanupIsolatesSameIdAcrossPlatforms();
     void redownloadRightAfterCancelKeepsItsOwnFiles();
 };
 
@@ -996,6 +999,12 @@ MediaEntry pauseCandidate(const QString &contentId)
     return entry;
 }
 
+QString stagedPath(const QTemporaryDir &root, const QString &fileName)
+{
+    QDirIterator files(root.path(), {fileName}, QDir::Files, QDirIterator::Subdirectories);
+    return files.hasNext() ? files.next() : QString();
+}
+
 QString fakeYtdlpPath()
 {
     return QDir{QStringLiteral(OCTOGRAB_FAKEYTDLP_DIR)}.filePath(QStringLiteral("fakeytdlp.exe"));
@@ -1065,7 +1074,9 @@ void TstYtDlpAdapter::webDownloadUsesOwnKeyAndPrivateOptions()
     QVERIFY(completed.wait(5000));
     QVERIFY(!progress.isEmpty());
     QCOMPARE(progress.first().first().value<DownloadProgress>().platform, item.platform);
-    QFile product(staging.filePath(QStringLiteral("web-123.mp4")));
+    QVERIFY(stale.open(QIODevice::ReadOnly));
+    QCOMPARE(stale.readAll(), "old-video");
+    QFile product(stagedPath(staging, "web-123.mp4"));
     QVERIFY(product.open(QIODevice::ReadOnly));
     QVERIFY(!product.readAll().contains("old-video"));
     QFile file(log);
@@ -1137,7 +1148,7 @@ void TstYtDlpAdapter::pauseKillsTheProcessSilentlyAndKeepsThePartFile()
     QTest::qWait(200);
     QCOMPARE(progressed.count(), progressAtPause);
 
-    QVERIFY(QFileInfo::exists(staging.filePath(entry.contentId + QStringLiteral(".mp4.part"))));
+    QVERIFY(!stagedPath(staging, entry.contentId + ".mp4.part").isEmpty());
 }
 
 // 取消 = 杀进程 + 删净这条内容在临时区的全部文件（.part / 续传账 / 字幕 / 结果文件），
@@ -1158,10 +1169,13 @@ void TstYtDlpAdapter::cancelDiscardsEveryStagedFileOfTheContent()
 
     // 续传账与字幕附件也在这条内容的名下（命名约定 %(id)s 开头）。
     const QString id = entry.contentId;
+    const auto part = stagedPath(staging, id + ".mp4.part");
+    QVERIFY(!part.isEmpty());
+    const QDir task = QFileInfo(part).dir();
     for (const QString &name : {id + QStringLiteral(".mp4.part.ytdl"),
                                 id + QStringLiteral(".en.srt"),
                                 QStringLiteral("neighbor01.mp4.part")}) {
-        QFile file(staging.filePath(name));
+        QFile file(task.filePath(name));
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("x");
     }
@@ -1170,10 +1184,10 @@ void TstYtDlpAdapter::cancelDiscardsEveryStagedFileOfTheContent()
     QTest::qWait(300);
     QCOMPARE(failed.count(), 0);
     QCOMPARE(completed.count(), 0);
-    QVERIFY(!QFileInfo::exists(staging.filePath(id + QStringLiteral(".mp4.part"))));
-    QVERIFY(!QFileInfo::exists(staging.filePath(id + QStringLiteral(".mp4.part.ytdl"))));
-    QVERIFY(!QFileInfo::exists(staging.filePath(id + QStringLiteral(".en.srt"))));
-    QVERIFY(QFileInfo::exists(staging.filePath(QStringLiteral("neighbor01.mp4.part"))));
+    QVERIFY(!QFileInfo::exists(part));
+    QVERIFY(!QFileInfo::exists(task.filePath(id + ".mp4.part.ytdl")));
+    QVERIFY(!QFileInfo::exists(task.filePath(id + ".en.srt")));
+    QVERIFY(QFileInfo::exists(task.filePath("neighbor01.mp4.part")));
 }
 
 // 恢复 = 同参重新起进程（服务层重新入队后走的就是 download()）：命令逐字相同，
@@ -1193,7 +1207,7 @@ void TstYtDlpAdapter::resumeRerunsTheSameCommandAndCompletes()
     QVERIFY(progressed.wait(5000));
     adapter.cancelDownload(entry.platform, entry.contentId, false);
     QTest::qWait(200);
-    const QString partPath = staging.filePath(entry.contentId + QStringLiteral(".mp4.part"));
+    const QString partPath = stagedPath(staging, entry.contentId + ".mp4.part");
     QVERIFY(QFileInfo::exists(partPath));
     QVERIFY(QFileInfo(partPath).size() > 0);
 
@@ -1203,7 +1217,7 @@ void TstYtDlpAdapter::resumeRerunsTheSameCommandAndCompletes()
     const DownloadOutcome outcome = completed.first().first().value<DownloadOutcome>();
     QCOMPARE(outcome.artifacts.size(), qsizetype{1});
     const QString product = outcome.artifacts.first().stagedFilePath;
-    QCOMPARE(product, staging.filePath(entry.contentId + QStringLiteral(".mp4")));
+    QCOMPARE(product, QFileInfo(partPath).dir().filePath(entry.contentId + ".mp4"));
     QCOMPARE(QFileInfo(product).size(), qint64(65536));
     QVERIFY(!QFileInfo::exists(partPath));
 
@@ -1233,8 +1247,8 @@ void TstYtDlpAdapter::pauseDuringMergeSelfHealsOnResume()
     QSignalSpy completed(&adapter, &BackendAdapter::downloadCompleted);
     QSignalSpy failed(&adapter, &BackendAdapter::downloadFailed);
     adapter.download(entry, TierSelection{});
-    const QString videoStream = staging.filePath(entry.contentId + QStringLiteral(".f160.mp4"));
-    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(videoStream), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!stagedPath(staging, entry.contentId + ".f160.mp4").isEmpty(), 5000);
+    const QString videoStream = stagedPath(staging, entry.contentId + ".f160.mp4");
 
     adapter.cancelDownload(entry.platform, entry.contentId, false);
     QTest::qWait(200);
@@ -1247,9 +1261,9 @@ void TstYtDlpAdapter::pauseDuringMergeSelfHealsOnResume()
     QCOMPARE(failed.count(), 0);
     const DownloadOutcome outcome = completed.first().first().value<DownloadOutcome>();
     QCOMPARE(outcome.artifacts.first().stagedFilePath,
-             staging.filePath(entry.contentId + QStringLiteral(".mp4")));
+             QFileInfo(videoStream).dir().filePath(entry.contentId + ".mp4"));
     QVERIFY(!QFileInfo::exists(videoStream));
-    QVERIFY(!QFileInfo::exists(staging.filePath(entry.contentId + QStringLiteral(".f139.m4a"))));
+    QVERIFY(stagedPath(staging, entry.contentId + ".f139.m4a").isEmpty());
 }
 
 // 已暂停的任务可以清理，完整文件与不属于本任务的文件原样保留。
@@ -1273,7 +1287,7 @@ void TstYtDlpAdapter::cleanupEstimateExcludesUnrelatedAndCompleteFiles()
     QVERIFY(progress.wait(5000));
     adapter.cancelDownload(item.platform, id, false);
     QTest::qWait(200);
-    const QFileInfo part(staging.filePath(id + ".mp4.part"));
+    const QFileInfo part(stagedPath(staging, id + ".mp4.part"));
     QVERIFY(part.size() > 0);
     QCOMPARE(adapter.discardableBytes(item.platform, id), part.size());
     QCOMPARE(adapter.discardableBytes("Other", id), 0);
@@ -1281,6 +1295,54 @@ void TstYtDlpAdapter::cleanupEstimateExcludesUnrelatedAndCompleteFiles()
     QTRY_VERIFY(!QFileInfo::exists(part.filePath()));
     for (const QString &name : keep)
         QVERIFY2(QFileInfo::exists(staging.filePath(name)), qPrintable(name));
+}
+
+void TstYtDlpAdapter::cleanupDoesNotClaimAnotherTasksStreamName()
+{
+    QTemporaryDir staging;
+    QVERIFY(staging.isValid());
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, staging.path());
+    const auto a = pauseCandidate("clip");
+    const auto b = pauseCandidate("clip.f137");
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "hang");
+    QSignalSpy progress(&adapter, &BackendAdapter::downloadProgressed);
+    for (const auto &item : {a, b}) {
+        adapter.download(item, {});
+        QVERIFY(progress.wait(5000));
+        adapter.cancelDownload(item.platform, item.contentId, false);
+    }
+    QTest::qWait(200);
+    const QString other = stagedPath(staging, "clip.f137.mp4.part");
+    const auto size = QFileInfo(other).size();
+    QVERIFY(size > 0);
+    adapter.cancelDownload(a.platform, a.contentId, true);
+    QCOMPARE(QFileInfo(other).size(), size);
+    QCOMPARE(adapter.discardableBytes(a.platform, a.contentId), 0);
+}
+
+void TstYtDlpAdapter::cleanupIsolatesSameIdAcrossPlatforms()
+{
+    QTemporaryDir staging;
+    QVERIFY(staging.isValid());
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, staging.path());
+    const auto a = pauseCandidate("same");
+    auto b = a;
+    b.platform = "other";
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "hang");
+    QSignalSpy progress(&adapter, &BackendAdapter::downloadProgressed);
+    for (const auto &item : {a, b}) {
+        adapter.download(item, {});
+        QVERIFY(progress.wait(5000));
+        adapter.cancelDownload(item.platform, item.contentId, false);
+    }
+    QTest::qWait(200);
+    const auto size = adapter.discardableBytes(a.platform, a.contentId);
+    QVERIFY(size > 0);
+    QCOMPARE(adapter.discardableBytes(b.platform, b.contentId), size);
+    adapter.cancelDownload(a.platform, a.contentId, true);
+    QCOMPARE(adapter.discardableBytes(b.platform, b.contentId), size);
+    adapter.cancelDownload(b.platform, b.contentId, true);
+    QVERIFY(stagedPath(staging, "same.mp4.part").isEmpty());
 }
 
 void TstYtDlpAdapter::cancellationWithoutOwnershipPreservesFiles()
@@ -1322,7 +1384,7 @@ void TstYtDlpAdapter::redownloadRightAfterCancelKeepsItsOwnFiles()
     // 不等旧进程收尾就重下：行回未下载态后用户立刻点「下载」就是这条时序。
     adapter.download(entry, TierSelection{});
     QVERIFY(completed.wait(5000));
-    const QString product = staging.filePath(entry.contentId + QStringLiteral(".mp4"));
+    const QString product = stagedPath(staging, entry.contentId + ".mp4");
     QVERIFY(QFileInfo::exists(product));
 
     // 退避重试跨约 8 秒：等过前几轮，新产物必须还在。

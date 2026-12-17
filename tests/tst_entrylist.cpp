@@ -1,4 +1,5 @@
 #include <QDate>
+#include <QDirIterator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <core/applicationservice.h>
@@ -108,6 +109,19 @@ RoutedEntry withOneRoute(const MediaEntry &candidate)
     return RoutedEntry{candidate, {Provenance{BackendId::YtDlp, true}}};
 }
 
+void connectQueueModel(ApplicationService &service, EntryListModel &model)
+{
+    model.setSelectionEnabled(false);
+    model.setPauseCapableBackends({BackendId::YtDlp});
+    QObject::connect(&service, &ApplicationService::downloadsAccepted, &model,
+                     [&model](const auto &requests) { model.markQueuedFor(requests); });
+    QObject::connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
+    QObject::connect(&service, &ApplicationService::downloadPaused, &model, &EntryListModel::applyPaused);
+    QObject::connect(&service, &ApplicationService::downloadResumed, &model, &EntryListModel::applyResumed);
+    QObject::connect(&service, &ApplicationService::downloadFailed, &model, &EntryListModel::applyFailure);
+    QObject::connect(&service, &ApplicationService::downloadCancelled, &model, &EntryListModel::applyCancelled);
+}
+
 } // namespace
 
 // 第一屏与媒体库的 QML 面前那一层：行集合、显示文本、进度落位、档位下标翻译、分类与搜索。
@@ -157,6 +171,7 @@ private slots:
     void queueActionsCountApplicableTasksAndExplainSkips();
     void cancelConfirmationProtectsTheTasksAndTheirFiles();
     void mixedQueueChecksTargetsAgainAfterConfirmation();
+    void cancellingQueuedOverrideDiscardsPreviousProgress();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
     void processedCategoryShowsOnlyLibraryRows();
@@ -843,6 +858,35 @@ void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()
     QCOMPARE(model.rowCount(), 0);
 }
 
+void TstEntryList::cancellingQueuedOverrideDiscardsPreviousProgress()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    YtDlpAdapter yt(QStringLiteral(OCTOGRAB_FAKEYTDLP_DIR "/fakeytdlp.exe"), {}, temp.path());
+    FakeBackendAdapter dtk(BackendId::Dtk, "www.youtube.com", temp.path());
+    dtk.holdDownload(true);
+    ApplicationService service{MediaLibrary{temp.filePath("library")}};
+    service.addAdapter(&yt);
+    service.addAdapter(&dtk);
+    service.setMaxConcurrentDownloads(1);
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "fail-after-progress");
+    QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+    const auto a = entry("a", "A");
+    auto requests = service.downloadBatch({{a, BackendId::YtDlp}}, {});
+    QVERIFY(failed.wait(5000));
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+    QVERIFY(service.download(entry("b", "B"), {}, BackendId::Dtk));
+    requests.first().backend = BackendId::Dtk;
+    QCOMPARE(service.downloadBatch(requests, {}).size(), 1);
+    QDirIterator files(temp.path(), {"a.mp4.part"}, QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(files.hasNext());
+    const QString part = files.next();
+    QVERIFY(service.discardableBytes(a) > 0);
+    QVERIFY(service.cancelDownload(kPlatform, "a"));
+    QVERIFY(!QFileInfo::exists(part));
+    QVERIFY(dtk.cancelCalls().isEmpty());
+}
+
 void TstEntryList::mixedQueueChecksTargetsAgainAfterConfirmation()
 {
     QTemporaryDir temp;
@@ -857,16 +901,8 @@ void TstEntryList::mixedQueueChecksTargetsAgainAfterConfirmation()
     service.addAdapter(&dtk);
     service.setMaxConcurrentDownloads(2);
     EntryListModel model;
-    model.setSelectionEnabled(false);
-    model.setPauseCapableBackends({BackendId::YtDlp});
+    connectQueueModel(service, model);
     QueueActions actions(model, service);
-    connect(&service, &ApplicationService::downloadsAccepted, &model,
-            [&](const auto &requests) { model.markQueuedFor(requests); });
-    connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
-    connect(&service, &ApplicationService::downloadPaused, &model, &EntryListModel::applyPaused);
-    connect(&service, &ApplicationService::downloadResumed, &model, &EntryListModel::applyResumed);
-    connect(&service, &ApplicationService::downloadFailed, &model, &EntryListModel::applyFailure);
-    connect(&service, &ApplicationService::downloadCancelled, &model, &EntryListModel::applyCancelled);
     QSignalSpy summary(&actions, &QueueActions::reported);
     const auto a = entry("a", "A");
     const auto b = entry("b", "B");
@@ -912,13 +948,8 @@ void TstEntryList::cancelConfirmationProtectsTheTasksAndTheirFiles()
     service.setMaxConcurrentDownloads(1);
     service.addAdapter(&adapter);
     EntryListModel model;
-    model.setSelectionEnabled(false);
-    model.setPauseCapableBackends({BackendId::YtDlp});
+    connectQueueModel(service, model);
     QueueActions actions(model, service);
-    connect(&service, &ApplicationService::downloadsAccepted, &model,
-            [&](const auto &requests) { model.markQueuedFor(requests); });
-    connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
-    connect(&service, &ApplicationService::downloadCancelled, &model, &EntryListModel::applyCancelled);
     QSignalSpy confirmation(&actions, &QueueActions::confirmationRequested);
     QSignalSpy started(&service, &ApplicationService::downloadStarted);
     QSignalSpy progress(&service, &ApplicationService::downloadProgressed);
@@ -929,7 +960,9 @@ void TstEntryList::cancelConfirmationProtectsTheTasksAndTheirFiles()
     QCOMPARE(service.downloadBatch({{a}, {b}}, {}).size(), 2);
     QVERIFY(progress.wait(5000));
     model.setAllVisibleSelected(true);
-    const auto part = temp.filePath("abcdefghijk.mp4.part");
+    QDirIterator files(temp.path(), {"abcdefghijk.mp4.part"}, QDir::Files, QDirIterator::Subdirectories);
+    QVERIFY(files.hasNext());
+    const auto part = files.next();
     const auto bytes = QFileInfo(part).size();
     QVERIFY(bytes > 0);
     actions.request("cancel", {});

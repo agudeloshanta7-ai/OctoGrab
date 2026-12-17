@@ -59,11 +59,8 @@ private:
     // 建好进程、填上程序与参数，但不 start()：调用方连完信号再启动，
     // 因为 FailedToStart 可能是同步发出的，先启动后连接就会漏掉它。
     QProcess *prepareProcess(const QStringList &arguments);
-    QStringList discardableFiles(const QString &key) const;
-    bool removeStagedFilesFor(const QString &key);
-    // 取消后的删净退避重试（Windows 句柄释放比进程退出通知晚）：200ms 首发、
-    // 800ms 步进退避共五轮，删净即停；代际不符（取消后已重下）即弃。
-    void scheduleDiscard(const QString &key, int attempt, int revision);
+    QStringList discardableFiles(const QString &directory, const QString &contentId) const;
+    void scheduleDiscard(const QString &directory, const QString &contentId, int attempt = 0);
 
     QString m_executablePath;
     QString m_ffmpegLocation;
@@ -74,11 +71,8 @@ private:
     // 在飞的下载进程（键 = 平台 + 内容 ID）：cancelDownload 靠它找到该杀谁。
     // finished / FailedToStart 时摘账；被杀的进程打标记，事件全吞（票 09）。
     QHash<QString, QProcess *> m_downloadProcesses;
-    // 删净代际（票 09）：每次 download() 递增；退避清理认代际，取消后重下的新 .part 不被误删。
-    QHash<QString, int> m_discardRevision;
-    // 临时区文件名没有平台字段。不同任务共用前缀时放弃清理。
-    QHash<QString, QString> m_stagingOwners;
-    QHash<QString, QStringList> m_preexisting;
+    // 同一任务暂停、恢复沿用自己的目录。取消时摘走，重下不会复用仍在退避清理的目录。
+    QHash<QString, QString> m_taskDirectories;
 };
 
 } // namespace octograb

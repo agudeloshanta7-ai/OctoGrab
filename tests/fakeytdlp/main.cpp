@@ -91,6 +91,8 @@ int main(int argc, char *argv[])
         part.flush();
         downloaded += chunk;
         reportProgress(downloaded, total);
+        if (mode == QLatin1String("fail-after-progress"))
+            return 3;
         if (mode == QLatin1String("hang"))
             hangForever();
         QThread::msleep(30);

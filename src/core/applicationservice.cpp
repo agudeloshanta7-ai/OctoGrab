@@ -920,8 +920,8 @@ QStringList ApplicationService::moveQueued(const QString &key, const QString &de
     for (const Attempt &task : std::as_const(m_queued))
         order.append(dedupeKey(task.entry));
     const auto from = order.indexOf(key);
-    const auto to = destination == "first" ? 0 : destination == "last" ? order.size() - 1
-                                                                        : order.indexOf(destination);
+    const auto to = destination == "first" ? 0
+                  : destination == "last" ? order.size() - 1 : order.indexOf(destination);
     if (from < 0 || to < 0)
         return {};
     m_queued.move(from, to);
@@ -986,7 +986,7 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         return false;
     if (stopped->started)
         stopped->adapter->cancelDownload(platform, contentId, true);
-    else if (stopped->options.retries > 0)
+    else
         discardProgress(stopped->entry);
     emit downloadCancelled(platform, contentId);
     emit activeDownloadsChanged();
