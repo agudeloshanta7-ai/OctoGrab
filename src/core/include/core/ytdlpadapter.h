@@ -29,7 +29,7 @@ public:
     bool accepts(const QUrl &url) const override;
     Provenance provenanceFor(const QString &platform) const override;
 
-    void resolve(const QUrl &url) override;
+    void resolve(const QUrl &url, quint64 requestId = 0) override;
     void download(const MediaEntry &entry, const TierSelection &tier) override;
 
     // 暂停/恢复/取消（v0.3 票 09）：yt-dlp 的 .part 断点续传是上游默认 --continue 行为

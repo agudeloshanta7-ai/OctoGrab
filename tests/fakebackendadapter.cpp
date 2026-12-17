@@ -142,16 +142,16 @@ const QList<FakeBackendAdapter::CancelCall> &FakeBackendAdapter::cancelCalls() c
     return m_cancelCalls;
 }
 
-void FakeBackendAdapter::resolve(const QUrl &url)
+void FakeBackendAdapter::resolve(const QUrl &url, quint64 requestId)
 {
-    ++m_resolveCalls;
+    m_requestIds.append(requestId);
     if (m_holdResolution)
         return;
     if (!m_resolveFailureReason.isEmpty()) {
-        emit resolveFailed(ResolveFailure{url, m_resolveFailureReason});
+        emit resolveFailed(ResolveFailure{url, m_resolveFailureReason}, requestId);
         return;
     }
-    emit resolved(url, m_scriptedResolution);
+    emit resolved(url, m_scriptedResolution, requestId);
 }
 
 void FakeBackendAdapter::download(const MediaEntry &entry, const TierSelection &tier)
@@ -181,7 +181,7 @@ void FakeBackendAdapter::holdDownload(bool hold)
 
 int FakeBackendAdapter::resolveCalls() const
 {
-    return m_resolveCalls;
+    return m_requestIds.size();
 }
 
 int FakeBackendAdapter::startedDownloads() const

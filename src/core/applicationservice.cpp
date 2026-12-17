@@ -117,12 +117,13 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
     connect(adapter,
             &BackendAdapter::resolved,
             this,
-            [this, adapter](const QUrl &requestUrl, const QList<MediaEntry> &entries) {
-                // 解析是异步子进程：过期的一次解析不能覆盖当前请求的结果。
-                if (adapter != m_resolver || requestUrl != m_resolveGroups.at(m_sourceIndex).url)
+            [this, adapter](const QUrl &requestUrl, const QList<MediaEntry> &entries, quint64 id) {
+                const int index = takeSource(id, adapter, requestUrl);
+                if (index < 0)
                     return;
-                ResolveGroup &group = m_resolveGroups[m_sourceIndex];
+                ResolveGroup &group = m_resolveGroups[index];
                 group.count = entries.size();
+                const auto oldSize = m_resolvedEntries.size();
                 for (const MediaEntry &entry : entries) {
                     const QString key = dedupeKey(entry);
                     if (m_resolvedKeys.contains(key)) {
@@ -140,34 +141,40 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     // 直投的载体行（票 17）：承担解析的适配器自己声明产出的是 URL-only 行。
                     routed.urlOnly = urlOnly;
                     if (m_resolveGroups.size() > 1)
-                        routed.sourceGroup = m_sourceIndex;
+                        routed.sourceGroup = index;
                     m_resolvedEntries.append(std::move(routed));
                 }
+                // 按粘贴顺序展示，后返回的一整组一次搬到位，不打乱组内顺序。
+                auto middle = m_resolvedEntries.begin() + oldSize;
+                auto position = std::lower_bound(m_resolvedEntries.begin(), middle, index,
+                    [](const RoutedEntry &entry, int group) { return entry.sourceGroup < group; });
+                std::rotate(position, middle, m_resolvedEntries.end());
 
                 // 解析时下载封面（票 21）：带远端封面的条目趁新鲜抓下来住临时区，已在库的
                 // 条目也抓（重解析升级它的旧图）。coverReady 会把临时封面记到对应已解析行上。
                 m_covers.fetchAll(entries);
 
-                finishSource();
+                finishSource(index);
             });
 
     connect(adapter,
             &BackendAdapter::resolveFailed,
             this,
-            [this, adapter](const ResolveFailure &failure) {
-                if (adapter != m_resolver || failure.requestUrl != m_resolveGroups.at(m_sourceIndex).url)
+            [this, adapter](const ResolveFailure &failure, quint64 id) {
+                const int index = takeSource(id, adapter, failure.requestUrl);
+                if (index < 0)
                     return;
 
                 // 专用后端没解析出来就换通用后端再解析一次。回退是既成事实而不是待办，
                 // 用户不需要做任何事，界面上也不单独标（ui.md 状态与反馈 1）。
                 BackendAdapter *fallback = genericFallback(adapter, failure.requestUrl);
                 if (fallback && fallback->canResolve()) {
-                    m_resolver = fallback;
-                    fallback->resolve(failure.requestUrl);
+                    m_runningSources.insert(id, {index, fallback});
+                    fallback->resolve(failure.requestUrl, id);
                     return;
                 }
 
-                finishSource(failure.reason.isEmpty()
+                finishSource(index, failure.reason.isEmpty()
                     ? QStringLiteral("后端未返回原因。请检查链接是否可访问。") : failure.reason);
             });
 
@@ -283,7 +290,7 @@ const QList<RoutedEntry> &ApplicationService::resolvedEntries() const
 
 bool ApplicationService::isResolving() const
 {
-    return m_sourceIndex < m_resolveGroups.size();
+    return !m_waitingSources.isEmpty() || !m_runningSources.isEmpty();
 }
 
 QString ApplicationService::resolveFailureReason() const
@@ -633,54 +640,127 @@ bool ApplicationService::resolveUrl(const QUrl &url)
 
 bool ApplicationService::resolveUrls(const QList<QUrl> &urls)
 {
-    QList<ResolveGroup> groups;
-    QSet<QUrl> seen;
-    for (const QUrl &url : urls) {
-        if (!seen.contains(url)) {
-            seen.insert(url);
-            groups.append(ResolveGroup{url});
-        }
-    }
-    if (groups.isEmpty() || (groups.size() == 1 && !resolveAdapterFor(groups.first().url)))
+    if (urls.isEmpty() || (std::ranges::all_of(urls, [&](const QUrl &url) {
+            return url == urls.first();
+        }) && !resolveAdapterFor(urls.first())))
         return false;
 
-    m_resolveGroups = std::move(groups);
-    m_previewBackends.reset();
-    m_sourceIndex = 0;
-    m_resolver = nullptr;
-    m_resolvedKeys.clear();
-    m_resolvedEntries.clear();
-    // 两个通知都必须在 adapter->resolve() 之前发：同步的假适配器会在这一句里就把结果发完。
-    emit resolvedEntriesChanged();
-    emit resolvingChanged();
+    clearPreview();
+    return appendUrls(urls);
+}
 
-    startNextSource();
+void ApplicationService::clearPreview()
+{
+    if (m_resolveGroups.isEmpty())
+        return;
+    const bool resolving = isResolving();
+    m_resolveGroups.clear();
+    m_previewBackends.reset();
+    m_waitingSources.clear();
+    m_runningSources.clear();
+    m_resolvedKeys.clear();
+    m_submittedKeys.clear();
+    m_resolvedEntries.clear();
+    emit resolvedEntriesChanged();
+    if (resolving)
+        emit resolvingChanged();
+}
+
+bool ApplicationService::appendUrls(const QList<QUrl> &urls)
+{
+    if (urls.isEmpty())
+        return false;
+    const bool resolving = isResolving();
+    QSet<QUrl> seen;
+    for (const auto &group : std::as_const(m_resolveGroups))
+        seen.insert(group.url);
+    const auto oldCount = m_resolveGroups.size();
+    for (const auto &url : urls) {
+        if (seen.contains(url))
+            continue;
+        seen.insert(url);
+        m_waitingSources.append(m_resolveGroups.size());
+        m_resolveGroups.append(ResolveGroup{url});
+    }
+    if (oldCount == m_resolveGroups.size())
+        return true;
+    if (oldCount == 1) {
+        m_resolvedEntries.removeIf([this](const RoutedEntry &entry) {
+            return m_submittedKeys.contains(dedupeKey(entry.entry));
+        });
+        for (auto &entry : m_resolvedEntries)
+            entry.sourceGroup = 0;
+    }
+    emit resolvedEntriesChanged();
+    if (!resolving)
+        emit resolvingChanged();
+    pumpSources();
     return true;
 }
 
-void ApplicationService::startNextSource()
+bool ApplicationService::retrySource(int index)
 {
-    // dtk 只有一个解析槽。按粘贴顺序启动，直投等同步回调也用循环推进，避免递归。
+    if (index < 0 || index >= m_resolveGroups.size() || m_resolveGroups.at(index).failure.isEmpty())
+        return false;
+    const bool resolving = isResolving();
+    m_resolveGroups[index].failure.clear();
+    m_waitingSources.append(index);
+    if (!resolving)
+        emit resolvingChanged();
+    pumpSources();
+    return true;
+}
+
+void ApplicationService::pumpSources()
+{
+    // 限制同时启动的解析进程。dtk 只有一个解析槽，等待它时允许其它来源先行。
     if (m_startingSource)
         return;
     QScopedValueRollback guard(m_startingSource, true);
-    while (isResolving() && !m_resolver) {
-        const QUrl url = m_resolveGroups.at(m_sourceIndex).url;
-        m_resolver = resolveAdapterFor(url);
-        if (m_resolver)
-            m_resolver->resolve(url);
-        else
-            finishSource(QStringLiteral("没有后端能处理这条链接。请检查平台是否受支持。"));
+    constexpr int maxResolving = 3;
+    for (int i = 0; i < m_waitingSources.size() && m_runningSources.size() < maxResolving;) {
+        const int index = m_waitingSources.at(i);
+        const QUrl url = m_resolveGroups.at(index).url;
+        auto *adapter = resolveAdapterFor(url);
+        if (adapter && adapter->id() == BackendId::Dtk
+            && std::ranges::any_of(m_runningSources, [adapter](const SourceRequest &request) {
+                return request.adapter == adapter;
+            })) {
+            ++i;
+            continue;
+        }
+        m_waitingSources.removeAt(i);
+        if (!adapter) {
+            finishSource(index, QStringLiteral("没有后端能处理这条链接。请检查平台是否受支持。"));
+            continue;
+        }
+        const auto id = ++m_nextRequestId;
+        m_runningSources.insert(id, {index, adapter});
+        m_resolveGroups[index].running = true;
+        adapter->resolve(url, id);
     }
+    if (isResolving())
+        emit resolvedEntriesChanged();
 }
 
-void ApplicationService::finishSource(const QString &failure)
+int ApplicationService::takeSource(quint64 requestId, BackendAdapter *adapter, const QUrl &url)
 {
-    m_resolveGroups[m_sourceIndex++].failure = failure;
-    m_resolver = nullptr;
+    const auto it = m_runningSources.find(requestId);
+    if (it == m_runningSources.end() || it->adapter != adapter
+        || m_resolveGroups.at(it->index).url != url)
+        return -1;
+    const int index = it->index;
+    m_runningSources.erase(it);
+    return index;
+}
+
+void ApplicationService::finishSource(int index, const QString &failure)
+{
+    m_resolveGroups[index].failure = failure;
+    m_resolveGroups[index].running = false;
     emit resolvedEntriesChanged();
     if (isResolving())
-        startNextSource();
+        pumpSources();
     else
         emit resolvingChanged();
 }
@@ -753,6 +833,8 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
     if (!accepted.isEmpty()) {
         // 先让主列表接手路由和参数，再从分组预览中移除。拒收项仍归解析窗。
         emit downloadsAccepted(accepted);
+        if (m_resolveGroups.size() == 1)
+            m_submittedKeys.unite(added);
         if (m_resolveGroups.size() > 1 && m_resolvedEntries.removeIf([&](const RoutedEntry &row) {
                 return added.contains(dedupeKey(row.entry));
             }))

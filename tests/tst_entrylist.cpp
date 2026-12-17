@@ -115,6 +115,7 @@ class TstEntryList : public QObject
 
 private slots:
     void groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately();
+    void appendKeepsFilteredSelectionAndRetryTarget();
     void groupedPreviewDistinguishesSourcesAndExistingDownloads();
     void groupedBackendChoiceControlsTiersAndFollowsAcceptedRow();
     void synchronousFailureRemainsVisible();
@@ -2266,6 +2267,37 @@ void TstEntryList::groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately()
     model.toggleGroup(0);
     QCOMPARE(model.rowCount(), 4);
     QVERIFY(!selectedAt(model, 2));
+}
+
+void TstEntryList::appendKeepsFilteredSelectionAndRetryTarget()
+{
+    EntryListModel model;
+    auto first = withOneRoute(entry("a", "First"));
+    auto second = withOneRoute(entry("b", "Second"));
+    model.sync({first, second}, {}, false);
+    model.setSelected(0, false);
+    model.setSearchText("First");
+    first.sourceGroup = second.sourceGroup = 0;
+    auto third = withOneRoute(entry("c", "Third"));
+    third.sourceGroup = 2;
+    const QList<ResolveGroup> groups{{QUrl("https://example.org/list"), 2},
+                                    {QUrl("https://example.org/broken"), -1, 0, "failed"},
+                                    {QUrl("https://example.org/third"), 1}};
+    model.syncGrouped(groups, {first, second, third}, {});
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.selectedCount(), 2);
+    QVERIFY(!model.allVisibleSelected());
+    model.toggleGroup(0);
+    model.setAllVisibleSelected(true);
+    QCOMPARE(model.selectedCount(), 3);
+    model.setAllVisibleSelected(false);
+    QCOMPARE(model.selectedCount(), 2);
+    model.setSearchText({});
+    QCOMPARE(roleAt(model, 1, EntryListModel::SourceGroupRole).toInt(), 1);
+    model.toggleGroup(0);
+    QCOMPARE(roleAt(model, 3, EntryListModel::SourceGroupRole).toInt(), 1);
+    QVERIFY(!selectedAt(model, 1));
+    QVERIFY(selectedAt(model, 2));
 }
 
 void TstEntryList::groupedPreviewDistinguishesSourcesAndExistingDownloads()

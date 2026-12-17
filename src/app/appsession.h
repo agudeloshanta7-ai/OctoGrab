@@ -381,6 +381,8 @@ public:
 
     // 解析窗的显隐（票 18）。关即藏：关闭只藏窗口，批次留内存；芯片点击重开并置前。
     Q_INVOKABLE void hideResolveWindow();
+    Q_INVOKABLE void clearPreview();
+    Q_INVOKABLE void retrySource(int group) { m_service.retrySource(group); }
     Q_INVOKABLE void reopenResolveWindow();
 
     // 设置窗的显隐（v0.2 票 02）。齿轮 / Ctrl+, 走 showSettingsWindow：幂等开 + 置前，
@@ -541,6 +543,7 @@ signals:
 
 private:
     bool resolveLinks(const QList<QUrl> &urls);
+    bool hasPendingPreview() const;
     bool hasResolveFailure() const;
     void syncGroupedPreview();
     // 两个模型一起同步（票 18）：主列表收「库 + 被下载领走的行 + 直投载体行」，

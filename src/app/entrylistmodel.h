@@ -67,6 +67,7 @@ public:
         // 是适配器的知识，模型不内置后端行为表。
         PauseSupportedRole,
         GroupHeaderRole,
+        SourceGroupRole,
         GroupExpandedRole,
         GroupCheckStateRole,
         PreviewStatusRole,

@@ -6,7 +6,7 @@ import QtQuick.Templates as T
 // 解析窗（ui.md 组件归属表，票 18 建，ADR-0011）：合集类链接解析结果的唯一住所。
 //
 // 非模态、原生标题栏、不置顶、任务栏独立一条；关即藏（批次留内存，工具条芯片重开）；
-// 单窗口、新批换旧批。窗口是纯挑选面：入队的行离开窗口、移回主列表走既有进度 / 失败 / 重试，
+// 单窗口按来源追加（ADR-0017）。入队的行离开窗口、移回主列表走既有进度 / 失败 / 重试，
 // 行全被下载领走时自动藏（显隐状态机在 AppSession，这里只画与转发）。
 //
 // session 用 var 而不是 AppSession：OctoGrab.UI 不 import 应用模块（方向反了会成环），
@@ -56,10 +56,16 @@ Window {
             resolveWindow.requestActivate()
         }
 
-        // 新批换旧批时会话清词，框跟着清（绑定会被用户输入破掉，所以走信号回写）。
+        // 清空时会话清词，框跟着清（绑定会被用户输入破掉，所以走信号回写）。
         function onBatchSearchTextChanged() {
             batchSearchField.text = session.batchSearchText
         }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+V"
+        enabled: !batchSearchField.activeFocus
+        onActivated: session.pasteAndResolve()
     }
 
     // 与主窗口同一条加速键：Ctrl+F 聚焦搜索，再按一次全选方便换新词。
@@ -242,6 +248,19 @@ Window {
                 anchors.rightMargin: Theme.space4
                 spacing: Theme.space2
 
+                Button {
+                    objectName: "appendLinks"
+                    text: qsTr("粘贴链接")
+                    onClicked: session.pasteAndResolve()
+                }
+
+                Button {
+                    objectName: "clearPreview"
+                    role: Button.Ghost
+                    text: qsTr("清空")
+                    onClicked: session.clearPreview()
+                }
+
                 MetaLabel {
                     visible: resolveWindow.grouped
                     Layout.fillWidth: true
@@ -258,12 +277,13 @@ Window {
 
                 TextField {
                     id: batchSearchField
+                    objectName: "batchSearch"
 
                     Layout.preferredWidth: Theme.controlImplicitWidth + Theme.space5
                     Layout.alignment: Qt.AlignVCenter
                     placeholderText: qsTr("搜索标题或作者")
                     // 词归会话持有，但 text 不能绑 session.batchSearchText：用户一输入绑定就破，
-                    // 新批换旧批时会话清词只清得到过滤器、清不到框里那个旧词。
+                    // 清空时会话清词只清得到过滤器、清不到框里那个旧词。
                     // 改由会话信号回写（下面 Connections），输入经 onTextChanged 上交。
                     onTextChanged: session.setBatchSearchText(text)
                 }
@@ -349,6 +369,13 @@ Window {
                                     wrapMode: Text.Wrap
                                     color: batchRow.model.failureReason ? Theme.dangerFg : Theme.fgMuted
                                 }
+                                Button {
+                                    visible: !!batchRow.model.failureReason
+                                    objectName: visible ? "retrySource" : ""
+                                    role: Button.Ghost
+                                    text: qsTr("重试")
+                                    onClicked: session.retrySource(batchRow.model.sourceGroup)
+                                }
                             }
                         }
                     }
@@ -393,13 +420,20 @@ Window {
                 hint: session.resolveFailureReason
             }
 
-            Button {
+            RowLayout {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space4
                 visible: !session.resolving && session.resolveFailureReason.length > 0
-                text: qsTr("尝试网页视频嗅探…")
-                onClicked: resolveWindow.webRequested()
+                spacing: Theme.space2
+                Button {
+                    text: qsTr("重试")
+                    onClicked: session.retrySource(0)
+                }
+                Button {
+                    text: qsTr("尝试网页视频嗅探…")
+                    onClicked: resolveWindow.webRequested()
+                }
             }
 
             // 零条：原主列表 notice 的「没解析出条目…」移来这里（票 18）。

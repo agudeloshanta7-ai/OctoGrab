@@ -160,7 +160,7 @@ TierSupport DouyinAdapter::supportsQuality(QualityTier quality) const
     return douyin::qualitySupport(quality);
 }
 
-void DouyinAdapter::resolve(const QUrl &url)
+void DouyinAdapter::resolve(const QUrl &url, quint64 requestId)
 {
     // 直投（票 17，ADR-0010）：上游的 CLI 一跑就是下载、没有「只取元数据」那一步，
     // 而 yt-dlp 对抖音恒被门禁与登录态挡住——两步里的第一步没有任何后端能承担。
@@ -168,7 +168,7 @@ void DouyinAdapter::resolve(const QUrl &url)
     //
     // 同步发是安全的：服务层在调用之前就把「有一次解析在飞」立起来了，
     // 而且它明写着两个通知必须排在 adapter->resolve() 之前，正是为了这条路。
-    emit resolved(url, {douyin::urlOnlyEntry(url)});
+    emit resolved(url, {douyin::urlOnlyEntry(url)}, requestId);
 }
 
 void DouyinAdapter::download(const MediaEntry &entry, const TierSelection &tier)

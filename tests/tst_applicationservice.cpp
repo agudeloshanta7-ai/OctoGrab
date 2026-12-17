@@ -637,6 +637,10 @@ private slots:
     void sidecarSitsBesideMediaFileWithSameStem();
     void sidecarOmitsFieldsTheBackendDidNotReport();
     void resolvingStateSpansTheRequest();
+    void appendWhileResolvingSubmitsOnlyReadyItems();
+    void appendAfterPartialSingleSourceSubmissionKeepsOnlyPendingEntries();
+    void retryOnlyFailedSourceKeepsOrderAndRejectsStaleResults();
+    void clearRejectsOldCallbacksEvenAfterRepastingTheSameUrl();
     void mixedPastePreviewsEachSourceOnceBeforeConfirmation();
     void previewKeepsBusyAndRejectedTasks();
     void groupedConfirmationUsesPresetOrManualChoice();
@@ -1073,11 +1077,103 @@ void TstApplicationService::resolvingStateSpansTheRequest()
     QVERIFY(resolving.size() >= 1);
     QVERIFY(entries.size() >= 1);
 
-    emit seam.adapter.resolved(kYouTubeUrl, {candidate()});
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(0));
 
     QCOMPARE(seam.service.isResolving(), false);
     QCOMPARE(seam.service.resolvedEntries().size(), qsizetype{1});
     QCOMPARE(resolving.size(), 2);
+}
+
+void TstApplicationService::appendWhileResolvingSubmitsOnlyReadyItems()
+{
+    MainSeam seam;
+    seam.adapter.holdResolution(true);
+    seam.adapter.holdDownload(true);
+    QVERIFY(seam.service.resolveUrl(kYouTubeUrl));
+    QVERIFY(seam.service.appendUrls({kOtherYouTubeUrl, kYouTubeUrl}));
+    QCOMPARE(seam.adapter.resolveCalls(), 2);
+    auto second = candidate("Second", kAuthor, "second", kOtherYouTubeUrl);
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {second}, seam.adapter.requestIdAt(1));
+    const auto &entries = seam.service.resolvedEntries();
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().sourceGroup, 1);
+    QVERIFY(seam.service.isResolving());
+    QVERIFY(seam.service.download(entries.first().entry, {}));
+    QVERIFY(entries.isEmpty());
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate(), second}, seam.adapter.requestIdAt(0));
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {second}, seam.adapter.requestIdAt(1));
+    QVERIFY(!seam.service.isResolving());
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().sourceGroup, 0);
+    QVERIFY(smartModeRequests(entries).isEmpty());
+    QCOMPARE(seam.adapter.startedDownloads(), 1);
+}
+
+void TstApplicationService::appendAfterPartialSingleSourceSubmissionKeepsOnlyPendingEntries()
+{
+    MainSeam seam;
+    seam.adapter.holdDownload(true);
+    auto second = candidate("Second", kAuthor, "second");
+    seam.adapter.scriptResolution({candidate(), second});
+    QVERIFY(seam.service.resolveUrl(kYouTubeUrl));
+    QVERIFY(seam.service.download(candidate(), {}));
+    seam.adapter.scriptResolution({candidate()});
+    QVERIFY(seam.service.appendUrls({kOtherYouTubeUrl}));
+    const auto &entries = seam.service.resolvedEntries();
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().entry.contentId, second.contentId);
+    QCOMPARE(entries.first().sourceGroup, 0);
+    QCOMPARE(seam.service.resolveGroups().last().duplicates, 1);
+    QCOMPARE(seam.adapter.startedDownloads(), 1);
+}
+
+void TstApplicationService::retryOnlyFailedSourceKeepsOrderAndRejectsStaleResults()
+{
+    MainSeam seam;
+    seam.adapter.holdResolution(true);
+    QVERIFY(seam.service.resolveUrls({kYouTubeUrl, kOtherYouTubeUrl}));
+    const auto failed = seam.adapter.requestIdAt(0);
+    emit seam.adapter.resolveFailed({kYouTubeUrl, "failed"}, failed);
+    auto second = candidate("Second", kAuthor, "second", kOtherYouTubeUrl);
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {second}, seam.adapter.requestIdAt(1));
+    QVERIFY(!seam.service.retrySource(1));
+    QVERIFY(seam.service.retrySource(0));
+    QVERIFY(!seam.service.retrySource(0));
+    QCOMPARE(seam.adapter.resolveCalls(), 3);
+    emit seam.adapter.resolved(kYouTubeUrl, {}, failed);
+    QVERIFY(seam.service.isResolving());
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(2));
+    QVERIFY(!seam.service.isResolving());
+    QVERIFY(seam.service.resolveGroups().first().failure.isEmpty());
+    const auto &entries = seam.service.resolvedEntries();
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries.first().sourceGroup, 0);
+    QCOMPARE(entries.last().entry.contentId, second.contentId);
+    QCOMPARE(seam.adapter.startedDownloads(), 0);
+}
+
+void TstApplicationService::clearRejectsOldCallbacksEvenAfterRepastingTheSameUrl()
+{
+    MainSeam seam;
+    seam.adapter.holdResolution(true);
+    seam.adapter.holdDownload(true);
+    QVERIFY(seam.service.resolveUrls({kYouTubeUrl, kOtherYouTubeUrl}));
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(0));
+    QVERIFY(seam.service.download(candidate(), {}));
+    seam.service.clearPreview();
+    QVERIFY(!seam.service.isResolving());
+    QVERIFY(seam.service.resolveGroups().isEmpty());
+    QVERIFY(seam.service.resolveUrl(kOtherYouTubeUrl));
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(1));
+    emit seam.adapter.resolveFailed({kOtherYouTubeUrl, "old"}, seam.adapter.requestIdAt(1));
+    QVERIFY(seam.service.isResolving());
+    QVERIFY(seam.service.resolvedEntries().isEmpty());
+    auto second = candidate("Second", kAuthor, "second", kOtherYouTubeUrl);
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {second}, seam.adapter.requestIdAt(2));
+    QCOMPARE(seam.service.resolvedEntries().first().entry.contentId, second.contentId);
+    seam.service.clearPreview();
+    QVERIFY(seam.service.resolvedEntries().isEmpty());
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(candidate())), ActiveDownload::Downloading);
 }
 
 void TstApplicationService::mixedPastePreviewsEachSourceOnceBeforeConfirmation()
@@ -1089,13 +1185,13 @@ void TstApplicationService::mixedPastePreviewsEachSourceOnceBeforeConfirmation()
     const auto &groups = seam.service.resolveGroups();
     QVERIFY(seam.service.resolveUrls({kYouTubeUrl, failed, empty, kYouTubeUrl, kOtherYouTubeUrl}));
     QCOMPARE(groups.size(), 4);
-    emit seam.adapter.resolved(kYouTubeUrl, {candidate()});
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(0));
     QVERIFY(seam.service.isResolving());
-    emit seam.adapter.resolveFailed({failed, QStringLiteral("无法访问")});
-    emit seam.adapter.resolved(empty, {});
+    emit seam.adapter.resolveFailed({failed, QStringLiteral("无法访问")}, seam.adapter.requestIdAt(1));
+    emit seam.adapter.resolved(empty, {}, seam.adapter.requestIdAt(2));
     auto other = candidate();
     other.platform = QStringLiteral("another");
-    emit seam.adapter.resolved(kOtherYouTubeUrl, {candidate(), other});
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {candidate(), other}, seam.adapter.requestIdAt(3));
     QVERIFY(!seam.service.isResolving());
     QCOMPARE(seam.adapter.resolveCalls(), 4);
     QCOMPARE(groups.at(1).failure, QStringLiteral("无法访问"));
@@ -1210,7 +1306,7 @@ void TstApplicationService::staleResolutionDoesNotReplaceCurrentEntries()
     seam.adapter.scriptResolution({candidate(kTitle, kAuthor, kContentId, kOtherYouTubeUrl)});
     QVERIFY(seam.service.resolveUrl(kOtherYouTubeUrl));
 
-    emit seam.adapter.resolved(kYouTubeUrl, {candidate()});
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(0));
 
     QCOMPARE(seam.service.resolvedEntries().size(), qsizetype{1});
     QCOMPARE(seam.service.resolvedEntries().first().entry.sourceUrl, kOtherYouTubeUrl);

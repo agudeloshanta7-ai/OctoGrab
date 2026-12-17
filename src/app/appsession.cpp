@@ -284,6 +284,8 @@ AppSession::AppSession(QObject *parent)
         m_wasResolving = resolving;
         emit resolvingChanged();
         emit resolveWindowChanged();
+        if (finished && m_service.resolveGroups().isEmpty())
+            return; // 清空不是解析完成，不能开窗或触发智能下载。
         if (finished && groupedPreview()) {
             if (m_batchModel.hasRows())
                 reopenResolveWindow();
@@ -771,9 +773,8 @@ bool AppSession::someVisibleSelected() const
 
 bool AppSession::selectionBarVisible() const
 {
-    if (groupedPreview())
-        return m_batchModel.hasRows();
-    return m_batchModel.hasVisibleSelectableRows();
+    // 即使搜索无匹配，也要能看见隐藏项的选择总数并提交。
+    return m_batchModel.hasRows();
 }
 
 bool AppSession::smartMode() const
@@ -814,13 +815,12 @@ bool AppSession::resolveAllProcessed() const
 
 bool AppSession::resolveChipVisible() const
 {
-    // 窗口开着时不出现（重开入口在窗口可见时是冗余）；直投没有窗口，也没有芯片。
-    if (m_resolveWindowVisible || !m_windowResolve)
-        return false;
-    // 三个档各有一个不能消失的理由：解析在跑（N=0 也不能藏，否则解析完窗口突然弹出来）、
-    // 还有可挑的行、失败信息留在被藏起的窗口里（danger 档是它唯一的重开入口）。
-    return resolving() || selectableRowCount() > 0 || !resolveFailureReason().isEmpty()
-           || (groupedPreview() && m_batchModel.hasRows());
+    return !m_resolveWindowVisible && hasPendingPreview();
+}
+
+bool AppSession::hasPendingPreview() const
+{
+    return m_windowResolve && (resolving() || m_batchModel.hasRows() || hasResolveFailure());
 }
 
 bool AppSession::hasResolveFailure() const
@@ -890,43 +890,39 @@ bool AppSession::resolveUrl(const QString &pastedText)
 
 bool AppSession::resolveLinks(const QList<QUrl> &urls)
 {
+    if (hasPendingPreview()) {
+        if (!m_service.appendUrls(urls))
+            return false;
+        reopenResolveWindow();
+        return true;
+    }
     const bool grouped = urls.size() > 1;
     const bool directInjection = !grouped && m_service.resolveIsDirectInjection(urls.first());
-    if (grouped)
-        m_batchModel.sync({}, {}, false);
+    // 直投及部分错误会同步返回，开始解析前先确定窗口归属。
+    m_resolveUrlText = urls.first().toString();
+    m_windowResolve = !directInjection;
     if (!m_service.resolveUrls(urls)) {
         setNotice(QStringLiteral("没有后端能处理这条链接。检查它指向的平台是否受支持。"));
         return false;
     }
-    m_resolveUrlText = urls.first().toString();
-    m_windowResolve = !directInjection;
-    // 新批换旧批：上一批的过滤词不带进新批，否则新批可能整批被一个旧词藏起来。
+    // 仅新批清词，追加沿用现有搜索、选择和字幕。
     setBatchSearchText(QString());
     // 字幕勾选同理（票 05）：新批零勾选，不记历史（照批量勾选政策）。
     if (!m_subtitleSelection.isEmpty()) {
         m_subtitleSelection.clear();
         emit subtitleSelectionChanged();
     }
-    if (grouped && !resolving())
-        return true; // 同步直投已在收尾时置前。
-    if (m_windowResolve) {
-        if (m_smartMode && !grouped) {
-            // 开关开时不先开窗：直下要求窗口全程不出现（v0.3 票 03 起合集也一样）。
-            // 解析期间芯片报「正在解析…」，结果到达时只有全已处理 / 零条才开窗
-            // （resolvingChanged 收尾分支）。开关关才解析一开始就开窗看骨架。
-            setResolveWindowVisible(false);
-        } else {
-            setResolveWindowVisible(true);
-            emit resolveWindowRaiseRequested();
-        }
-    } else {
-        // 直投不开窗——旧批的窗口也不留下：旧批未下载的行已被服务层的替换语义丢掉，
-        // 窗口留着只会显示一个空壳。
+    if (directInjection) {
         setResolveWindowVisible(false);
+        return true;
     }
-    // 服务层在 resolveUrl() 里就同步发了 resolvingChanged，那一刻 m_windowResolve 还没赋值，
-    // 芯片按旧值算过一次；这里补一次通知，「正在解析…」档才会在开关开时出现。
-    emit resolveWindowChanged();
+    if (!resolving())
+        return true; // 同步结果已由 resolvingChanged 处理。
+    // 智能模式单链接只通过芯片报告进度，其余情况立即开窗。
+    if (m_smartMode && !grouped)
+        setResolveWindowVisible(false);
+    else
+        reopenResolveWindow();
     return true;
 }
 
@@ -1171,6 +1167,17 @@ void AppSession::setBatchSearchText(const QString &text)
     m_batchSearchText = trimmed;
     m_batchModel.setSearchText(trimmed);
     emit batchSearchTextChanged();
+}
+
+void AppSession::clearPreview()
+{
+    m_windowResolve = false;
+    m_resolveUrlText.clear();
+    setResolveWindowVisible(false);
+    m_service.clearPreview();
+    setBatchSearchText({});
+    m_subtitleSelection.clear();
+    emit subtitleSelectionChanged();
 }
 
 void AppSession::hideResolveWindow()

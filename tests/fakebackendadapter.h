@@ -26,7 +26,7 @@ public:
     bool accepts(const QUrl &url) const override;
     Provenance provenanceFor(const QString &platform) const override;
 
-    void resolve(const QUrl &url) override;
+    void resolve(const QUrl &url, quint64 requestId = 0) override;
     void download(const MediaEntry &entry, const TierSelection &tier) override;
 
     void scriptResolution(QList<MediaEntry> entries);
@@ -42,6 +42,7 @@ public:
     // 到目前为止真被叫到几次 resolve()。「某个后端压根没被问到」这件事只能这么看见——
     // 直投的断言靠它（票 17：抖音链接不发任何解析请求，yt-dlp 不在解析候选里）。
     int resolveCalls() const;
+    quint64 requestIdAt(int index) const { return m_requestIds.at(index); }
 
     // 到目前为止真被叫到几次 download()（挂住的也算：那正是「起了几个子进程」的对应物）。
     int startedDownloads() const;
@@ -117,7 +118,7 @@ private:
     bool m_holdResolution = false;
     bool m_holdDownload = false;
     QList<MediaEntry> m_heldDownloads;
-    int m_resolveCalls = 0;
+    QList<quint64> m_requestIds;
     int m_startedDownloads = 0;
     QString m_resolveFailureReason;
     QString m_downloadFailureReason;

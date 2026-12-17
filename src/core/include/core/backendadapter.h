@@ -61,7 +61,7 @@ struct DownloadOutcome {
     }
 };
 
-// 解析失败。requestUrl 让调用方能丢弃已经过期（被更新的一次请求取代）的失败。
+// 解析失败，保留来源链接用于识别路由和回退。
 struct ResolveFailure {
     QUrl requestUrl;
     QString reason;
@@ -154,19 +154,18 @@ public:
         Q_UNUSED(discardStagedFiles);
     }
 
-    // 两个动作都是异步的：返回后结果由下面的事件送达，事件里回带请求 URL，
-    // 使调用方能丢弃已经过期（被更新的一次请求取代）的结果。
-    virtual void resolve(const QUrl &url) = 0;
+    // 解析成功和失败都原样回传 requestId，区分同一链接清空重贴和重试前后的请求。
+    virtual void resolve(const QUrl &url, quint64 requestId = 0) = 0;
     virtual void download(const MediaEntry &entry, const TierSelection &tier) = 0;
 
 signals:
-    void resolved(const QUrl &requestUrl, const QList<MediaEntry> &entries);
+    void resolved(const QUrl &requestUrl, const QList<MediaEntry> &entries, quint64 requestId);
     void downloadProgressed(const DownloadProgress &progress);
     void downloadCompleted(const DownloadOutcome &outcome);
 
     // 失败一律带一句适配器翻译好的原因。ui.md 把文案格式定死了（<出了什么>。<你可以怎么办>，
     // 两句封顶），并禁止贴后端 stderr 与错误代码——翻译归适配器，界面只消费翻译结果。
-    void resolveFailed(const ResolveFailure &failure);
+    void resolveFailed(const ResolveFailure &failure, quint64 requestId);
     void downloadFailed(const DownloadFailure &failure);
 };
 

@@ -176,10 +176,9 @@ Window {
                     id: pasteButton
 
                     role: Button.Primary
-                    // 单点操作用按钮内联 loading：文字换成进行时、按钮禁用，不换图标位置。
                     // 可用性不看剪贴板内容（不监听、不点不读）：空剪贴板点了才报 notice。
-                    text: app.resolving ? qsTr("解析中…") : qsTr("粘贴链接")
-                    enabled: app.ytdlpReady && !app.resolving
+                    text: qsTr("粘贴链接")
+                    enabled: app.ytdlpReady
                     onClicked: app.pasteAndResolve()
                 }
 

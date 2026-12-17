@@ -47,6 +47,7 @@ QString sanitizedId(const QString &contentId)
 struct DtkAdapter::ResolveJob : QObject {
     using QObject::QObject;
     Config config;
+    quint64 requestId;
     QUrl requestUrl;
     QList<MediaEntry> batch;
     QString secUid;
@@ -173,7 +174,7 @@ void DtkAdapter::send(const Config &config,
 
 // ---- 解析 ----
 
-void DtkAdapter::resolve(const QUrl &url)
+void DtkAdapter::resolve(const QUrl &url, quint64 requestId)
 {
     // 新解析换旧解析：删掉旧 job 即断开它整条链的连接，迟到响应不再触发任何动作。
     if (m_resolveJob) {
@@ -181,11 +182,12 @@ void DtkAdapter::resolve(const QUrl &url)
         m_resolveJob = nullptr;
     }
     if (m_config.baseUrl.isEmpty()) {
-        emit resolveFailed(ResolveFailure{url, dtk::notConfiguredReason()});
+        emit resolveFailed(ResolveFailure{url, dtk::notConfiguredReason()}, requestId);
         return;
     }
     auto *job = new ResolveJob(this);
     job->config = m_config; // 快照：中途改配置不混进这一次
+    job->requestId = requestId;
     job->requestUrl = url;
     m_resolveJob = job;
     identifyLink(job);
@@ -370,7 +372,7 @@ void DtkAdapter::failResolve(ResolveJob *job, const QString &reason)
     const QUrl requestUrl = job->requestUrl;
     m_resolveJob = nullptr;
     job->deleteLater();
-    emit resolveFailed(ResolveFailure{requestUrl, reason});
+    emit resolveFailed(ResolveFailure{requestUrl, reason}, job->requestId);
 }
 
 void DtkAdapter::finishResolve(ResolveJob *job)
@@ -381,7 +383,7 @@ void DtkAdapter::finishResolve(ResolveJob *job)
     const QList<MediaEntry> batch = job->batch;
     m_resolveJob = nullptr;
     job->deleteLater();
-    emit resolved(requestUrl, batch);
+    emit resolved(requestUrl, batch, job->requestId);
 }
 
 // ---- 下载 ----

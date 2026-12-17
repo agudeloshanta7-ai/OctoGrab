@@ -202,6 +202,7 @@ QHash<int, QByteArray> EntryListModel::roleNames() const
         {SelectableRole, "selectable"},
         {PauseSupportedRole, "pauseSupported"},
         {GroupHeaderRole, "groupHeader"},
+        {SourceGroupRole, "sourceGroup"},
         {GroupExpandedRole, "groupExpanded"},
         {GroupCheckStateRole, "groupCheckState"},
         {PreviewStatusRole, "previewStatus"},
@@ -219,6 +220,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     switch (role) {
     case GroupHeaderRole:
         return row.header;
+    case SourceGroupRole:
+        return row.group;
     case GroupExpandedRole:
         return !row.collapsed;
     case GroupCheckStateRole: {
@@ -357,9 +360,7 @@ void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
         if (!group.failure.isEmpty())
             header.previewStatus = QStringLiteral("解析失败 · %1").arg(group.failure);
         else if (group.count < 0) {
-            const bool waiting = i > 0 && groups.at(i - 1).count < 0
-                                 && groups.at(i - 1).failure.isEmpty();
-            header.previewStatus = waiting ? QStringLiteral("等待解析…") : QStringLiteral("解析中…");
+            header.previewStatus = group.running ? QStringLiteral("解析中…") : QStringLiteral("等待解析…");
         }
         else if (hasEntries && next->urlOnly)
             header.previewStatus = QStringLiteral("抖音直投 · 数量未知");

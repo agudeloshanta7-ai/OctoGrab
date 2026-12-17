@@ -196,7 +196,7 @@ QProcess *YtDlpAdapter::prepareProcess(const QStringList &arguments)
     return process;
 }
 
-void YtDlpAdapter::resolve(const QUrl &url)
+void YtDlpAdapter::resolve(const QUrl &url, quint64 requestId)
 {
     if (directPlaylist(url)) {
         // 直链不需要解析网页。避免上游把临时路径作为标题、ID 或缩略图。
@@ -210,7 +210,7 @@ void YtDlpAdapter::resolve(const QUrl &url)
         entry.web.emplace();
         entry.web->url = url;
         entry.web->discovered = false;
-        QTimer::singleShot(0, this, [this, url, entry] { emit resolved(url, {entry}); });
+        QTimer::singleShot(0, this, [this, url, entry, requestId] { emit resolved(url, {entry}, requestId); });
         return;
     }
     QProcess *process = prepareProcess(ytdlp::resolveArguments(url, m_proxyUrl));
@@ -219,7 +219,7 @@ void YtDlpAdapter::resolve(const QUrl &url)
     connect(process,
             &QProcess::finished,
             this,
-            [this, url, process](int exitCode, QProcess::ExitStatus exitStatus) {
+            [this, url, process, requestId](int exitCode, QProcess::ExitStatus exitStatus) {
                 const QByteArray output = process->readAllStandardOutput();
                 const FinishedReport report = takeFinished(process, exitCode, exitStatus);
                 const QList<MediaEntry> entries = ytdlp::parseDumpJson(output, url);
@@ -231,13 +231,13 @@ void YtDlpAdapter::resolve(const QUrl &url)
                     emit resolveFailed(
                         ResolveFailure{url,
                                        ytdlp::resolveFailureReason(report.backendOutput,
-                                                                   platformForUrl(url))});
+                                                                   platformForUrl(url))}, requestId);
                     return;
                 }
                 if (!report.ok)
                     qWarning() << "yt-dlp 解析部分失败（已按解析出的条目继续）:"
                                << url.toString() << report.backendOutput;
-                emit resolved(url, entries);
+                emit resolved(url, entries, requestId);
             });
 
     // 进程起不来时 finished 不会发（只有 errorOccurred），同样要收尾，
@@ -245,11 +245,11 @@ void YtDlpAdapter::resolve(const QUrl &url)
     connect(process,
             &QProcess::errorOccurred,
             this,
-            [this, url, process](QProcess::ProcessError error) {
+            [this, url, process, requestId](QProcess::ProcessError error) {
                 if (error != QProcess::FailedToStart)
                     return;
                 process->deleteLater();
-                emit resolveFailed(ResolveFailure{url, kReasonNotStarted});
+                emit resolveFailed(ResolveFailure{url, kReasonNotStarted}, requestId);
             });
 
     process->start();

@@ -19,6 +19,7 @@ struct ResolveGroup {
     int count = -1; // 尚未返回。成功时为去重前条数，零条与失败分开。
     int duplicates = 0;
     QString failure;
+    bool running = false;
 };
 
 // 一次解析出来的条目，带上它接下来会怎么走。

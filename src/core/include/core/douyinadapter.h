@@ -46,7 +46,7 @@ public:
     TierSupport supportsQuality(QualityTier quality) const override;
 
     // 直投：不发任何请求，同步合成一条 URL-only 载体行（douyinoutput::urlOnlyEntry）。
-    void resolve(const QUrl &url) override;
+    void resolve(const QUrl &url, quint64 requestId = 0) override;
     // 档位翻译成上游 config.yml 的 video_quality（douyinoutput::videoQualityFor），
     // 翻译只发生在适配器内部——服务层与界面都不知道上游有那个键。
     // 完成事件里带的是这次 run 的**全部**视频产物，每条配它自己从 _data.json 读出来的元数据。

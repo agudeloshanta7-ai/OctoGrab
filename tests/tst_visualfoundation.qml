@@ -61,6 +61,13 @@ TestCase {
                 property int selectableRowCount: 3
                 property int selectedDirectCount: 1
                 property int submissions: 0
+                property int pastes: 0
+                property int retried: -1
+                property bool cleared: false
+                function pasteAndResolve() { ++pastes }
+                function setBatchSearchText(text) { batchSearchText = text }
+                function retrySource(group) { retried = group }
+                function clearPreview() { cleared = true }
                 function downloadSelected() { ++submissions }
                 function hideResolveWindow() { resolveWindowVisible = false }
                 property ListModel batchEntries: ListModel {
@@ -74,6 +81,10 @@ TestCase {
                         downloadState: "pending"; downloadProgress: -1; speedText: ""
                         backendName: "yt-dlp"; watermarkFree: true; backendChoices: []
                         backendChoiceIndex: 0; selectable: true; selected: true; previewStatus: ""
+                    }
+                    ListElement {
+                        groupHeader: true; sourceGroup: 4; groupExpanded: true; groupCheckState: -1
+                        title: "broken"; previewStatus: "解析失败"; failureReason: "失败"
                     }
                 }
             }
@@ -93,6 +104,34 @@ TestCase {
         compare(preview.session.submissions, 0)
         mouseClick(submit)
         compare(preview.session.submissions, 1)
+        preview.close()
+    }
+
+    function test_previewReopensAndRespectsPasteFocus() {
+        const preview = createTemporaryObject(previewFixture, testCase)
+        const session = preview.session
+        session.resolving = true
+        tryCompare(preview, "visible", true)
+        const paste = findChild(preview.contentItem, "appendLinks")
+        verify(paste)
+        mouseClick(paste)
+        compare(session.pastes, 1)
+        preview.close()
+        tryCompare(session, "resolveWindowVisible", false)
+        session.resolveWindowVisible = true
+        session.resolveWindowRaiseRequested()
+        tryCompare(preview, "active", true)
+        keyClick(Qt.Key_V, Qt.ControlModifier)
+        tryCompare(session, "pastes", 2)
+        const search = findChild(preview.contentItem, "batchSearch")
+        mouseClick(search)
+        tryCompare(search, "activeFocus", true)
+        keyClick(Qt.Key_V, Qt.ControlModifier)
+        compare(session.pastes, 2)
+        mouseClick(findChild(preview.contentItem, "retrySource"))
+        compare(session.retried, 4)
+        mouseClick(findChild(preview.contentItem, "clearPreview"))
+        verify(session.cleared)
         preview.close()
     }
 
