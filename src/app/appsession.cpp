@@ -1058,7 +1058,9 @@ bool AppSession::download(int row)
         return false;
     MediaEntry dispatched = *entry;
     dispatched.pinTierFormats = pinFormatsFor(dispatched);
-    dispatched.requestedAudioFormat = audioFormatFor(dispatched);
+    // 取消后重新下载算新请求，普通音频格式由服务在入队时统一补齐。
+    if (!dispatched.web || !dispatched.web->discovered)
+        dispatched.requestedAudioFormat.reset();
     // 用户在出处那一格换选过后端就照他选的走（覆盖）；没换选、或这一行压根没有候选
     // （已入库的条目）就交给服务层按路由表决定。
     return m_service.download(dispatched, m_tier, m_model.backendChoiceAt(row), m_format);
@@ -1119,8 +1121,6 @@ bool AppSession::downloadSelected()
         request.entry.pinTierFormats = pinFormatsFor(request.entry);
         // 字幕勾选在派发点落成这一条点名的语言（票 05）：重试认领走时记下的那份。
         request.entry.requestedSubtitles = subtitleRequestsFor(request.entry);
-        // 音频格式承诺同理（票 06）：类型=音频或条目本身是音频时 engaged，视频路 nullopt。
-        request.entry.requestedAudioFormat = audioFormatFor(request.entry);
     }
 
     setNotice(QString());
@@ -1141,7 +1141,6 @@ bool AppSession::downloadBatchRow(int row)
     MediaEntry dispatched = *entry;
     dispatched.pinTierFormats = pinFormatsFor(dispatched);
     dispatched.requestedSubtitles = subtitleRequestsFor(dispatched);
-    dispatched.requestedAudioFormat = audioFormatFor(dispatched);
     return m_service.download(dispatched, m_tier, m_batchModel.backendChoiceAt(row), m_format);
 }
 
@@ -1613,15 +1612,6 @@ QStringList AppSession::subtitleRequestsFor(const MediaEntry &entry) const
 {
     return previewSubtitles(entry, m_tier, groupedPreview() && m_smartMode,
                             m_subtitlePreset, m_subtitleSelection);
-}
-
-std::optional<AudioFormat> AppSession::audioFormatFor(const MediaEntry &entry) const
-{
-    // 类型=音频（整批按音频下）或条目本身是音频（混批里的音频条目）→ 这次下载是音频，
-    // 承诺当前工具条音频格式选择；否则视频路（nullopt）。
-    if (m_tier.mediaType == MediaType::Audio || entry.mediaType == MediaType::Audio)
-        return m_audioFormat;
-    return std::nullopt;
 }
 
 void AppSession::setMediaType(int index)
@@ -2554,8 +2544,6 @@ void AppSession::maybeSmartModeDownload()
             m_tier.mediaType == MediaType::Video
                 ? ytdlp::subtitleRequestForPreset(m_subtitlePreset, request.entry)
                 : QStringList{};
-        // 直下继承工具条音频格式预设（票 06 定案 8③）。
-        request.entry.requestedAudioFormat = audioFormatFor(request.entry);
     }
 
     // backend 传 nullopt：自动入队时还没有行，也就没有「覆盖」可言，由服务层按路由表决定
@@ -2577,8 +2565,13 @@ void AppSession::syncModels()
 {
     // 入库的领走行由库行接手（sync 按去重键把旧行接到库身份上），这里随之收掉，
     // 不然 m_taken 会攒下每一批下载过的条目。
-    m_taken.removeIf([this](const RoutedEntry &routed) {
-        return m_service.library().contains(routed.entry.platform, routed.entry.contentId);
+    auto unfinished = m_model.failedTaskKeys();
+    const auto active = m_service.activeDownloads();
+    for (auto it = active.keyBegin(); it != active.keyEnd(); ++it)
+        unfinished.insert(*it);
+    m_taken.removeIf([this, &unfinished](const RoutedEntry &routed) {
+        return !unfinished.contains(dedupeKey(routed.entry))
+               && m_service.library().contains(routed.entry.platform, routed.entry.contentId);
     });
 
     QSet<QString> takenKeys;
@@ -2597,7 +2590,7 @@ void AppSession::syncModels()
             batchInput.append(routed);
     }
 
-    m_model.sync(mainInput, m_service.library().entries());
+    m_model.sync(mainInput, m_service.library().entries(), true, unfinished);
     // 窗口模型不收库行：批次只住窗口，库住主列表（票 18）。
     if (groupedPreview())
         syncGroupedPreview();

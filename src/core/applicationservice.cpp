@@ -829,19 +829,21 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         if (busy.contains(key) || added.contains(key))
             continue;
         const auto &web = request.entry.web;
-        if (web && m_library.contains(request.entry.platform, request.entry.contentId))
+        if (web && !request.options && m_library.contains(request.entry.platform, request.entry.contentId))
             continue;
         const auto backend = web ? BackendId::YtDlp : request.backend;
         if (BackendAdapter *adapter = adapterForEntry(request.entry, backend)) {
             DownloadRequest task = request;
             task.backend = adapter->id();
             if (task.options) {
-                ++task.options->retries;
+                if (task.options->backend == adapter->id())
+                    ++task.options->retries;
+                task.options->backend = adapter->id();
             } else {
                 const bool discovered = web && web->discovered;
                 task.options = TaskOptions{discovered ? web->tier : tier,
                                            discovered ? web->format : format,
-                                           m_embedSubtitles, QDateTime::currentDateTime()};
+                                           m_embedSubtitles, QDateTime::currentDateTime(), 0, adapter->id()};
                 if (!task.entry.requestedAudioFormat
                     && (task.options->tier.mediaType == MediaType::Audio
                         || task.entry.mediaType == MediaType::Audio))

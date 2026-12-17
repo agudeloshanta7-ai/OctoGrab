@@ -5,6 +5,7 @@
 #include <QAbstractListModel>
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QStringList>
 #include <QVariant>
 
@@ -119,6 +120,7 @@ public:
     static std::optional<Category> categoryAt(int index);
     static int defaultCategoryIndex();
     int queueCount() const;
+    QSet<QString> failedTaskKeys() const;
     bool queueNeedsAttention() const;
     QStringList queueFilters() const;
     int queueFilter() const { return m_queueFilter; }
@@ -157,7 +159,8 @@ public:
     // 但「键已在库的解析条目不单独成行」那条吸收规则照旧——N 是去重后的数。
     void sync(const QList<RoutedEntry> &resolvedEntries,
               const QList<MediaEntry> &libraryEntries,
-              bool includeLibraryRows = true);
+              bool includeLibraryRows = true,
+              const QSet<QString> &unfinished = {});
 
     // 这个模型提不提供勾选（票 18）。主列表的模型关掉：库不可勾、在飞不可勾、批次在窗口，
     // 主列表于是没有任何可勾的行，SelectionBar 也不再出现在主窗口。状态机不受它影响——

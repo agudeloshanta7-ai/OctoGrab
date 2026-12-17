@@ -576,9 +576,6 @@ private:
     QList<MediaEntry> pendingSelectableEntries() const;
     // 解析窗派发时这一条点名的字幕：勾选 ∩ 该条候选（缺的静默跳过）；音频路空。
     QStringList subtitleRequestsFor(const MediaEntry &entry) const;
-    // 派发时这一条的音频输出格式承诺（v0.3 票 06）：类型=音频或条目本身是音频时
-    // engaged（值=当前工具条音频格式选择），否则 nullopt（视频路）。重试继承领走时记下的那份。
-    std::optional<AudioFormat> audioFormatFor(const MediaEntry &entry) const;
     // 这一条这一次下载要不要钉死候选（票 04 决策 3/8）：单条批的派发，或该条失败后
     // 作为唯一未入库领走行的重试。批量与音频路一律 false。
     bool pinFormatsFor(const MediaEntry &entry) const;

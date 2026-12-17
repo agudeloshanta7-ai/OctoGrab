@@ -30,7 +30,16 @@ TestCase {
             function pauseDownload(index) { paused = index }
             function restartOnResume(index) { return false }
             function webRecoveryKey(index) { return "" }
-            DownloadQueue { anchors.fill: parent; session: host }
+            property bool all: false
+            DownloadQueue { anchors.fill: parent; session: host; visible: !host.all }
+            ListView {
+                id: allList
+                objectName: "allList"
+                anchors.fill: parent
+                visible: host.all
+                model: visible ? host.entries : null
+                delegate: MainEntryRow { width: allList.width; session: host }
+            }
             WebDrawer {
                 id: drawer
                 anchors.fill: parent
@@ -57,15 +66,23 @@ TestCase {
         host.close()
     }
 
-    function test_details() {
+    function test_details_data() {
+        return [{tag: "queue", all: false}, {tag: "all", all: true}]
+    }
+
+    function test_details(data) {
         failOnWarning(/.*(TypeError|ReferenceError|Unable to assign|Binding loop).*/)
-        const host = createTemporaryObject(fixture, test)
+        const host = createTemporaryObject(fixture, test, {all: data.all})
         host.entries.populate(10)
-        const list = findChild(host.contentItem, "queueList")
-        host.entries.queueFilter = 4
-        tryCompare(list, "count", 2)
-        tryVerify(() => !!list.itemAtIndex(1))
-        const row = list.itemAtIndex(1)
+        const list = findChild(host.contentItem, data.all ? "allList" : "queueList")
+        if (data.all)
+            host.entries.showAll()
+        else
+            host.entries.queueFilter = 4
+        const index = data.all ? 3 : 1
+        tryCompare(list, "count", data.all ? 10 : 2)
+        tryVerify(() => !!list.itemAtIndex(index))
+        const row = list.itemAtIndex(index)
         const collapsed = row.height
         const more = findChild(row, "taskMenuButton")
         verify(!!more)

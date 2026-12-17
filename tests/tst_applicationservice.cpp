@@ -619,6 +619,16 @@ private slots:
         QVERIFY(retried.first().options->created.isValid());
         QCOMPARE(retried.first().options->created, batch.first().options->created);
         QCOMPARE(retried.first().options->retries, 1);
+
+        auto changed = retried.first();
+        changed.backend = BackendId::DouyinDownloader;
+        seam.specialized.scriptDownloadFailure("timeout");
+        const auto overridden = seam.service.downloadBatch({changed}, {});
+        QCOMPARE(seam.specialized.startedDownloads(), 1);
+        QCOMPARE(overridden.first().options->retries, 1);
+        QCOMPARE(overridden.first().options->created, batch.first().options->created);
+        const auto again = seam.service.downloadBatch(overridden, {});
+        QCOMPARE(again.first().options->retries, 2);
     }
 
     void retryKeepsAcceptedOptionsThroughConversionAndLibrarySwitch()

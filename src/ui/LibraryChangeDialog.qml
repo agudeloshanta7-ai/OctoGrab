@@ -30,7 +30,6 @@ Dialog {
         Text {
             Layout.fillWidth: true
             text: qsTr("切换后，尚未入库的任务完成时会保存到以下目录。已入库的文件仍留在原目录。")
-                  + "\n" + dialog.destination
             textFormat: Text.PlainText
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeBody
@@ -39,6 +38,21 @@ Dialog {
             lineHeightMode: Text.FixedHeight
             lineHeight: Theme.lineHeightBody
             wrapMode: Text.Wrap
+        }
+        Text {
+            Layout.fillWidth: true
+            text: dialog.destination
+            textFormat: Text.PlainText
+            color: Theme.fgDefault
+            font.family: Theme.fontFamilyMono
+            font.pixelSize: Theme.fontSizeMeta
+            font.weight: Theme.fontWeightRegular
+            font.contextFontMerging: true
+            lineHeightMode: Text.FixedHeight
+            lineHeight: Theme.lineHeightMeta
+            maximumLineCount: 4
+            elide: Text.ElideRight
+            wrapMode: Text.WrapAnywhere
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight

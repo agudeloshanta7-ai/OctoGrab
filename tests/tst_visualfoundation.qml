@@ -1006,6 +1006,7 @@ TestCase {
         compare(Theme.iconLightbulb, "\ue82f", "Smart Mode 灯泡 E82F（v0.3 票 03），字形经两族栅格化比对")
         compare(Theme.iconPause, "\ue769", "暂停 E769（v0.3 票 09），与 E768 播放同族，字形经两族栅格化比对")
         compare(Theme.iconCancel, "\ue711", "取消 E711（v0.3 票 09），字形经两族栅格化比对")
+        compare(Theme.iconMore, "\ue712", "任务菜单 E712，两族均为水平三点")
     }
 
     // Smart Mode 开关（v0.3 票 03）：轨道 40×20 全圆、拇指 16；开态绿轨道白拇指、

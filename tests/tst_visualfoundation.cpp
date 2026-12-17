@@ -10,6 +10,8 @@ class QueueFixture : public octograb::EntryListModel
 {
     Q_OBJECT
 public:
+    Q_INVOKABLE void showAll() { setCategory(Category::All); }
+
     Q_INVOKABLE void dispatchNext()
     {
         applyStarted("YouTube", "4", {octograb::BackendId::YtDlp, true});

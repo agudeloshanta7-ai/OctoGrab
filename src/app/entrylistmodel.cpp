@@ -37,7 +37,9 @@ QString displaySource(const QUrl &url)
 QString safeFailureReason(const QString &reason)
 {
     static const QRegularExpression sensitive(
-        QStringLiteral(R"([a-z][a-z0-9+.-]*://|[\r\n@=]|cookie|authorization|bearer|basic\s|token|password|passwd|secret|api[-_ ]?key|signature|credential|sessionid|x-auth|密钥|令牌)"),
+        QStringLiteral(R"([a-z][a-z0-9+.-]*://|[\r\n@=]|authorization|bearer|basic\s|token|password|passwd|)"
+                       R"(secret|signature|credential|sessionid|x-auth|密钥|令牌|)"
+                       R"((?:cookie|api[-_ ]?key)(?=["'\s]*[:：]|[ \t]+[a-z0-9_]))"),
         QRegularExpression::CaseInsensitiveOption);
     const auto match = sensitive.match(reason);
     if (!match.hasMatch())
@@ -48,25 +50,39 @@ QString safeFailureReason(const QString &reason)
 
 QString safeTaskSource(const MediaEntry &entry)
 {
-    // 嗅探只提供来源页，直贴清单没有独立的来源页。绝不读取 web 的媒体地址或请求头。
-    const QUrl &url = entry.sourceUrl;
-    if ((entry.web && !entry.web->discovered) || !url.isValid() || url.host().isEmpty()
+    // 嗅探只提供来源页，直贴清单没有独立的来源页。来源与媒体同路径时也不复制。
+    const auto pathOnly = QUrl::RemoveQuery | QUrl::RemoveFragment;
+    if (entry.web && (!entry.web->discovered
+                      || entry.web->page.adjusted(pathOnly) == entry.web->url.adjusted(pathOnly)))
+        return {};
+    QUrl url = entry.web ? entry.web->page : entry.sourceUrl;
+    if (!url.isValid() || url.host().isEmpty()
         || (url.scheme() != "http" && url.scheme() != "https")
         || !url.userInfo().isEmpty() || url.hasFragment())
         return {};
-    static const QRegularExpression privatePath(
-        QStringLiteral(R"([@=;?&#%\\]|(?:^|[/._-])(?:auth|token|signature|sign|sig|key|session|cookie|expires|credential)|\.(?:m3u8|mpd|mp4|m4s|ts)$|[a-z0-9_-]{64})"),
+    // 授权信息也可能藏在路径中。仅放行能辨认的作品页、用户页和短链接。
+    static const QRegularExpression publicPath(
+        QStringLiteral(R"(^/(?:(?:watch|play|page|video|shorts|user|channel|playlist|reel|p|note|explore))"
+                       R"((?:/[a-z0-9_-]{1,64})?|@[a-z0-9_.-]+/video/[0-9]+|[a-z0-9_]+/status/[0-9]+|)"
+                       R"([0-9]{4}/[0-9]{2}/[0-9]{2}/[a-z0-9_-]+\.s?html)/?$)"),
         QRegularExpression::CaseInsensitiveOption);
-    if (privatePath.match(url.path()).hasMatch())
+    static const QSet<QString> shortHosts{"youtu.be", "v.douyin.com", "b23.tv", "xhslink.com"};
+    static const QRegularExpression shortPath(QStringLiteral("^/[a-zA-Z0-9_-]{1,32}/?$"));
+    if (!publicPath.match(url.path()).hasMatch()
+        && !(shortHosts.contains(url.host()) && shortPath.match(url.path()).hasMatch()))
         return {};
     // 仅允许定位公开作品的参数，未知的查询不猜测是否为授权凭据。
     static const QSet<QString> publicKeys{"v", "list", "id", "p", "bvid", "aid", "t"};
     static const QRegularExpression identifier(QStringLiteral("^[a-zA-Z0-9_-]{1,64}$"));
+    QUrlQuery query;
     const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
     for (const auto &[key, value] : items) {
-        if (!publicKeys.contains(key) || !identifier.match(value).hasMatch())
+        if (publicKeys.contains(key) && identifier.match(value).hasMatch())
+            query.addQueryItem(key, value);
+        else if (!entry.web)
             return {};
     }
+    url.setQuery(query);
     return url.toString(QUrl::FullyEncoded);
 }
 
@@ -330,7 +346,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &task = *row.task;
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
-                           {"backend", task.backend ? backendName(*task.backend) : QString()},
+                           {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
                            {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
                            {"retries", options.retries}};
@@ -583,7 +599,8 @@ void EntryListModel::setGroupSelected(int header, bool selected)
 
 void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
                           const QList<MediaEntry> &libraryEntries,
-                          bool includeLibraryRows)
+                          bool includeLibraryRows,
+                          const QSet<QString> &unfinished)
 {
     // 库里的去重键，以及每个键最新那一行的身份。同一条内容有多个版本时（无水印 / 带水印）
     // 取最新入库的那一个：解析出来的那一行要接到用户刚刚看着它入库的那一条上。
@@ -628,6 +645,12 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
 
     // 先按原顺序过一遍已有的行：新来的接在后面，老行不动。
     for (const Row &old : m_rows) {
+        // 切库后可能看到同一内容的旧版本。它与尚未完成的任务要各占一行。
+        if (old.task && unfinished.contains(dedupeKey(old.entry))
+            && libraryDedupeKeys.contains(dedupeKey(old.entry))) {
+            activeRows.append(old);
+            continue;
+        }
         QString key = rowKey(old.entry);
         if (!current.contains(key)) {
             // 这一行刚刚入库了：身份从去重键换成了库路径。按去重键把它接到新身份上，
@@ -731,6 +754,16 @@ int EntryListModel::queueCount() const
     return std::ranges::count_if(m_rows, [](const Row &row) {
         return queueSection(row.downloadState) != 0;
     });
+}
+
+QSet<QString> EntryListModel::failedTaskKeys() const
+{
+    QSet<QString> keys;
+    for (const Row &row : m_rows) {
+        if (row.task && row.downloadState == stateFailed)
+            keys.insert(dedupeKey(row.entry));
+    }
+    return keys;
 }
 
 bool EntryListModel::queueNeedsAttention() const
@@ -1095,10 +1128,7 @@ std::optional<DownloadRequest> EntryListModel::retryRequestAt(int row) const
     const Row &target = m_rows.at(m_visible.at(row));
     if (target.downloadState != stateFailed || !target.task)
         return std::nullopt;
-    auto request = *target.task;
-    if (const auto choice = backendChoiceOf(target))
-        request.backend = choice;
-    return request;
+    return target.task;
 }
 
 void EntryListModel::toggleTaskDetails(int row)
@@ -1406,6 +1436,8 @@ void EntryListModel::setBackendChoice(int row, int choice)
         return;
 
     target.routeIndex = choice;
+    if (target.task && target.downloadState == stateFailed)
+        target.task->backend = target.routes.at(choice).backend;
     // 已提交任务只有在重试被接受后才清除失败状态。
     if (target.downloadState == stateFailed && !target.queueOrder) {
         target.failureReason.clear();

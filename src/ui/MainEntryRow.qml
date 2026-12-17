@@ -38,6 +38,9 @@ EntryRow {
 
     readonly property var details: model?.taskDetails ?? ({})
     readonly property bool expanded: model?.detailsExpanded ?? false
+    // 主列表各行共享动作栏宽度。窄窗把数值放回作者行，保留出处与操作。
+    inlineMetrics: !queueMode && width < 960
+    actionColumnWidth: queueMode ? 0 : inlineMetrics ? 160 : 224
     trailingSpace: more.visible ? more.width + Theme.space2 : 0
     detailsHeight: panel.active ? panel.height + Theme.space3 : 0
 
@@ -126,7 +129,7 @@ EntryRow {
             }
             DetailLine {
                 visible: row.failed && !!row.failureReason
-                color: Theme.dangerFg
+                color: Theme.fgDefault
                 text: qsTr("失败原因  %1").arg(row.failureReason)
             }
         }

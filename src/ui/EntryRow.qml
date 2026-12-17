@@ -21,6 +21,8 @@ Item {
     property string speedText
     property bool queueMode: false
     property real trailingSpace: 0
+    property real actionColumnWidth: 0
+    property bool inlineMetrics: false
     property real detailsHeight: 0
     readonly property real summaryHeight: Theme.entryRowHeight + (queueMode ? Theme.space3 : 0)
     property string platform
@@ -87,7 +89,7 @@ Item {
 
     // 元数据的数值列。固定列宽、列内右对齐，两个数值列才会在行与行之间对齐。
     component MetricColumn: Text {
-        visible: !row.queueMode && (!row.trailingSpace || row.width >= 960)
+        visible: !row.queueMode && !row.inlineMetrics
         width: Theme.metadataColumnWidth
         horizontalAlignment: Text.AlignRight
         anchors.verticalCenter: parent.verticalCenter
@@ -298,7 +300,7 @@ Item {
         visible: !row.queueMode || row.showQueueChoice
 
         anchors.right: actionArea.left
-        anchors.rightMargin: Theme.space3
+        anchors.rightMargin: Theme.space3 + Math.max(0, row.actionColumnWidth - row.trailingSpace - actionArea.width)
         anchors.verticalCenter: summary.verticalCenter
         spacing: Theme.space2
 
@@ -345,8 +347,7 @@ Item {
         // （Theme.provenanceColumnWidth），后端名长短只改变列内留白，不推着左边的
         // 已处理徽章与数值列逐行漂移；右对齐保住右端观感（水印徽章仍钉行右端）。
         Item {
-            width: row.queueMode || (row.trailingSpace && row.width < 960)
-                   ? provenanceBadge.implicitWidth : Theme.provenanceColumnWidth
+            width: row.queueMode ? provenanceBadge.implicitWidth : Theme.provenanceColumnWidth
             height: provenanceBadge.implicitHeight
 
             ProvenanceBadge {
@@ -429,7 +430,9 @@ Item {
             width: textColumn.width
             text: row.queueMode
                 ? [row.platform, row.resolutionText, row.formatText, row.showQueueChoice ? "" : row.backendName, row.author,
-                   row.sizeText].filter(Boolean).join("  ·  ") : row.author
+                   row.sizeText].filter(Boolean).join("  ·  ")
+                : row.inlineMetrics ? [row.author, row.sizeText, row.resolutionText, row.fpsText]
+                                      .filter(Boolean).join("  ·  ") : row.author
             textFormat: Text.PlainText
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeMeta

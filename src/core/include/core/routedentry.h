@@ -67,6 +67,8 @@ struct TaskOptions {
     bool embedSubtitles = false;
     QDateTime created;
     int retries = 0;
+    // 上次提交的选择。失败后可在请求上另选后端，覆盖不计作同后端重试。
+    BackendId backend = BackendId::YtDlp;
 };
 
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。

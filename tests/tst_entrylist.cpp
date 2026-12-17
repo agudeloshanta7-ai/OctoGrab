@@ -144,8 +144,11 @@ private slots:
     void failedTaskStaysInMainQueueUntilRetryOrIngest();
     void directQueueTitleOmitsCredentialsAndSignatures();
     void taskFailureIsSafeForDisplayAndClipboard();
+    void taskFailureKeepsLoginGuidance();
     void taskDetailsExcludeSessionAndSignedMedia();
+    void discoveredTaskCopiesPublicPageIdentifierOnly();
     void taskDetailsAndRetryFollowAcceptedRequestAcrossViews();
+    void changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
@@ -687,6 +690,21 @@ void TstEntryList::taskFailureIsSafeForDisplayAndClipboard()
     }
 }
 
+void TstEntryList::taskFailureKeepsLoginGuidance()
+{
+    EntryListModel model;
+    const auto item = entry("a", "A");
+    model.sync({{item}}, {});
+    model.markQueuedFor({{item}});
+    for (const auto &text : QStringList{
+             "dtk 服务不认这个 API key。到设置里核对 key 再试一次。",
+             "这个 API key 权限不够。到 dtk 控制台给它补上权限。",
+             "抖音登录信息缺失或已过期。请到设置里的抖音页面点「登录 / 刷新 cookie」后重试。"}) {
+        model.applyFailure({kPlatform, "a", text});
+        QCOMPARE(roleAt(model, 0, EntryListModel::FailureReasonRole).toString(), text);
+    }
+}
+
 void TstEntryList::taskDetailsExcludeSessionAndSignedMedia()
 {
     auto item = entry("video", "A");
@@ -706,6 +724,8 @@ void TstEntryList::taskDetailsExcludeSessionAndSignedMedia()
         item.sourceUrl = QUrl(source);
         QVERIFY(details().value("source").toString().isEmpty());
     }
+    item.sourceUrl = QUrl("https://x.com/example/status/1234");
+    QCOMPARE(details().value("source").toString(), item.sourceUrl.toString());
     item.web.emplace();
     item.web->url = QUrl("https://cdn.test/secret/stream.m3u8");
     item.web->page = QUrl("https://example.test/watch?session=secret");
@@ -717,6 +737,25 @@ void TstEntryList::taskDetailsExcludeSessionAndSignedMedia()
         QVERIFY(!value.toString().contains("secret"));
     item.web->discovered = false;
     QVERIFY(details().value("source").toString().isEmpty());
+}
+
+void TstEntryList::discoveredTaskCopiesPublicPageIdentifierOnly()
+{
+    auto item = entry("video", "A");
+    item.web.emplace();
+    item.web->url = QUrl("https://cdn.test/secret.mp4");
+    auto sourceFor = [&](const QString &source) {
+        item.web->page = QUrl(source);
+        item.sourceUrl = item.web->page.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
+        EntryListModel model;
+        model.sync({{item}}, {});
+        DownloadRequest task{item};
+        task.options.emplace();
+        model.markQueuedFor({task});
+        return roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap().value("source").toString();
+    };
+    QCOMPARE(sourceFor("https://example.test/watch?v=abc"), "https://example.test/watch?v=abc");
+    QVERIFY(sourceFor("https://cdn.test/secure/1799999999/0123456789abcdef0123456789abcdef/watch").isEmpty());
 }
 
 void TstEntryList::taskDetailsAndRetryFollowAcceptedRequestAcrossViews()
@@ -752,6 +791,28 @@ void TstEntryList::taskDetailsAndRetryFollowAcceptedRequestAcrossViews()
     QVERIFY(retry->entry.pinTierFormats);
     model.setBackendChoice(1, 0);
     QCOMPARE(model.retryRequestAt(1)->backend, BackendId::DouyinDownloader);
+}
+
+void TstEntryList::changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists()
+{
+    EntryListModel model;
+    const auto item = entry("video", "A");
+    DownloadRequest accepted{item, BackendId::YtDlp};
+    accepted.options.emplace();
+    model.sync({{item}}, {});
+    model.markQueuedFor({accepted});
+    model.applyProgress(halfWay("video"));
+    model.sync({{item}}, {ingested(item)}, true, {dedupeKey(item)});
+    QCOMPARE(model.queueCount(), 1);
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(roleAt(model, 0, EntryListModel::ProgressRole), 0.5);
+    model.applyFailure({kPlatform, "video", "网络超时"});
+    model.sync({{item}}, {ingested(item)}, true, model.failedTaskKeys());
+    QVERIFY(model.retryRequestAt(0));
+    model.markQueuedFor({*model.retryRequestAt(0)});
+    model.sync({}, {versionInLibrary(item, 2), ingested(item)}, true, model.failedTaskKeys());
+    QCOMPARE(model.queueCount(), 0);
+    QCOMPARE(model.rowCount(), 2);
 }
 
 void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()
