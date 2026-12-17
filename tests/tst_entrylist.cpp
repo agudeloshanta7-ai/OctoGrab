@@ -172,11 +172,17 @@ private slots:
         DownloadRequest paused{playlist, BackendId::YtDlp};
         paused.options.emplace();
         model.sync({{page}, {playlist}}, {});
-        model.restoreTasks({{failed, QueueState::Failed}, {paused, QueueState::Paused}});
+        model.restoreTasks({{failed, QueueState::Failed, 0, {}, "分片缺失。请重试。"},
+                            {paused, QueueState::Paused}});
+        model.sync({}, {});
         const auto details = [&](int index) {
             return roleAt(model, index, EntryListModel::TaskDetailsRole).toMap();
         };
         QVERIFY(roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("重新播放"));
+        QVERIFY(!roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("请重试"));
+        QCOMPARE(details(0).value("failure").toString(), "分片缺失。请重试。");
+        QVERIFY(model.webRecoveryInfo(dedupeKey(playlist)).value("playlist").toBool());
+        QVERIFY(model.webRecoveryInfo(dedupeKey(playlist)).value("paused").toBool());
         QVERIFY(roleAt(model, 1, EntryListModel::FailureReasonRole).toString().contains("M3U8"));
         QCOMPARE(details(0).value("source").toString(), page.web->page.toString());
         QVERIFY(details(1).value("playlist").toBool());

@@ -490,7 +490,7 @@ Item {
             visible: (row.failed || row.missingSource) && row.failureReason.length > 0
             text: row.failureReason
             textFormat: Text.PlainText
-            color: Theme.dangerFg
+            color: row.paused ? Theme.fgMuted : Theme.dangerFg
             font.pixelSize: Theme.fontSizeMeta
             font.weight: Theme.fontWeightRegular
             font.contextFontMerging: true

@@ -33,7 +33,7 @@ EntryRow {
     selected: queueMode && (model?.selected ?? false)
     onQueueSelectionToggled: (value, extend) => session.entries.selectQueueRow(index, value, extend)
     restartOnResume: paused && session.restartOnResume(index)
-    recoveryKey: failed || (paused && missingSource) ? session.webRecoveryKey(index) : ""
+    recoveryKey: details.web ? model.taskKey : ""
     playlist: details.playlist ?? false
     onDownloadClicked: session.download(index)
     onPauseClicked: session.pauseDownload(index)
@@ -42,6 +42,7 @@ EntryRow {
     onBackendChoiceSelected: choice => session.setBackendChoice(index, choice)
 
     readonly property var details: model?.taskDetails ?? ({})
+    readonly property string taskError: details.failure || failureReason
     readonly property bool expanded: model?.detailsExpanded ?? false
     // 主列表各行共享动作栏宽度。窄窗把数值放回作者行，保留出处与操作。
     inlineMetrics: !queueMode && width < 960
@@ -86,8 +87,8 @@ EntryRow {
             MenuItem {
                 objectName: "copyFailure"
                 text: qsTr("复制脱敏错误")
-                enabled: row.failed && !!row.failureReason
-                onTriggered: row.session.copyTaskText(row.failureReason)
+                enabled: row.failed && !!row.taskError
+                onTriggered: row.session.copyTaskText(row.taskError)
             }
             MenuItem {
                 objectName: "moveFirst"
@@ -154,9 +155,9 @@ EntryRow {
                       .arg(row.queueStatus).arg(row.details.retries).arg(row.details.created)
             }
             DetailLine {
-                visible: row.failed && !!row.failureReason
+                visible: row.failed && !!row.taskError
                 color: Theme.fgDefault
-                text: qsTr("失败原因  %1").arg(row.failureReason)
+                text: qsTr("失败原因  %1").arg(row.taskError)
             }
         }
     }

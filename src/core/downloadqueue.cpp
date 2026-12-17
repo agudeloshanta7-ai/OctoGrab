@@ -93,8 +93,7 @@ QString recoverableSource(const MediaEntry &entry)
         static const QRegularExpression playlist(
             QStringLiteral(R"(\A/(?:hls/|vod/|media/|public/|videos?/)*(?:master|index|playlist|stream|video|main|[0-9]{1,9})\.m3u8\z)"),
             QRegularExpression::CaseInsensitiveOption);
-        if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
-            || (url.scheme() != "http" && url.scheme() != "https")
+        if (!entry.web->validSource()
             || url.hasQuery() || url.hasFragment() || !playlist.match(url.path(QUrl::FullyEncoded)).hasMatch())
             return {};
         return url.toString(QUrl::FullyEncoded);
@@ -213,7 +212,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
             media.page = entry.sourceUrl;
         } else {
             media.url = entry.sourceUrl;
-            entry.sourceUrl = media.url.adjusted(QUrl::RemovePath);
+            entry.sourceUrl = media.requestSource();
         }
         media.audioLanguage = row["language"].toString();
         if (!media.audioLanguage.isEmpty() && !audioLanguage.match(media.audioLanguage).hasMatch())

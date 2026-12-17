@@ -557,8 +557,8 @@ Rectangle {
             GridLayout {
                 visible: !root.replaceKey
                 anchors.fill: parent
-                anchors.margins: 14
-                anchors.bottomMargin: 58
+                anchors.margins: Theme.space3
+                anchors.bottomMargin: submitButton.height + Theme.space5
                 columns: foot.twoPairs ? 4 : 2
                 columnSpacing: 14
                 rowSpacing: 6
@@ -574,17 +574,20 @@ Rectangle {
             }
             Label {
                 visible: !!root.replaceKey
-                x: 14
-                y: 12
-                width: parent.width - 28
+                x: Theme.space3
+                y: Theme.space3
+                width: parent.width - Theme.space5
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightBody
                 wrapMode: Text.Wrap
                 text: qsTr("请选择原视频。确认后将沿用原任务的下载参数。")
             }
             Button {
+                id: submitButton
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 14
-                x: 14
-                width: parent.width - 28
+                anchors.bottomMargin: Theme.space3
+                x: Theme.space3
+                width: parent.width - Theme.space5
                 text: root.replaceKey ? qsTr("取消重新获取，返回普通下载") : qsTr("下载所选 (%1)").arg(root.chosen)
                 role: root.replaceKey ? Button.Default : Button.Primary
                 enabled: !!root.replaceKey || root.chosen > 0

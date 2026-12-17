@@ -74,6 +74,24 @@ struct WebMedia {
     TierSelection tier;
     FormatSelection format;
     bool discovered = true;
+
+    bool validSource() const
+    {
+        const auto http = [](const QUrl &address) {
+            return address.isValid() && !address.host().isEmpty() && address.userInfo().isEmpty()
+                   && (address.scheme() == "http" || address.scheme() == "https");
+        };
+        return http(url) && (discovered ? http(page) : url.path().endsWith(".m3u8", Qt::CaseInsensitive));
+    }
+
+    // 只用于本次派发。Referer 可能必须包含页面路径，持久化与复制另走 safeTaskSource。
+    QUrl requestSource() const
+    {
+        const auto pathOnly = QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment;
+        if (discovered && page.adjusted(pathOnly) != url.adjusted(pathOnly))
+            return page.adjusted(pathOnly);
+        return url.adjusted(pathOnly | QUrl::RemovePath);
+    }
 };
 
 struct MediaEntry {

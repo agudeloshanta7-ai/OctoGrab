@@ -72,6 +72,8 @@ Window {
                 wrapMode: Text.Wrap
                 color: Theme.fgDefault
                 font.pixelSize: Theme.fontSizeBody
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightBody
                 text: playlistDialog.paused
                       ? qsTr("请粘贴原视频的新地址。任务会保持暂停，恢复时按原参数从头下载。")
                       : qsTr("请粘贴原视频的新地址。确认后将按原参数从头下载。")
@@ -89,6 +91,8 @@ Window {
                 text: playlistDialog.error
                 color: Theme.dangerFg
                 font.pixelSize: Theme.fontSizeMeta
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightMeta
                 wrapMode: Text.Wrap
             }
             RowLayout {

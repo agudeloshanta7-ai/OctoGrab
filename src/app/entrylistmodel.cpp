@@ -300,6 +300,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
                            {"missingSource", task.entry.missingSource()},
+                           {"web", task.entry.web.has_value()},
+                           {"failure", row.failureReason},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
@@ -399,6 +401,10 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case BackendChoiceIndexRole:
         return row.routeIndex;
     case FailureReasonRole:
+        if (row.task && row.task->entry.web && row.task->entry.missingSource())
+            return row.task->entry.web->discovered
+                ? tr("网页会话已结束。请回到来源页重新播放并确认视频。")
+                : tr("未保留临时地址。请重新提供 M3U8 地址。");
         return row.failureReason;
     case SelectedRole:
         return row.selected;
@@ -1231,6 +1237,20 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
     emit selectionChanged();
 }
 
+QVariantMap EntryListModel::webRecoveryInfo(const QString &key) const
+{
+    for (const auto &row : m_rows) {
+        if (!row.task || !row.task->entry.web || dedupeKey(row.task->entry) != key)
+            continue;
+        const auto &entry = row.task->entry;
+        return {{"title", entry.title}, {"domain", entry.platform},
+                {"page", safeTaskSource(entry)}, {"playlist", !entry.web->discovered},
+                {"paused", row.downloadState == statePaused},
+                {"url", entry.web->url.toString(QUrl::FullyEncoded)}};
+    }
+    return {};
+}
+
 void EntryListModel::applyPausedWebSource(const DownloadRequest &request)
 {
     const auto source = sourceRowFor(request.entry.platform, request.entry.contentId);
@@ -1262,11 +1282,7 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         auto &row = m_rows[index];
         row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
-        if (entry.missingSource() && entry.web) {
-            row.failureReason = (entry.web->discovered
-                ? tr("请打开来源页重新播放并确认视频。")
-                : tr("请重新提供 M3U8 地址。")) + task.failure;
-        } else if (entry.missingSource())
+        if (entry.missingSource() && !entry.web)
             row.failureReason = tr("请重新粘贴来源链接。") + task.failure;
         if (task.started)
             row.runningBackend = displayedProvenance(row);

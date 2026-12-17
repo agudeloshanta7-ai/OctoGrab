@@ -788,6 +788,25 @@ private slots:
         QVERIFY(!file.readAll().contains("secret"));
     }
 
+    void confirmedPagePathIsUsedForRefererOnlyInThisSession()
+    {
+        MainSeam seam;
+        auto item = candidate();
+        item.web.emplace();
+        item.web->url = QUrl("https://cdn.test/old.mp4");
+        seam.adapter.scriptDownloadFailure("地址已过期。");
+        QVERIFY(seam.service.download(item, {}));
+        auto fresh = *item.web;
+        fresh.page = QUrl("https://www.youtube.com/episodes/42.html?sig=secret");
+        fresh.url = QUrl("https://cdn.test/new.mp4");
+        seam.adapter.scriptDownloadFailure({});
+        QVERIFY(seam.service.replaceWebSource(dedupeKey(item), fresh));
+        const auto sent = *seam.adapter.lastRequestedEntry();
+        QCOMPARE(sent.sourceUrl, QUrl("https://www.youtube.com/episodes/42.html"));
+        QVERIFY(safeTaskSource(sent).isEmpty());
+        QCOMPARE(seam.service.library().entries().first().sourceUrl, QUrl("https://www.youtube.com"));
+    }
+
     void newPlaylistForPausedTaskWaitsForExplicitResume()
     {
         QTemporaryDir data;

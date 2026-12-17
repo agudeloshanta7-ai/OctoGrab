@@ -984,8 +984,7 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                 auto &playlist = task.entry.web.emplace();
                 playlist.discovered = false;
                 playlist.url = task.entry.sourceUrl;
-                task.entry.sourceUrl = playlist.url.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
-                                                            | QUrl::RemoveQuery | QUrl::RemoveFragment);
+                task.entry.sourceUrl = playlist.requestSource();
             }
             if (task.options) {
                 if (task.options->backend == adapter->id())
@@ -1120,12 +1119,7 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
 
 bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
 {
-    const auto valid = [](const QUrl &url) {
-        return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty()
-               && (url.scheme() == "http" || url.scheme() == "https");
-    };
-    if (!valid(media.url) || (media.discovered ? !valid(media.page)
-                                               : !media.url.path().endsWith(".m3u8", Qt::CaseInsensitive)))
+    if (!media.validSource())
         return false;
     const auto update = [&](MediaEntry &entry, const TaskOptions &options) {
         if (!entry.web || entry.web->discovered != media.discovered)
@@ -1134,10 +1128,7 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
         media.tier = options.tier;
         media.format = options.format;
         entry.web = media;
-        entry.sourceUrl = QUrl(safeTaskSource(entry));
-        if (entry.sourceUrl.isEmpty())
-            entry.sourceUrl = (media.discovered ? media.page : media.url).adjusted(
-                QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        entry.sourceUrl = media.requestSource();
         return true;
     };
     for (auto &paused : m_paused) {

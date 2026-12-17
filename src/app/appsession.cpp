@@ -969,23 +969,9 @@ QString AppSession::failedResolveUrl() const
     return resolveFailureReason().isEmpty() ? QString() : m_resolveUrlText;
 }
 
-QString AppSession::webRecoveryKey(int row) const
-{
-    const auto entry = m_model.entryAt(row);
-    return entry && entry->web ? dedupeKey(*entry) : QString();
-}
-
 QVariantMap AppSession::webRecoveryInfo(const QString &key) const
 {
-    for (const auto &row : m_taken) {
-        const auto &entry = row.entry;
-        if (entry.web && dedupeKey(entry) == key)
-            return {{"title", entry.title}, {"domain", entry.platform},
-                    {"page", safeTaskSource(entry)}, {"playlist", !entry.web->discovered},
-                    {"paused", m_service.activeDownloads().value(key) == ActiveDownload::Paused},
-                    {"url", entry.web->url.toString(QUrl::FullyEncoded)}};
-    }
-    return {};
+    return m_model.webRecoveryInfo(key);
 }
 
 QString AppSession::replacePlaylist(const QString &key, const QString &address)
@@ -993,8 +979,7 @@ QString AppSession::replacePlaylist(const QString &key, const QString &address)
     WebMedia media;
     media.discovered = false;
     media.url = QUrl(address.trimmed(), QUrl::StrictMode);
-    if (!media.url.isValid() || !m_adapter.accepts(media.url) || !media.url.userInfo().isEmpty()
-        || !media.url.path().endsWith(".m3u8", Qt::CaseInsensitive))
+    if (!media.validSource())
         return tr("地址无效。请粘贴一条 HTTP 或 HTTPS 的 M3U8 链接。");
     return m_service.replaceWebSource(key, media) ? QString() : tr("原任务已变化。请返回队列核对。");
 }
@@ -1025,8 +1010,7 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
     media.audioLanguage = audioLanguage;
     media.tier = *tier;
     media.format = {*target, *video};
-    if (!m_adapter.accepts(media.url) || !m_adapter.accepts(media.page)
-        || !media.url.userInfo().isEmpty() || !media.page.userInfo().isEmpty()
+    if (!media.validSource()
         || (text("protocol") != QStringLiteral("HLS") && text("protocol") != QStringLiteral("MP4")))
         return QStringLiteral("无法使用这个视频地址。请刷新网页。");
 
@@ -1041,9 +1025,7 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
     entry.web = media;
     entry.platform = media.page.host();
     entry.author = entry.platform;
-    entry.sourceUrl = media.page.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
-    if (entry.sourceUrl == media.url.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment))
-        entry.sourceUrl = entry.sourceUrl.adjusted(QUrl::RemovePath);
+    entry.sourceUrl = media.requestSource();
     entry.contentId = QStringLiteral("web-") + QString::fromLatin1(
         QCryptographicHash::hash(media.url.toEncoded(), QCryptographicHash::Sha256).toHex().left(24));
     entry.title = text("title");

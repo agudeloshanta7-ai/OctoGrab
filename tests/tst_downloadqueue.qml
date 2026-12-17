@@ -39,7 +39,6 @@ TestCase {
             property alias drawer: drawer
             function pauseDownload(index) { paused = index }
             function restartOnResume(index) { return false }
-            function webRecoveryKey(index) { return "" }
             property bool all: false
             DownloadQueue { anchors.fill: parent; session: host; visible: !host.all }
             ListView {

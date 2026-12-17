@@ -246,6 +246,7 @@ public:
     void markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format = {});
     void restoreTasks(const QList<QueueRecord> &tasks);
     void applyPausedWebSource(const DownloadRequest &request);
+    QVariantMap webRecoveryInfo(const QString &key) const;
     std::optional<DownloadRequest> retryRequestAt(int row) const;
     Q_INVOKABLE void toggleTaskDetails(int row);
     int selectedCount() const;

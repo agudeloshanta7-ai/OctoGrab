@@ -210,11 +210,10 @@ void YtDlpAdapter::resolve(const QUrl &url, quint64 requestId)
         entry.contentId = QStringLiteral("hls-") + QString::fromLatin1(
             QCryptographicHash::hash(url.toEncoded(), QCryptographicHash::Sha256).toHex().left(24));
         entry.title = url.host();
-        entry.sourceUrl = url.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
-                                       | QUrl::RemoveQuery | QUrl::RemoveFragment);
         entry.web.emplace();
         entry.web->url = url;
         entry.web->discovered = false;
+        entry.sourceUrl = entry.web->requestSource();
         QTimer::singleShot(0, this, [this, url, entry, requestId] { emit resolved(url, {entry}, requestId); });
         return;
     }
