@@ -23,6 +23,7 @@ struct WeChatProxyStatus {
     ProxyState state = ProxyState::Stopped;
     // 适配器翻译好的那句话：运行时是给用户的下一步，失败时是原因。
     QString detail;
+    bool ownsProcess = false;
 };
 
 // dtk 卡多出来的那一层（票 23，ADR-0015）：自托管服务的地址 / key / 测试连接结论。

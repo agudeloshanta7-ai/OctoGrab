@@ -316,8 +316,8 @@ private:
     // 状态机内部（markQueued / markQueuedFor / 进度与失败的迁移）只问 isSelectable，
     // 对外的勾选查询与操作问它——主列表模型关掉勾选后一行可勾的都没有。
     bool offersSelection(const Row &row) const;
-    enum class Eligibility { Allowed, Unsupported, Converting, MissingSource, WrongState };
-    Eligibility eligibility(const Row &row, QueueAction action) const;
+    enum class Eligibility { Allowed, Unsupported, Converting, MissingSource, ConfirmDirect, CheckDtk, WrongState };
+    Eligibility eligibility(const Row &row, QueueAction action, bool single = false) const;
 
     bool matches(const Row &row) const;
     void queueStateChanged();

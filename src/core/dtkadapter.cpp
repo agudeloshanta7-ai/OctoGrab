@@ -8,7 +8,9 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSaveFile>
 #include <QTimer>
+#include <QUuid>
 #include <QUrlQuery>
 
 #include <core/dtkoutput.h>
@@ -60,6 +62,8 @@ struct DtkAdapter::DownloadJob : QObject {
     Config config;
     MediaEntry entry;
     QString downloadId;
+    bool awaitingId = false;
+    bool recovering = false;
     QString stagedPath;
     QTimer *deadline = nullptr;
     bool finished = false;
@@ -147,6 +151,7 @@ void DtkAdapter::send(const Config &config,
                       std::function<void(const HttpResponse &)> callback)
 {
     QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     request.setTransferTimeout(timeoutMs);
     if (!config.apiKey.isEmpty())
         request.setRawHeader(QByteArrayLiteral("X-API-Key"), config.apiKey.toUtf8());
@@ -398,6 +403,22 @@ void DtkAdapter::finishResolve(ResolveJob *job)
 void DtkAdapter::download(const MediaEntry &entry, const TierSelection &tier)
 {
     Q_UNUSED(tier); // dtk 下载端点无质量参数，档位全灰（dtkoutput），这里没有可翻译的。
+    beginDownload(entry, std::nullopt);
+}
+
+void DtkAdapter::resumeRemote(const MediaEntry &entry, const dtk::RemoteDownload &remote)
+{
+    beginDownload(entry, remote);
+}
+
+QString DtkAdapter::endpointHash(const Config &config) const
+{
+    const auto endpoint = apiUrl(config, "downloads").toEncoded();
+    return QString::fromLatin1(QCryptographicHash::hash(endpoint, QCryptographicHash::Sha256).toHex());
+}
+
+void DtkAdapter::beginDownload(const MediaEntry &entry, const std::optional<dtk::RemoteDownload> &remote)
+{
     if (m_config.baseUrl.isEmpty()) {
         emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, dtk::notConfiguredReason()});
         return;
@@ -411,11 +432,20 @@ void DtkAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         failDownload(job, dtk::downloadTimeoutReason());
     });
     job->deadline->start(m_downloadTimeoutMs);
-    startDownload(job);
+    if (!remote) {
+        startDownload(job);
+    } else if (!remote->valid() || remote->endpointHash != endpointHash(job->config)) {
+        failDownload(job, tr("dtk 服务地址已变化。请核对原服务地址后重试。"));
+    } else {
+        job->downloadId = remote->id;
+        job->recovering = true;
+        pollDownload(job);
+    }
 }
 
 void DtkAdapter::startDownload(DownloadJob *job)
 {
+    job->awaitingId = true;
     QUrl url = apiUrl(job->config, QStringLiteral("downloads"));
     QJsonObject body;
     body.insert(QStringLiteral("platform"), job->entry.platform);
@@ -427,6 +457,8 @@ void DtkAdapter::startDownload(DownloadJob *job)
         if (job->finished)
             return;
         if (!dtk::envelopeOk(response.status, response.body)) {
+            if (response.status >= 400 && response.status < 500 && response.status != 408)
+                job->awaitingId = false;
             failDownload(job, dtk::failureReason(dtk::envelopeErrorCode(response.body), response.status));
             return;
         }
@@ -434,10 +466,13 @@ void DtkAdapter::startDownload(DownloadJob *job)
         job->downloadId = data.value(QStringLiteral("download_id")).toString();
         if (job->downloadId.isEmpty())
             job->downloadId = data.value(QStringLiteral("id")).toString();
-        if (job->downloadId.isEmpty()) {
+        const dtk::RemoteDownload remote{job->downloadId, endpointHash(job->config)};
+        if (!remote.valid() || remote.id == job->config.apiKey) {
             failDownload(job, dtk::downloadNotStartedReason());
             return;
         }
+        job->awaitingId = false;
+        emit submitted(job->entry, remote);
         pollDownload(job);
     });
 }
@@ -453,12 +488,22 @@ void DtkAdapter::pollDownload(DownloadJob *job)
             return;
         }
         const QJsonObject record = dtk::envelopeData(response.body);
+        const auto matches = [&](const QString &field, const QString &value) {
+            return !record.contains(field) || record.value(field).toString() == value;
+        };
+        if (!matches("download_id", job->downloadId) || !matches("id", job->downloadId)
+            || !matches("platform", job->entry.platform) || !matches("content_id", job->entry.contentId)) {
+            failDownload(job, tr("dtk 返回的任务与原任务不符。请核对服务端记录。"));
+            return;
+        }
         const QString state = record.value(QStringLiteral("state")).toString();
         if (state == QLatin1StringView{"done"} || state == QLatin1StringView{"partial"}) {
             // partial = 有的文件落了有的丢了；视频那件 done 就仍可取回（封面丢了不影响）。
             fetchVideoFile(job, record);
         } else if (state == QLatin1StringView{"failed"} || state == QLatin1StringView{"cancelled"}) {
             failDownload(job, dtk::downloadStateFailureReason(state));
+        } else if (state != "queued" && state != "running") {
+            failDownload(job, tr("无法确认 dtk 任务状态。请核对服务端记录后重试。"));
         } else {
             // queued / running：进度照报不补间，隔一个间隔再问。
             const QJsonObject progress = record.value(QStringLiteral("progress")).toObject();
@@ -478,16 +523,23 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
         return;
     }
     const QString name = dtk::videoFileName(record);
-    if (name.isEmpty()) {
+    if (name.isEmpty() || name.contains('/') || name.contains('\\') || name.contains(':')
+        || name == "." || name == "..") {
         failDownload(job, dtk::noVideoFileReason());
         return;
     }
     // 期望的 sha256（记录自报）：取回后核对，对不上按失败处理，不入库一份坏文件。
-    const QString expectedSha = dtk::videoFileSha256(record, name);
+    const QString expectedSha = dtk::videoFileSha256(record, name).toLower();
+    if (job->recovering && expectedSha.size() != 64) {
+        failDownload(job, tr("dtk 未提供完整的视频校验值。请核对原任务的文件。"));
+        return;
+    }
 
-    const QString runDirectory =
+    QString runDirectory =
         QDir(m_stagingDirectory).absoluteFilePath(QStringLiteral("dtk-") + sanitizedId(job->entry.contentId));
-    QDir(runDirectory).removeRecursively();
+    // 可能留有上次已取回、尚未入库的唯一副本。
+    if (QFileInfo::exists(runDirectory))
+        runDirectory += "-" + QUuid::createUuid().toString(QUuid::Id128);
     if (!QDir().mkpath(runDirectory)) {
         failDownload(job, dtk::stagingFailureReason());
         return;
@@ -501,7 +553,7 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
          [this, job, expectedSha](const HttpResponse &response) {
         if (job->finished)
             return;
-        if (response.status != 200) {
+        if (response.status != 200 || response.body.isEmpty()) {
             failDownload(job, dtk::fileFetchFailureReason());
             return;
         }
@@ -513,16 +565,13 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
                 return;
             }
         }
-        QFile file(job->stagedPath);
+        QSaveFile file(job->stagedPath);
         if (!file.open(QIODevice::WriteOnly)) {
             failDownload(job, dtk::stagingFailureReason());
             return;
         }
         // 写不全（磁盘满等）按失败处理：sha256 核对的是取回的字节，落盘截断不能入库。
-        const bool written = file.write(response.body) == response.body.size();
-        file.close();
-        if (!written) {
-            QFile::remove(job->stagedPath);
+        if (file.write(response.body) != response.body.size() || !file.commit()) {
             failDownload(job, dtk::stagingFailureReason());
             return;
         }
@@ -544,7 +593,8 @@ void DtkAdapter::failDownload(DownloadJob *job, const QString &reason)
     const QString platform = job->entry.platform;
     const QString contentId = job->entry.contentId;
     finishDownload(job);
-    emit downloadFailed(DownloadFailure{platform, contentId, reason});
+    emit downloadFailed(DownloadFailure{platform, contentId,
+        job->awaitingId ? dtk::downloadNotStartedReason() : reason, job->awaitingId});
 }
 
 void DtkAdapter::finishDownload(DownloadJob *job)

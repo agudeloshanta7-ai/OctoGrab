@@ -98,7 +98,8 @@ void FakeDtkServer::onReadyRead(QTcpSocket *socket)
         response = m_handler(request);
     else
         response.status = 404;
-    respond(socket, response);
+    if (response.status != 0) // 0 模拟请求已到达，客户端在响应前退出。
+        respond(socket, response);
 }
 
 void FakeDtkServer::respond(QTcpSocket *socket, const Response &response)

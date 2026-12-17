@@ -1,5 +1,7 @@
 #include <core/douyinadapter.h>
 
+#include <QUuid>
+
 #include <algorithm>
 
 #include <QDebug>
@@ -179,11 +181,11 @@ void DouyinAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         return;
     }
 
-    // 一次下载一个自己的子目录，跑之前整个清掉：认产物靠的是「目录里出现了什么视频」，
-    // 上一次留下的文件会让这一次认错人。这个目录在临时区里，是我们自己造的，清它是安全的。
-    const QString runDirectory =
+    // 重新执行整批时隔离上次的产物，不误收也不清掉尚未入库的文件。
+    QString runDirectory =
         QDir(m_stagingDirectory).absoluteFilePath(runDirectoryName(entry.contentId));
-    QDir(runDirectory).removeRecursively();
+    if (QFileInfo::exists(runDirectory))
+        runDirectory += "-" + QUuid::createUuid().toString(QUuid::Id128);
     if (!QDir().mkpath(runDirectory)) {
         qWarning() << "临时区建不出来:" << runDirectory;
         emit downloadFailed(

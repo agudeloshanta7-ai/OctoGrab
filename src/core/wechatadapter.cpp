@@ -63,8 +63,7 @@ const QString kDetailRunning =
     QStringLiteral("代理在跑（127.0.0.1:%1）。在微信里播放并暂停一条视频号内容，注入的下载按钮才会出现，"
                    "产物会自动入库。")
         .arg(wechat::kProxyPort);
-const QString kDetailAdopted = QStringLiteral("有一份代理已经在跑，不是这次启动的（OctoGrab 上次没退干净，"
-                                             "或你自己起了一份）。「停止代理」照样能收掉它。");
+const QString kDetailAdopted = QStringLiteral("检测到已有微信代理，OctoGrab 仅监视产物。请在启动该代理的程序中停止它。");
 
 QString proxyAddress()
 {
@@ -332,11 +331,6 @@ bool WeChatAdapter::ownsProxyProcess() const
     return m_process && m_process->state() != QProcess::NotRunning;
 }
 
-qint64 WeChatAdapter::proxyProcessId() const
-{
-    return ownsProxyProcess() ? m_process->processId() : m_recordedProcessId;
-}
-
 void WeChatAdapter::setScanInterval(int milliseconds)
 {
     m_scanInterval = qMax(10, milliseconds);
@@ -376,7 +370,6 @@ void WeChatAdapter::start()
         setState(ProxyState::Failed, QStringLiteral("无法备份系统代理。请检查设置或重启应用后重试。"));
         return;
     }
-    m_recordedProcessId = 0;
 
     ++m_requestGeneration;
     m_status = {};
@@ -410,7 +403,7 @@ void WeChatAdapter::start()
                 // 所以要立刻复原并如实报出来，不能让界面停在"运行中"。
                 if (m_state == ProxyState::Running) {
                     m_healthTimer->stop();
-                    setState(ProxyState::Failed, restoreSystemProxy()
+                    setState(ProxyState::Failed, restoreSystemProxy(true)
                                  ? QStringLiteral("代理进程已退出。可以再启动一次。")
                                  : kRestoreFailed);
                 } else if (m_state == ProxyState::Starting) {
@@ -454,7 +447,7 @@ void WeChatAdapter::start()
 
 void WeChatAdapter::stop()
 {
-    if (m_state == ProxyState::Stopped)
+    if (m_state == ProxyState::Stopped || (m_state == ProxyState::Running && !ownsProxyProcess()))
         return;
     if (finishStop())
         setState(ProxyState::Stopped, kDetailStopped);
@@ -470,9 +463,8 @@ void WeChatAdapter::shutdown()
     finishStop();
 }
 
-void WeChatAdapter::adoptIfRunning(qint64 recordedProcessId)
+void WeChatAdapter::adoptIfRunning()
 {
-    m_recordedProcessId = recordedProcessId;
     if (m_state != ProxyState::Stopped)
         return;
 
@@ -486,12 +478,8 @@ void WeChatAdapter::adoptIfRunning(qint64 recordedProcessId)
             return;
         const auto status = wechat::parseStatusResponse(reply->readAll());
         if (reply->error() != QNetworkReply::NoError || !status.apiListening) {
-            const bool hadPid = m_recordedProcessId > 0;
-            m_recordedProcessId = 0;
             if (!restoreSystemProxy())
                 setState(ProxyState::Failed, kRestoreFailed);
-            else if (hadPid)
-                emit stateChanged(); // 通知 AppSession 清除已失效的持久化 PID。
             return;
         }
 
@@ -625,8 +613,7 @@ void WeChatAdapter::checkHealth()
             return;
 
         m_healthTimer->stop();
-        // 接过来的那份不是我们的子进程，杀不到；系统代理照样要复原，
-        // 不然整机的流量会一直指着一个死端口。
+        // 外部代理失联时，只有本程序留下的代理备份可用于恢复。
         setState(ProxyState::Failed, finishStop()
                      ? QStringLiteral("代理不在运行。可以再启动一次。")
                      : kRestoreFailed);
@@ -742,6 +729,7 @@ void WeChatAdapter::failStart(const QString &reason)
 
 bool WeChatAdapter::finishStop()
 {
+    const bool stoppingOwnProxy = m_state == ProxyState::Running && ownsProxyProcess();
     ++m_requestGeneration;
     m_step = StartStep::None;
     m_pollTimer->stop();
@@ -757,22 +745,9 @@ bool WeChatAdapter::finishStop()
         }
         m_process->deleteLater();
         m_process = nullptr;
-    } else if (m_recordedProcessId > 0) {
-        // 接过来的那份不是我们的子进程，只能按 pid 收。pid 会被复用，
-        // 所以连进程名一起过滤：杀错一个无辜进程比留一个代理进程严重得多。
-        const QString imageName = QFileInfo(m_executablePath).fileName();
-        if (!imageName.isEmpty()) {
-            QProcess::execute(QStringLiteral("taskkill"),
-                              {QStringLiteral("/F"),
-                               QStringLiteral("/FI"),
-                               QStringLiteral("PID eq %1").arg(m_recordedProcessId),
-                               QStringLiteral("/FI"),
-                               QStringLiteral("IMAGENAME eq %1").arg(imageName)});
-        }
-        m_recordedProcessId = 0;
     }
 
-    return restoreSystemProxy();
+    return restoreSystemProxy(stoppingOwnProxy);
 }
 
 bool WeChatAdapter::snapshotSystemProxy()
@@ -786,11 +761,10 @@ bool WeChatAdapter::snapshotSystemProxy()
 #endif
 }
 
-bool WeChatAdapter::restoreSystemProxy()
+bool WeChatAdapter::restoreSystemProxy(bool stoppingActiveProxy)
 {
 #ifdef Q_OS_WIN
     QSettings backup;
-    const bool stoppingActiveProxy = m_state == ProxyState::Running;
     if (backup.contains(kProxyBackup) || stoppingActiveProxy) {
         QSettings system(kInternetSettingsPath, QSettings::NativeFormat);
         if (!wechat::restoreProxyBackup(system, backup, stoppingActiveProxy))
@@ -813,9 +787,23 @@ void WeChatAdapter::scan()
     // 文件被入库移走是正常收尾，留着"报过了"这条记录，同一路径上下一次下载的新产物
     // 就永远认不出来了（同一条内容再下一次，上游会给出同一个文件名）。
     QSet<QString> existing;
-    QDirIterator iterator(m_stagingDirectory, QDir::Files, QDirIterator::Subdirectories);
+    bool incomplete = false;
+    QDirIterator iterator(m_stagingDirectory, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
     while (iterator.hasNext()) {
         const QString path = iterator.next();
+        const auto info = iterator.fileInfo();
+        const auto suffix = info.suffix().toLower();
+        if (suffix == "tmp" || suffix == "part") {
+            incomplete = true;
+            continue;
+        }
+        // 转换器在原文件旁写 <原文件>.conv.<目标扩展名>。即使大小稳定也不能据此认定完成。
+        const auto conversion = path.lastIndexOf(".conv.", -1, Qt::CaseInsensitive);
+        if (info.completeBaseName().endsWith(".conv", Qt::CaseInsensitive) && conversion >= 0) {
+            const auto original = path.left(conversion);
+            incomplete |= !QFileInfo::exists(original);
+            continue;
+        }
         if (!wechat::mediaTypeForStagedFile(path))
             continue;
 
@@ -823,11 +811,13 @@ void WeChatAdapter::scan()
         if (m_reported.contains(path))
             continue;
 
-        const qint64 size = QFileInfo(path).size();
+        const qint64 size = info.size();
         // 0 字节的文件不当"写完了一半"记着：真在写的文件后面还会有目录事件把扫描叫醒，
         // 记着它只会让定时器一直续下去。
-        if (size <= 0)
+        if (size <= 0) {
+            incomplete = true;
             continue;
+        }
 
         const auto previous = m_pendingSizes.constFind(path);
         if (previous != m_pendingSizes.constEnd() && *previous == size) {
@@ -846,6 +836,9 @@ void WeChatAdapter::scan()
     for (auto reported = m_reported.begin(); reported != m_reported.end();)
         reported = existing.contains(*reported) ? std::next(reported) : m_reported.erase(reported);
 
+    if (m_firstScan && incomplete)
+        emit incompleteDownloadFound();
+    m_firstScan = false;
     if (!m_pendingSizes.isEmpty())
         scheduleScan();
 }

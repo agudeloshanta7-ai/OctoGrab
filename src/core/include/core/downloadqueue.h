@@ -1,6 +1,7 @@
 #pragma once
 
 #include <core/routedentry.h>
+#include <core/dtkoutput.h>
 
 namespace octograb {
 
@@ -17,6 +18,7 @@ struct QueueRecord {
     QString failure;
     bool started = false;
     QString stagingToken;
+    std::optional<dtk::RemoteDownload> remote;
 };
 
 struct QueueLoad {

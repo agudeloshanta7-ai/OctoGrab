@@ -14,6 +14,12 @@
 
 namespace octograb::dtk {
 
+struct RemoteDownload {
+    QString id;
+    QString endpointHash;
+    bool valid() const;
+};
+
 // 这一份是纯函数（照 douyinoutput / ytdlpoutput 先例）：dtk 的归一化 JSON → 条目、
 // 错误码 → 话术、档位可用性、下载进度映射都在这里；QNAM 异步编排在 DtkAdapter 里。
 // 分开是为了能测——不起假服务也断言得到映射与翻译矩阵。

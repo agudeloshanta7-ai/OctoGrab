@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <core/applicationservice.h>
 #include <core/douyinadapter.h>
+#include <core/douyinoutput.h>
 #include <QUrl>
 #include <QVariant>
 
@@ -208,6 +209,42 @@ private slots:
     void queueSelectionOnlyIncludesVisibleTasks();
     void queueActionsCountApplicableTasksAndExplainSkips();
     void cancelConfirmationProtectsTheTasksAndTheirFiles();
+    void failedDirectTaskNeedsConfirmationEvenForBulkRetry()
+    {
+        QTemporaryDir temp;
+        const auto path = temp.filePath("queue.jsonl");
+        const auto item = douyin::urlOnlyEntry(QUrl("https://www.douyin.com/user/author"));
+        {
+            DouyinAdapter adapter({}, {}, temp.path());
+            ApplicationService service{MediaLibrary{temp.filePath("library")}};
+            service.addAdapter(&adapter);
+            service.restoreQueue(path);
+            QVERIFY(service.download(item, {}, BackendId::DouyinDownloader));
+        }
+        FakeBackendAdapter backend(BackendId::DouyinDownloader, "www.douyin.com", temp.path());
+        backend.holdDownload(true);
+        ApplicationService service{MediaLibrary{temp.filePath("library")}};
+        service.addAdapter(&backend);
+        EntryListModel model;
+        connectQueueModel(service, model);
+        model.sync({{item}}, {});
+        model.restoreTasks(service.restoreQueue(path));
+        QueueActions actions(model, service);
+        QSignalSpy confirm(&actions, &QueueActions::confirmationRequested);
+        QVERIFY(model.queuePlan("retry").targets.isEmpty());
+        model.setCategory(EntryListModel::Category::Queue);
+        model.setAllVisibleSelected(true);
+        actions.request("retry", {});
+        QCOMPARE(backend.startedDownloads(), 0);
+        actions.request("retry", dedupeKey(item));
+        QCOMPARE(confirm.size(), 1);
+        QVERIFY(confirm.first().last().toString().contains("整批"));
+        actions.confirm(false);
+        QCOMPARE(backend.startedDownloads(), 0);
+        actions.request("retry", dedupeKey(item));
+        actions.confirm(true);
+        QCOMPARE(backend.startedDownloads(), 1);
+    }
     void mixedQueueChecksTargetsAgainAfterConfirmation();
     void cancellingQueuedOverrideDiscardsPreviousProgress();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();

@@ -8,6 +8,7 @@
 #include <QUrl>
 
 #include <core/backendadapter.h>
+#include <core/dtkoutput.h>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -58,6 +59,7 @@ public:
     void resolve(const QUrl &url, quint64 requestId = 0) override;
     void cancelResolve(quint64 requestId) override;
     void download(const MediaEntry &entry, const TierSelection &tier) override;
+    void resumeRemote(const MediaEntry &entry, const dtk::RemoteDownload &remote);
 
     // 设置窗改了地址 / key 时换掉。在飞的请求用的是发起那一刻的配置快照，不受影响。
     void setConfiguration(const QString &baseUrl, const QString &apiKey);
@@ -67,6 +69,7 @@ public:
     void testConnection();
 
 signals:
+    void submitted(const MediaEntry &entry, const dtk::RemoteDownload &remote);
     // ok + 一句可直接显示的话 + 版本（ok 时有值，失败时空）。版本单独带出来，
     // 状态卡用它填版本行，不去解析那句显示文案。
     void connectionTested(bool ok, const QString &detail, const QString &version);
@@ -83,6 +86,8 @@ private:
     };
     struct ResolveJob;
     struct DownloadJob;
+    void beginDownload(const MediaEntry &entry, const std::optional<dtk::RemoteDownload> &remote);
+    QString endpointHash(const Config &config) const;
 
     // 发一个请求：填 X-API-Key 与（POST 时）Content-Type，设传输超时，finished 时把
     // 状态码与响应体交给回调。context 是连接的生命周期锚——它被销毁时连接自动断开，

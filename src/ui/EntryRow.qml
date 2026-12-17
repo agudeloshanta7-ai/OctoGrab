@@ -44,6 +44,7 @@ Item {
     // 回退穷尽之后的失败原因。适配器翻译好的两句话，行上原样显示（ui.md 反馈三级：内联）。
     property string failureReason
     property bool missingSource: false
+    property bool confirmDirect: false
     // 批量勾选（票 05）。selectable 为假的行不画方块、只留白占位：库条目是既成事实，
     // 排队与下载中的行已经在这一次批量里了（理由见 EntryListModel::isSelectable）。
     property bool selectable: false
@@ -273,7 +274,7 @@ Item {
             // 四种文案共用一个按钮、位置与尺寸都不动（ui.md：不换图标位置）：
             // 待下载是「下载」，失败之后同一个按钮就是「重试」，已暂停是「恢复」
             //（v0.3 票 09），排队中是禁用进行时。
-            text: row.failed ? qsTr("重试")
+            text: row.confirmDirect ? qsTr("核对直投") : row.failed ? qsTr("重试")
                                : row.queued ? qsTr("排队中…")
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight

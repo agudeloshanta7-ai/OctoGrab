@@ -1,4 +1,5 @@
 #include <core/downloadqueue.h>
+#include <core/douyinoutput.h>
 #include <core/platform.h>
 
 #include <QCryptographicHash>
@@ -85,8 +86,14 @@ bool validIdentity(const MediaEntry &entry)
     return platform.match(entry.platform).hasMatch() && id.match(entry.contentId).hasMatch();
 }
 
-QString recoverableSource(const MediaEntry &entry)
+QString recoverableSource(const MediaEntry &entry, BackendId backend)
 {
+    // 主页批次和短链也按已解析出的作品 ID 下载，不需要保留临时地址。
+    if (backend == BackendId::Dtk && entry.platform == platforms::kDouyin) {
+        static const QRegularExpression id(QStringLiteral(R"(\A[0-9]{1,24}\z)"));
+        if (id.match(entry.contentId).hasMatch())
+            return "https://www.douyin.com/video/" + entry.contentId;
+    }
     if (entry.web && !entry.web->discovered) {
         // 不能通过删掉签名来猜测另一个可下载地址。只保留常见的公开清单路径。
         const auto &url = entry.web->url;
@@ -106,6 +113,9 @@ QString recoverableSource(const MediaEntry &entry)
     const auto platform = platformForUrl(url);
     if (!platform.isEmpty() && platform != entry.platform)
         return {};
+    if (backend == BackendId::DouyinDownloader && platform == platforms::kDouyin
+        && douyin::urlOnlyEntry(url).contentId == entry.contentId)
+        return source;
     const auto query = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
     if (platform == platforms::kYouTube && url.path() == "/watch") {
         if (QUrlQuery(url).allQueryItemValues("v") != QStringList{entry.contentId})
@@ -141,7 +151,7 @@ QJsonObject encode(const QueueRecord &task)
     QJsonObject row{
         {"version", 1}, {"state", states.key(task.state)}, {"platform", entry.platform},
         {"id", entry.contentId}, {"title", safeFailureReason(entry.title)},
-        {"author", safeFailureReason(entry.author)}, {"source", recoverableSource(entry)},
+        {"author", safeFailureReason(entry.author)}, {"source", recoverableSource(entry, options.backend)},
         {"media", mediaTypeName(entry.mediaType)}, {"type", mediaTypeName(options.tier.mediaType)},
         {"quality", qualityTierName(options.tier.quality)},
         {"container", containerFormatName(options.format.container)},
@@ -160,6 +170,10 @@ QJsonObject encode(const QueueRecord &task)
     }
     if (entry.requestedAudioFormat)
         row.insert("audio", audioFormatName(*entry.requestedAudioFormat));
+    if (task.remote) {
+        row.insert("downloadId", task.remote->id);
+        row.insert("endpointHash", task.remote->endpointHash);
+    }
     if (task.totalBytes)
         row.insert("total", *task.totalBytes);
     if (entry.durationSeconds)
@@ -218,12 +232,15 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
         if (!media.audioLanguage.isEmpty() && !audioLanguage.match(media.audioLanguage).hasMatch())
             return std::nullopt;
     }
-    if (row["version"].toInt() != 1 || row["backend"] != backendName(BackendId::YtDlp)
+    const auto backend = backendIdForName(row["backend"].toString());
+    const bool direct = backend == BackendId::DouyinDownloader;
+    if (row["version"].toInt() != 1 || (backend != BackendId::YtDlp && !direct && backend != BackendId::Dtk)
+        || (backend != BackendId::YtDlp && (entry.web || entry.platform != platforms::kDouyin))
         || !media || !type || !quality || !container || !codec || !created.isValid()
         || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
         || (row.contains("audio") && !audio) || !validIdentity(entry)
         || state == states.cend()
-        || !row["source"].isString() || recoverableSource(entry) != row["source"].toString())
+        || !row["source"].isString() || recoverableSource(entry, *backend) != row["source"].toString())
         return std::nullopt;
     entry.title = row["title"].toString();
     entry.author = row["author"].toString();
@@ -242,9 +259,11 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
         entry.uploadDate = QDate::fromString(row["date"].toString(), Qt::ISODate);
     if (auto kind = collectionKindForName(row["collection"].toString()))
         entry.collection = Collection{*kind, row["collectionTitle"].toString()};
-    DownloadRequest request{entry, BackendId::YtDlp};
+    if (direct && !entry.missingSource() && douyin::urlOnlyEntry(entry.sourceUrl).contentId == entry.contentId)
+        entry.title = entry.sourceUrl.toString();
+    DownloadRequest request{entry, *backend};
     request.options = TaskOptions{{*type, *quality}, {*container, *codec}, row["embed"].toBool(),
-                                  created, retries, BackendId::YtDlp};
+                                  created, retries, *backend, direct};
     if (request.entry.web) {
         request.entry.web->tier = request.options->tier;
         request.entry.web->format = request.options->format;
@@ -254,6 +273,16 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     if (entry.missingSource() && task.state != QueueState::Paused)
         task.state = QueueState::Failed;
     task.started = row["started"].toBool();
+    if (row.contains("downloadId") || row.contains("endpointHash")) {
+        task.remote = dtk::RemoteDownload{row["downloadId"].toString(), row["endpointHash"].toString()};
+        if (backend != BackendId::Dtk || !task.remote->valid())
+            return std::nullopt;
+    }
+    if (backend == BackendId::Dtk && task.started && !task.remote) {
+        task.state = QueueState::Failed;
+        task.request.options->submissionUncertain = true;
+        task.failure = dtk::downloadNotStartedReason();
+    }
     task.stagingToken = row["staging"].toString();
     if (row.contains("total"))
         task.totalBytes = row["total"].toInteger();

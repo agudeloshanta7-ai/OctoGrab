@@ -27,7 +27,8 @@ EntryRow {
     backendChoices: model?.backendChoices ?? []
     backendChoiceIndex: model?.backendChoiceIndex ?? 0
     failureReason: model?.failureReason ?? ""
-    missingSource: details.missingSource ?? false
+    missingSource: !!details.missingSource || !!details.submissionUncertain
+    confirmDirect: details.confirmDirect ?? false
     pauseSupported: model?.pauseSupported ?? false
     selectable: queueMode && (model?.selectable ?? false)
     selected: queueMode && (model?.selected ?? false)
@@ -35,9 +36,9 @@ EntryRow {
     restartOnResume: paused && session.restartOnResume(index)
     recoveryKey: details.web ? model.taskKey : ""
     playlist: details.playlist ?? false
-    onDownloadClicked: session.download(index)
+    onDownloadClicked: confirmDirect ? session.queueActions.request("retry", model.taskKey) : session.download(index)
     onPauseClicked: session.pauseDownload(index)
-    onResumeClicked: session.resumeDownload(index)
+    onResumeClicked: confirmDirect ? session.queueActions.request("resume", model.taskKey) : session.resumeDownload(index)
     onCancelClicked: session.queueActions.request("cancel", model.taskKey)
     onBackendChoiceSelected: choice => session.setBackendChoice(index, choice)
 

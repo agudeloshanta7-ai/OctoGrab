@@ -15,6 +15,7 @@
 #include <utility>
 
 #include <core/platform.h>
+#include <core/dtkadapter.h>
 
 namespace octograb {
 
@@ -132,7 +133,7 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
     QList<QueueRecord> restored;
     const auto loaded = readQueue(path);
     if (!loaded.writable) {
-        m_queuePath.clear();
+        m_queueWritable = false;
         emit queueWarning(tr("下载队列无法读写，已保留原件。请检查应用数据目录权限后重启。"));
     } else if (loaded.damaged) {
         emit queueWarning(tr("部分队列记录损坏，已备份原件。请核对找回的任务并重新添加缺失项。"));
@@ -149,8 +150,9 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
             m_failed.append(record);
         else
             m_paused.append({adapter, request.entry, *request.options, record.started,
-                             record.downloadedBytes, record.totalBytes, record.state != QueueState::Paused,
-                             record.stagingToken});
+                             record.downloadedBytes, record.totalBytes,
+                             record.state != QueueState::Paused && !request.options->confirmDirect,
+                             record.stagingToken, record.remote});
         restored.append(record);
     }
     return restored;
@@ -178,18 +180,18 @@ void ApplicationService::continueRestoredDownloads()
 std::optional<QueueRecord> ApplicationService::Attempt::record(QueueState state,
                                                                const QString &failure) const
 {
-    if (options.backend != BackendId::YtDlp)
-        return std::nullopt;
     DownloadRequest request{entry, options.backend};
     request.options = options;
     return QueueRecord{request, state, downloadedBytes, totalBytes, safeFailureReason(failure),
-                       started, stagingToken};
+                       started, stagingToken, remote};
 }
 
-void ApplicationService::saveQueue()
+bool ApplicationService::saveQueue()
 {
     if (m_queuePath.isEmpty())
-        return;
+        return true;
+    if (!m_queueWritable)
+        return false;
     m_progressSave.stop();
     QList<QueueRecord> records;
     const auto append = [&](const Attempt &task, QueueState state) {
@@ -207,12 +209,25 @@ void ApplicationService::saveQueue()
         if (run.task)
             records.append(*run.task);
     }
-    if (!writeQueue(m_queuePath, records))
+    if (!writeQueue(m_queuePath, records)) {
         emit queueWarning(tr("未能保存下载队列。请检查磁盘空间和写入权限。"));
+        return false;
+    }
+    return true;
 }
 
 void ApplicationService::addAdapter(BackendAdapter *adapter)
 {
+    if (auto *dtkAdapter = qobject_cast<DtkAdapter *>(adapter)) {
+        connect(dtkAdapter, &DtkAdapter::submitted, this,
+                [this, adapter](const MediaEntry &entry, const dtk::RemoteDownload &remote) {
+            auto task = peekAttempt(m_running, entry.platform, entry.contentId, adapter);
+            if (task != m_running.end()) {
+                task->remote = remote;
+                saveQueue();
+            }
+        });
+    }
     connect(adapter, &BackendAdapter::stagingReady, this,
             [this, adapter](const QString &platform, const QString &id, const QString &token) {
                 auto task = peekAttempt(m_running, platform, id, adapter);
@@ -378,9 +393,14 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
-                if (!m_queuePath.isEmpty() || attempt->entry.web) {
-                    if (auto record = attempt->record(QueueState::Failed, failure.reason))
+                if (!m_queuePath.isEmpty() || attempt->entry.web || adapter->id() == BackendId::Dtk) {
+                    if (auto record = attempt->record(QueueState::Failed, failure.reason)) {
+                        if (adapter->id() == BackendId::Dtk && !record->remote) {
+                            record->started = failure.submissionUncertain;
+                            record->request.options->submissionUncertain = failure.submissionUncertain;
+                        }
                         m_failed.append(*record);
+                    }
                     saveQueue();
                 }
                 emit downloadFailed(failure);
@@ -392,6 +412,9 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
 
 void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
 {
+    connect(adapter, &WeChatAdapter::incompleteDownloadFound, this, [this] {
+        emit queueWarning(tr("微信视频号临时区有未完成的文件。若作品仍未入库，请在微信中重新点击下载。"));
+    });
     connect(adapter,
             &WeChatAdapter::artifactReady,
             this,
@@ -972,6 +995,12 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         const QString key = dedupeKey(request.entry);
         if (busy.contains(key) || added.contains(key) || request.entry.missingSource())
             continue;
+        const auto failed = std::ranges::find_if(std::as_const(m_failed), [&](const QueueRecord &record) {
+            return dedupeKey(record.request.entry) == key;
+        });
+        if (failed != m_failed.cend() && (failed->request.options->confirmDirect
+                                         || failed->request.options->submissionUncertain))
+            continue;
         const auto &web = request.entry.web;
         if (web && !request.options && m_library.contains(request.entry.platform, request.entry.contentId))
             continue;
@@ -1001,11 +1030,10 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                     task.entry.requestedAudioFormat = m_audioFormat;
             }
             m_queued.append(Attempt{adapter, task.entry, *task.options});
-            for (const auto &failed : std::as_const(m_failed)) {
-                if (dedupeKey(failed.request.entry) == key) {
-                    m_queued.last().stagingToken = failed.stagingToken;
-                    break;
-                }
+            if (failed != m_failed.cend() && failed->request.backend == task.backend) {
+                m_queued.last().stagingToken = failed->stagingToken;
+                m_queued.last().remote = failed->remote;
+                m_queued.last().started = failed->remote.has_value();
             }
             accepted.append(std::move(task));
             added.insert(key);
@@ -1153,10 +1181,29 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
     return update(request.entry, *request.options) && !downloadBatch({request}, {}).isEmpty();
 }
 
+bool ApplicationService::confirmDirectDownload(const QString &key)
+{
+    for (auto &task : m_paused) {
+        if (task.options.confirmDirect && dedupeKey(task.entry) == key && !task.entry.missingSource()) {
+            task.options.confirmDirect = false;
+            const auto entry = task.entry;
+            return resumeDownload(entry.platform, entry.contentId);
+        }
+    }
+    for (auto &failed : m_failed) {
+        auto &request = failed.request;
+        if (request.options->confirmDirect && dedupeKey(request.entry) == key && !request.entry.missingSource()) {
+            request.options->confirmDirect = false;
+            return !downloadBatch({request}, {}).isEmpty();
+        }
+    }
+    return false;
+}
+
 bool ApplicationService::resumeDownload(const QString &platform, const QString &contentId)
 {
     const auto task = peekAttempt(m_paused, platform, contentId);
-    if (task == m_paused.end() || task->entry.missingSource())
+    if (task == m_paused.end() || task->options.confirmDirect || task->entry.missingSource())
         return false;
 
     // 恢复 = 重新入队等名额（定案 7，照下载派发）：不立即起进程，承诺随尝试原样继承。
@@ -1314,10 +1361,22 @@ void ApplicationService::pumpQueue()
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。
         m_running.append(next);
-        saveQueue();
+        const bool saved = saveQueue();
         emit downloadStarted(next.entry.platform, next.entry.contentId,
                              next.adapter->provenanceFor(next.entry.platform));
-        next.adapter->download(next.entry, next.options.tier);
+        // 先持久化“可能已提交”。即使在 POST 到达后、收到任务号前退出，也不会再投。
+        if (!saved && next.adapter->id() == BackendId::Dtk && !next.remote) {
+            emit next.adapter->downloadFailed({next.entry.platform, next.entry.contentId,
+                tr("无法保存队列，尚未提交 dtk 任务。请检查磁盘空间和写入权限。")});
+        } else if (next.remote) {
+            if (auto *dtkAdapter = qobject_cast<DtkAdapter *>(next.adapter))
+                dtkAdapter->resumeRemote(next.entry, *next.remote);
+            else
+                emit next.adapter->downloadFailed({next.entry.platform, next.entry.contentId,
+                    tr("无法查询原任务。请核对 dtk 服务。")});
+        } else {
+            next.adapter->download(next.entry, next.options.tier);
+        }
     }
     emit activeDownloadsChanged();
 }

@@ -69,9 +69,6 @@ const QLatin1StringView kKeyProxyPassword{"download/proxyPassword"};
 const QLatin1StringView kKeyMaxConcurrent{"download/maxConcurrent"};
 const QLatin1StringView kKeyAutoResume{"download/autoResume"};
 const QLatin1StringView kKeyLimitRate{"download/limitRate"};
-// 代理进程的 pid。OctoGrab 自己崩了之后，下一次起来还要能把那个进程收掉：
-// 接过来的代理不是我们的子进程，杀不到，只能按记下来的 pid 找它。
-const QLatin1StringView kKeyWeChatProxyPid{"backend/wechat/proxyPid"};
 
 QString storedValue(const QString &key)
 {
@@ -428,18 +425,9 @@ AppSession::AppSession(QObject *parent)
         emit backendsChanged();
     });
 
-    // 代理状态变了：状态卡重算、工具条芯片重画。pid 也在这里记下来——OctoGrab 自己崩了之后，
-    // 下一次起来还要能按它把那个进程收掉（接过来的代理不是我们的子进程，杀不到）。
+    // 状态卡只给本次启动的代理提供停止操作。
     connect(&m_wechat, &WeChatAdapter::stateChanged, this, [this] {
         const ProxyState state = m_wechat.state();
-        // 仅在运行时保留自己启动或接管时继承的 pid，进程一不在就清掉，
-        // 留一个死 pid 会让下一次启动去 taskkill 一个被复用了的无辜进程。
-        if (state == ProxyState::Running && m_wechat.proxyProcessId() > 0)
-            storeValue(QString::fromLatin1(kKeyWeChatProxyPid),
-                       QString::number(m_wechat.proxyProcessId()));
-        else
-            storeValue(QString::fromLatin1(kKeyWeChatProxyPid), QString());
-
         refreshBackendCards();
         emit proxyStateChanged();
         // 启动失败要在设置窗顶上说一句：卡上那句在设置窗里，而用户点完「启动代理」
@@ -478,7 +466,15 @@ AppSession::AppSession(QObject *parent)
     if (!restored.isEmpty()) {
         for (const auto &task : restored) {
             const auto &entry = task.request.entry;
-            m_taken.append(RoutedEntry{entry, {m_adapter.provenanceFor(entry.platform)}});
+            const auto backend = *task.request.backend;
+            const BackendAdapter *adapter = &m_adapter;
+            if (backend == BackendId::DouyinDownloader)
+                adapter = &m_douyinAdapter;
+            else if (backend == BackendId::Dtk)
+                adapter = &m_dtkAdapter;
+            RoutedEntry restoredEntry{entry, {adapter->provenanceFor(entry.platform)}};
+            restoredEntry.urlOnly = adapter->resolvesToUrlOnly();
+            m_taken.append(restoredEntry);
         }
         m_model.sync(m_taken, {});
         m_model.restoreTasks(restored);
@@ -490,9 +486,7 @@ AppSession::AppSession(QObject *parent)
     // 工具条上那两个下拉一出现就该拿到与 labels 同长的列表。
     refreshTierSupport();
 
-    // 上一次没退干净、或用户自己起过一份：把它接过来，于是「停止代理」还能用。
-    // 不接的话界面上会说"已停止"，而整机的流量还在那份代理里走着。
-    m_wechat.adoptIfRunning(storedValue(QString::fromLatin1(kKeyWeChatProxyPid)).toLongLong());
+    m_wechat.adoptIfRunning();
 
     // 首次运行的下载确认要在一切都就位之后再问：那时候才知道到底缺哪几个。
     m_provisioningOfferVisible = !QSettings()
@@ -2225,7 +2219,7 @@ void AppSession::refreshBackendCards()
                                           m_ytdlpPath,
                                           m_ytdlpVersion,
                                           ytdlpFileAvailable(),
-                                          WeChatProxyStatus{m_wechat.state(), m_wechat.detail()},
+                                          WeChatProxyStatus{m_wechat.state(), m_wechat.detail(), m_wechat.ownsProxyProcess()},
                                           DtkCardStatus{m_dtkAddress, m_dtkApiKey, m_dtkTestKey,
                                                         m_dtkTestDetail, m_dtkVersion}));
 }

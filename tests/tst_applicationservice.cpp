@@ -3,6 +3,7 @@
 #include <memory>
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -597,6 +598,201 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void wechatStartupIgnoresConversionOutputsAndExplainsIncompleteDownloads()
+    {
+        QTemporaryDir dir;
+        const auto staging = dir.filePath("wechat");
+        QVERIFY(QDir().mkpath(staging));
+        const auto original = QDir(staging).filePath("1761724800~作者~上次下载.mp4");
+        const auto conversion = original + ".conv.mp4";
+        const auto partial = original + ".tmp";
+        for (const auto &path : {original, conversion, partial}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.write(path.toUtf8()) > 0);
+        }
+        ApplicationService service{MediaLibrary{dir.filePath("library")}};
+        WeChatAdapter adapter({}, dir.filePath("runtime"), staging);
+        service.addWeChatAdapter(&adapter);
+        QSignalSpy warnings(&service, &ApplicationService::queueWarning);
+        adapter.scanStagingDirectory();
+        adapter.scanStagingDirectory();
+        QCOMPARE(service.library().entries().size(), 1);
+        QCOMPARE(service.library().entries().first().title, QString("上次下载"));
+        QVERIFY(QFileInfo::exists(conversion));
+        QVERIFY(QFileInfo::exists(partial));
+        QCOMPARE(warnings.size(), 1);
+        QVERIFY(warnings.first().first().toString().contains("微信"));
+        QVERIFY(warnings.first().first().toString().contains("重新"));
+        QVERIFY(!adapter.ownsProxyProcess());
+        adapter.shutdown();
+        QCOMPARE(adapter.state(), ProxyState::Stopped);
+    }
+    void dtkChecksRemoteIdentityStateAndContentBeforeIngest()
+    {
+        QTemporaryDir dir;
+        FakeDtkServer server;
+        QVERIFY(server.listen());
+        const auto path = dir.filePath("queue.jsonl");
+        const auto entry = douyinCandidate();
+        int posts = 0, polls = 0, fetches = 0;
+        int step = 0;
+        server.setHandler([&](const FakeDtkServer::Request &req) -> FakeDtkServer::Response {
+            if (req.method == "POST") {
+                ++posts;
+                return {202, dtkSuccessEnvelope({{"download_id", "dl-1"}})};
+            }
+            if (req.path.endsWith("/files/video.mp4")) {
+                ++fetches;
+                return {200, "wrong bytes", "video/mp4"};
+            }
+            ++polls;
+            if (!step)
+                return {0};
+            QJsonObject file{{"kind", "video"}, {"state", "done"}, {"name", "video.mp4"}};
+            if (step != 4)
+                file.insert("sha256", QString(64, 'a'));
+            return {200, dtkSuccessEnvelope({{"state", step == 2 ? "unknown" : "done"}, {"on_disk", true},
+                {"content_id", step == 3 ? QString("123") : entry.contentId}, {"files", QJsonArray{file}}})};
+        });
+        for (; step <= 5; ++step) {
+            const auto base = server.baseUrl().toString() + (step == 1 ? "/other" : "");
+            DtkAdapter adapter(base, "secret", dir.path(), nullptr, 20, 1000, 2000);
+            ApplicationService service{MediaLibrary{dir.filePath("library")}};
+            service.addAdapter(&adapter);
+            QSignalSpy failure(&service, &ApplicationService::downloadFailed);
+            const auto tasks = service.restoreQueue(path);
+            if (!step) {
+                QVERIFY(service.download(entry, {}, BackendId::Dtk));
+                QTRY_COMPARE(polls, 1);
+                continue;
+            }
+            QCOMPARE(tasks.size(), 1);
+            service.continueRestoredDownloads();
+            if (step > 1) {
+                QCOMPARE(tasks.first().state, QueueState::Failed);
+                QCOMPARE(service.downloadBatch({tasks.first().request}, {}).size(), 1);
+            }
+            QTRY_COMPARE_WITH_TIMEOUT(failure.size(), 1, 1000);
+            QCOMPARE(posts, 1);
+            QCOMPARE(polls, step);
+            QCOMPARE(fetches, step == 5 ? 1 : 0);
+            QVERIFY(service.library().entries().isEmpty());
+        }
+    }
+    void dtkLostSubmissionResponseRequiresManualCheck()
+    {
+        QTemporaryDir dir;
+        FakeDtkServer server;
+        QVERIFY(server.listen());
+        server.setHandler([](const auto &) { return FakeDtkServer::Response{0}; });
+        const auto path = dir.filePath("queue.jsonl");
+        const auto entry = douyinCandidate();
+        for (int i = 0; i < 3; ++i) {
+            DtkAdapter adapter(server.baseUrl().toString(), "secret-key", dir.path());
+            ApplicationService service{MediaLibrary{dir.filePath("library")}};
+            service.addAdapter(&adapter);
+            const auto tasks = service.restoreQueue(path);
+            if (i == 0) {
+                QVERIFY(service.download(entry, {}, BackendId::Dtk));
+                QTRY_COMPARE(server.requests().size(), 1);
+                continue;
+            }
+            QCOMPARE(tasks.size(), 1);
+            QCOMPARE(tasks.first().state, QueueState::Failed);
+            QVERIFY(tasks.first().failure.contains("核对"));
+            service.continueRestoredDownloads();
+            QVERIFY(!service.download(entry, {}, BackendId::Dtk));
+            QVERIFY(service.downloadBatch({tasks.first().request}, {}).isEmpty());
+            QVERIFY(service.activeDownloads().isEmpty());
+            QCOMPARE(server.requests().size(), 1);
+        }
+    }
+    void dtkRecoversPollingAndInterruptedFetchWithoutResubmitting()
+    {
+        QTemporaryDir dir;
+        FakeDtkServer server;
+        QVERIFY(server.listen());
+        const auto path = dir.filePath("queue.jsonl");
+        const auto entry = douyinCandidate();
+        int posts = 0, polls = 0, fetches = 0;
+        const QByteArray bytes("verified video bytes");
+        const auto sha = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+        int session = 0;
+        server.setHandler([&](const FakeDtkServer::Request &req) -> FakeDtkServer::Response {
+            if (req.method == "POST") {
+                ++posts;
+                return {202, dtkSuccessEnvelope({{"download_id", "original"}})};
+            }
+            if (req.path == "/api/v1/downloads/original") {
+                ++polls;
+                if (session == 0 || polls == 1)
+                    return {200, dtkSuccessEnvelope({{"state", "running"}, {"progress", QJsonObject{{"bytes", 3}}}})};
+                QJsonObject file{{"kind", "video"}, {"state", "done"}, {"name", "video.mp4"}, {"sha256", sha}};
+                return {200, dtkSuccessEnvelope({{"state", "done"}, {"on_disk", true},
+                    {"content_id", entry.contentId}, {"platform", entry.platform}, {"files", QJsonArray{file}}})};
+            }
+            if (req.path == "/api/v1/downloads/original/files/video.mp4") {
+                ++fetches;
+                return {session == 1 ? 0 : 200, bytes, "video/mp4"};
+            }
+            return {404};
+        });
+        for (; session < 4; ++session) {
+            DtkAdapter adapter(server.baseUrl().toString(), "private-test-key", dir.path(), nullptr, 10);
+            ApplicationService service{MediaLibrary{dir.filePath("library")}};
+            service.addAdapter(&adapter);
+            const auto tasks = service.restoreQueue(path);
+            polls = 0;
+            if (session == 0) {
+                QVERIFY(service.download(entry, {}, BackendId::Dtk));
+                QTRY_VERIFY(polls > 0);
+            } else if (session < 3) {
+                QCOMPARE(tasks.size(), 1);
+                QCOMPARE(tasks.first().request.backend, BackendId::Dtk);
+                service.continueRestoredDownloads();
+                service.continueRestoredDownloads();
+                QTRY_COMPARE(fetches, session);
+                QVERIFY(polls >= 2);
+                if (session == 2) {
+                    QTRY_COMPARE(service.library().entries().size(), 1);
+                    QFile video(service.library().entries().first().libraryPath);
+                    QVERIFY(video.open(QIODevice::ReadOnly));
+                    QCOMPARE(video.readAll(), bytes);
+                }
+            } else {
+                QVERIFY(tasks.isEmpty());
+            }
+            QCOMPARE(posts, 1);
+            QFile queue(path);
+            QVERIFY(queue.open(QIODevice::ReadOnly));
+            QVERIFY(!queue.readAll().contains("private-test-key"));
+        }
+    }
+    void directRecoveryRequiresIndividualConfirmation()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("queue.jsonl");
+        const auto entry = douyin::urlOnlyEntry(QUrl("https://www.douyin.com/user/MS4wLjABAAAAsec"));
+        {
+            DouyinSeam first;
+            first.specialized.holdDownload(true);
+            first.service.restoreQueue(path);
+            QVERIFY(first.service.download(entry, {}, BackendId::DouyinDownloader));
+        }
+        DouyinSeam next;
+        next.specialized.holdDownload(true);
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QCOMPARE(tasks.first().request.entry.sourceUrl, entry.sourceUrl);
+        next.service.continueRestoredDownloads();
+        QVERIFY(!next.service.resumeDownload(entry.platform, entry.contentId));
+        QVERIFY(next.service.downloadBatch({tasks.first().request}, {}).isEmpty());
+        QCOMPARE(next.specialized.startedDownloads(), 0);
+        QVERIFY(next.service.confirmDirectDownload(dedupeKey(entry)));
+        QVERIFY(!next.service.confirmDirectDownload(dedupeKey(entry)));
+        QCOMPARE(next.specialized.startedDownloads(), 1);
+    }
     void startupSkipsPausedFailedAndDiscardedTasks();
     void storedQueueRejectsSecretsAndRequiresANewSource();
     void unverifiedSourceKeepsUserIntentWithoutSavingUnrelatedIdentifiers();

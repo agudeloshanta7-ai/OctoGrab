@@ -78,12 +78,8 @@ public:
     // 翻译过的一句话（ui.md：两句封顶，不贴后端原文）。Stopped 与 Running 时是给用户的
     // 下一步（微信里要播放并暂停，下载按钮才出现），Failed 时是失败原因。
     QString detail() const;
-    // 代理进程是不是这一次启动起来的。不是（上次没退干净、或用户自己起了一份）时，
-    // 停止只能靠 API 与注册表，杀进程要靠记下来的 pid——这句话界面上要如实说。
+    // 只有本次启动的子进程可由 OctoGrab 停止。
     bool ownsProxyProcess() const;
-    // 我们起的那个代理进程的 pid；没有就 0。AppSession 把它记下来，是为了 OctoGrab 自己
-    // 崩掉之后下一次还能把那个进程收掉（见 adoptIfRunning）。
-    qint64 proxyProcessId() const;
 
     // 启动。异步：结果由 stateChanged() 报，中途要装根证书时 Windows 会弹一次管理员确认。
     // 已经在起或在跑就什么都不做——连点两下不该起两份代理（端口也不允许）。
@@ -96,11 +92,8 @@ public:
     void shutdown();
 
     // OctoGrab 起来时问一次：是不是已经有一份代理在跑（上次没退干净，或用户自己起的）。
-    // 是就把它当成"运行中"接过来，于是「停止」还能用；不然界面上会说"已停止"，
-    // 而整机的流量还在那份代理里走着，用户没有任何入口能把它关掉。
-    // recordedProcessId 是上次记下的 pid，收进程时用（按 pid + 进程名双重过滤，
-    // pid 被别的进程复用了就不会误杀）。
-    void adoptIfRunning(qint64 recordedProcessId);
+    // 只观察状态并补扫产物。历史 PID 和进程名都不足以证明当前归属。
+    void adoptIfRunning();
 
     // 立刻扫一次临时区。启动时用：上一次没来得及入库的产物要收进来。
     void scanStagingDirectory();
@@ -111,6 +104,7 @@ public:
 
 signals:
     void stateChanged();
+    void incompleteDownloadFound();
     // 临时区里出现了一个写完的产物。服务层收到就入库（移文件 + 写 sidecar + 登记）。
     void artifactReady(const octograb::ProxyArtifact &artifact);
 
@@ -142,7 +136,7 @@ private:
     // 上游只把 ProxyEnable 置 0、把 ProxyServer 字符串留着，也不保存用户原来的代理，
     // 所以这两件事由我们做：启动前记下原样，停止后写回去。
     bool snapshotSystemProxy();
-    bool restoreSystemProxy();
+    bool restoreSystemProxy(bool stoppingActiveProxy = false);
 
     void scheduleScan();
     void scan();
@@ -175,11 +169,11 @@ private:
     // 那是组策略或需要重启的问题，再装一遍也不会变。
     bool m_certificateInstalled = false;
     QString m_startupOutput;
-    qint64 m_recordedProcessId = 0;
 
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_scanTimer = nullptr;
     int m_scanInterval = 500;
+    bool m_firstScan = true;
     // 上一次扫描时的大小：与这次一样才算写完了。
     QHash<QString, qint64> m_pendingSizes;
     // 已经报过的产物，按路径记。入库会把文件移走，所以正常情况下这里最多留几条；

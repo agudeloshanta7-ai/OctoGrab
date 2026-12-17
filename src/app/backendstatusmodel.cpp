@@ -355,7 +355,7 @@ BackendCard makeWeChatCard(const QList<BackendSupply> &supplies, const WeChatPro
         card.proxyLabel = proxyState.label;
         card.proxyTone = proxyState.tone;
         card.canStartProxy = proxy.state == ProxyState::Stopped || proxy.state == ProxyState::Failed;
-        card.canStopProxy = proxy.state == ProxyState::Running;
+        card.canStopProxy = proxy.state == ProxyState::Running && proxy.ownsProcess;
     }
     // 启动中要算忙：那几秒里起停与下载/更新都不该能点（点了会撞端口）。
     card.busy = isBusyState(state.key) || proxy.state == ProxyState::Starting;

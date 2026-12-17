@@ -3,10 +3,18 @@
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QRegularExpression>
 
 #include <core/platform.h>
 
 namespace octograb::dtk {
+
+bool RemoteDownload::valid() const
+{
+    static const QRegularExpression identifier(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,128}\z)"));
+    static const QRegularExpression digest(QStringLiteral(R"(\A[a-f0-9]{64}\z)"));
+    return identifier.match(id).hasMatch() && digest.match(endpointHash).hasMatch();
+}
 
 namespace {
 
@@ -279,7 +287,7 @@ QString unsupportedLinkReason()
 
 QString downloadNotStartedReason()
 {
-    return QStringLiteral("dtk 没受理这次下载。再试一次。");
+    return QStringLiteral("无法确认 dtk 是否已受理。请核对服务端任务，确认未受理后移除本项并重新添加。");
 }
 
 QString fileFetchFailureReason()

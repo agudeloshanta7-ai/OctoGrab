@@ -300,6 +300,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
                            {"missingSource", task.entry.missingSource()},
+                           {"confirmDirect", options.confirmDirect},
+                           {"submissionUncertain", options.submissionUncertain},
                            {"web", task.entry.web.has_value()},
                            {"failure", row.failureReason},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
@@ -999,7 +1001,7 @@ void EntryListModel::setSelected(int row, bool selected)
     emit selectionChanged();
 }
 
-EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAction action) const
+EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAction action, bool single) const
 {
     const auto &state = row.downloadState;
     if (action == QueueAction::Pause || action == QueueAction::Cancel) {
@@ -1015,6 +1017,12 @@ EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAct
     } else if (action == QueueAction::Resume ? state == statePaused : state == stateFailed) {
         if (action != QueueAction::Remove && row.task && row.task->entry.missingSource())
             return Eligibility::MissingSource;
+        if (action != QueueAction::Remove && row.task && row.task->options
+            && row.task->options->submissionUncertain)
+            return Eligibility::CheckDtk;
+        if (!single && action != QueueAction::Remove && row.task && row.task->options
+            && row.task->options->confirmDirect)
+            return Eligibility::ConfirmDirect;
         return Eligibility::Allowed;
     }
     return Eligibility::WrongState;
@@ -1034,7 +1042,13 @@ EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, cons
         if (!row.task || (selected && !row.selected)
             || (!singleKey.isEmpty() && dedupeKey(row.entry) != singleKey))
             continue;
-        switch (eligibility(row, plan.action)) {
+        switch (eligibility(row, plan.action, !singleKey.isEmpty())) {
+        case Eligibility::ConfirmDirect:
+            ++plan.skipped[tr("抖音直投需逐项确认")];
+            break;
+        case Eligibility::CheckDtk:
+            ++plan.skipped[tr("需核对 dtk 服务端任务")];
+            break;
         case Eligibility::Allowed:
             plan.targets.append({*row.task, row.queueOrder, row.downloadState, row.runningBackend.has_value()});
             break;
@@ -1439,6 +1453,8 @@ void EntryListModel::applyFailure(const DownloadFailure &failure)
     target.progress = -1.0;
     target.speedText.clear();
     target.failureReason = safeFailureReason(failure.reason);
+    if (target.task && target.task->options)
+        target.task->options->submissionUncertain = failure.submissionUncertain;
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
 
     queueStateChanged();
@@ -1542,6 +1558,8 @@ void EntryListModel::applyResumed(const QString &platform, const QString &conten
         return;
 
     // 恢复时服务会把任务追加到等待队尾。
+    if (target.task && target.task->options)
+        target.task->options->confirmDirect = false;
     target.queueOrder = ++m_lastQueueOrder;
     putOnItsWay(target.selected,
                 target.downloadState,

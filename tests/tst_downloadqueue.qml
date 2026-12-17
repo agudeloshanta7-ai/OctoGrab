@@ -71,6 +71,23 @@ TestCase {
         host.close()
     }
 
+    function test_confirmDirectDownload() {
+        const host = createTemporaryObject(fixture, test)
+        host.queueActions.confirmationRequested("direct", "请核对整批下载。\nhttps://www.douyin.com/user/author")
+        tryVerify(() => host.discard.opened)
+        compare(host.discard.title, "重新执行抖音直投？")
+        const submit = findChild(host.contentItem, "discardTasks")
+        compare(submit.text, "确认执行")
+        mouseClick(findChild(host.contentItem, "keepTasks"))
+        tryCompare(host.queueActions, "requested", "no")
+        tryVerify(() => !host.discard.visible)
+        host.queueActions.confirmationRequested("direct", "请核对整批下载。")
+        tryVerify(() => host.discard.opened)
+        mouseClick(submit)
+        tryCompare(host.queueActions, "requested", "yes")
+        host.close()
+    }
+
     function test_multiSelect() {
         failOnWarning(/.*(TypeError|ReferenceError|Unable to assign|Binding loop).*/)
         const host = createTemporaryObject(fixture, test)

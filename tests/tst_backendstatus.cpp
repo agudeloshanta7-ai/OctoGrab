@@ -459,7 +459,7 @@ void TstBackendStatus::weChatCardShowsARunningProxyAndOnlyOffersToStop()
                           QString(),
                           QString(),
                           false,
-                          WeChatProxyStatus{ProxyState::Running, detail});
+                          WeChatProxyStatus{ProxyState::Running, detail, true});
     const BackendCard *card = cardFor(cards, BackendId::WxChannelsDownload);
     QVERIFY(card);
     QCOMPARE(card->proxyKey, QStringLiteral("running"));
@@ -471,6 +471,12 @@ void TstBackendStatus::weChatCardShowsARunningProxyAndOnlyOffersToStop()
     QVERIFY(!card->busy);
     // 卡上那句话是适配器翻译好的，模型不自己另编一句。
     QCOMPARE(card->detailText, detail);
+    const auto external = buildBackendCards(supplies, {}, {}, {}, false,
+                                            WeChatProxyStatus{ProxyState::Running, "外部代理", false});
+    const auto *observed = cardFor(external, BackendId::WxChannelsDownload);
+    QVERIFY(observed);
+    QVERIFY(!observed->canStartProxy);
+    QVERIFY(!observed->canStopProxy);
 }
 
 // 可执行文件不在时不摆起停那一行：那时该做的是「下载」，摆一颗点了必失败的按钮是给用户挖坑。

@@ -19,6 +19,19 @@ void QueueActions::move(const QString &key, const QString &destination)
 void QueueActions::request(const QString &action, const QString &singleKey)
 {
     auto plan = m_model.queuePlan(action, singleKey);
+    if ((plan.action == QueueAction::Resume || plan.action == QueueAction::Retry)
+        && !singleKey.isEmpty() && plan.targets.size() == 1) {
+        const auto &target = plan.targets.first();
+        if (target.request.options && target.request.options->confirmDirect) {
+            m_action = action;
+            m_singleKey = singleKey;
+            m_confirming = {{singleKey, {target.order, target.state}}};
+            emit confirmationRequested("direct",
+                tr("重新执行抖音直投可能会下载整批作品。请先核对已下载的文件和来源链接。\n%1")
+                    .arg(safeTaskSource(target.request.entry)));
+            return;
+        }
+    }
     if ((plan.action == QueueAction::Cancel || plan.action == QueueAction::Remove) && !plan.targets.isEmpty()) {
         qint64 bytes = 0;
         bool progress = false;
@@ -55,6 +68,11 @@ void QueueActions::confirm(bool accepted)
     });
     if (plan.targets.size() != pending.size()) {
         emit reported(tr("任务状态已变化，本次未执行，请重新确认。"));
+        return;
+    }
+    if (plan.action == QueueAction::Resume || plan.action == QueueAction::Retry) {
+        if (!m_service.confirmDirectDownload(m_singleKey))
+            emit reported(tr("任务状态已变化，请重新核对。"));
         return;
     }
     execute(std::move(plan));

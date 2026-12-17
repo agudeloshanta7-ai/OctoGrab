@@ -72,6 +72,7 @@ struct DownloadFailure {
     QString platform;
     QString contentId;
     QString reason;
+    bool submissionUncertain = false;
 };
 
 // 适配器：封装单个后端、向其实现统一接口的模块。每个后端独享一个适配器。
