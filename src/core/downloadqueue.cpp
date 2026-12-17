@@ -281,7 +281,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     if (backend == BackendId::Dtk && task.started && !task.remote) {
         task.state = QueueState::Failed;
         task.request.options->submissionUncertain = true;
-        task.failure = dtk::downloadNotStartedReason();
+        task.failure = dtk::uncertainSubmissionReason();
     }
     task.stagingToken = row["staging"].toString();
     if (row.contains("total"))

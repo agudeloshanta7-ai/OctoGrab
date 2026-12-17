@@ -344,6 +344,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case PreviewStatusRole:
         return row.previewStatus;
     case TitleRole:
+        if (row.direct && entry.missingSource())
+            return tr("抖音直投（需补回链接）");
         if (row.direct)
             return row.group >= 0 ? QStringLiteral("抖音直投（视频数量未知）") : displaySource(entry.sourceUrl);
         return entry.title;
@@ -1265,15 +1267,16 @@ QVariantMap EntryListModel::webRecoveryInfo(const QString &key) const
     return {};
 }
 
-void EntryListModel::applyPausedWebSource(const DownloadRequest &request)
+void EntryListModel::applyRecoveredSource(const DownloadRequest &request)
 {
     const auto source = sourceRowFor(request.entry.platform, request.entry.contentId);
-    if (source < 0 || m_rows.at(source).downloadState != statePaused)
+    if (source < 0 || (m_rows.at(source).downloadState != statePaused
+                       && m_rows.at(source).downloadState != stateFailed))
         return;
     auto &row = m_rows[source];
     row.entry = request.entry;
     row.task = request;
-    row.failureReason.clear();
+    row.failureReason = request.entry.web ? QString() : tr("链接已补回。请核对直投范围。");
     row.progress = -1;
     const int visible = visibleRowFor(source);
     if (visible >= 0)
@@ -1296,7 +1299,9 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         auto &row = m_rows[index];
         row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
-        if (entry.missingSource() && !entry.web)
+        if (entry.missingSource() && task.request.options && task.request.options->confirmDirect)
+            row.failureReason = tr("未保留临时地址。请重新粘贴原直投链接，或放弃此项后重新添加。");
+        else if (entry.missingSource() && !entry.web)
             row.failureReason = tr("请重新粘贴来源链接。") + task.failure;
         if (task.started)
             row.runningBackend = displayedProvenance(row);

@@ -41,6 +41,7 @@ public:
 
     // 适配器与当前连接设置就绪后调用一次。先让界面接手，再按启动偏好继续。
     QList<QueueRecord> restoreQueue(const QString &path);
+    RoutedEntry restoredEntry(const DownloadRequest &request) const;
     void continueRestoredDownloads();
 
     // 代理后端的注入点（ADR-0002 的另一种适配器形状）。
@@ -157,7 +158,7 @@ public:
     // 恢复一条已暂停的下载：同参重新入队等名额（定案 7，尊重并发上限，不立即起进程），
     // 派发承诺（档位/格式/钉死/字幕/音频格式）原样继承。续传失败走既有失败态。
     bool resumeDownload(const QString &platform, const QString &contentId);
-    bool confirmDirectDownload(const QString &key);
+    bool confirmDirectDownload(const QString &key, BackendId backend = BackendId::DouyinDownloader);
     // 仅在用户确认新候选或新清单后调用。已暂停任务更新地址后仍等用户恢复。
     bool replaceWebSource(const QString &key, WebMedia media);
     // 调用方先确认进度损失。取消不记为失败。
@@ -207,6 +208,7 @@ signals:
     // 回未下载态。取消不是失败（ui.md 状态与反馈 5），所以不走 downloadFailed。
     void downloadPaused(const QString &platform, const QString &contentId);
     void pausedWebSourceUpdated(const DownloadRequest &request);
+    void directSourceUpdated(const DownloadRequest &request);
     void downloadResumed(const QString &platform, const QString &contentId);
     void downloadCancelled(const QString &platform, const QString &contentId);
     // 一次下载跑完了、一个产物都没有，而后端认为这不是失败（票 17：抖音上游认这条链接已在
@@ -241,7 +243,7 @@ private:
         QString stagingToken;
         std::optional<dtk::RemoteDownload> remote;
 
-        std::optional<QueueRecord> record(QueueState state, const QString &failure = {}) const;
+        QueueRecord record(QueueState state, const QString &failure = {}) const;
     };
 
     // 一次 run 的入库账（票 22）：产物可能先经转换再入库，载体行退役与通知要等
@@ -296,6 +298,7 @@ private:
     // 把队列里的条目补进空出来的名额，直到名额用完或队列空。
     void pumpQueue();
     bool saveQueue();
+    void recoverDirectSource(const MediaEntry &entry);
     void discardProgress(const MediaEntry &entry);
     // 对库索引里所有缺图的库行入队抽首帧（票 20）。顺序跟库索引一致（最近入库在前）；
     // ffmpeg 缺失时队列什么都不收，等于这一步没发生。

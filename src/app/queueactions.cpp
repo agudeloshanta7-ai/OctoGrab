@@ -26,9 +26,12 @@ void QueueActions::request(const QString &action, const QString &singleKey)
             m_action = action;
             m_singleKey = singleKey;
             m_confirming = {{singleKey, {target.order, target.state}}};
+            auto source = target.request.entry;
+            source.sourceUrl = source.sourceUrl.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
+            const auto link = safeTaskSource(source);
             emit confirmationRequested("direct",
                 tr("重新执行抖音直投可能会下载整批作品。请先核对已下载的文件和来源链接。\n%1")
-                    .arg(safeTaskSource(target.request.entry)));
+                    .arg(link.isEmpty() ? source.sourceUrl.host() : link));
             return;
         }
     }
@@ -71,7 +74,7 @@ void QueueActions::confirm(bool accepted)
         return;
     }
     if (plan.action == QueueAction::Resume || plan.action == QueueAction::Retry) {
-        if (!m_service.confirmDirectDownload(m_singleKey))
+        if (!m_service.confirmDirectDownload(m_singleKey, *plan.targets.first().request.backend))
             emit reported(tr("任务状态已变化，请重新核对。"));
         return;
     }

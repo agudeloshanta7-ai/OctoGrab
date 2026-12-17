@@ -361,7 +361,16 @@ AppSession::AppSession(QObject *parent)
     connect(&m_service, &ApplicationService::pausedWebSourceUpdated, this,
             [this](const DownloadRequest &request) {
                 takeEntries({request});
-                m_model.applyPausedWebSource(request);
+                m_model.applyRecoveredSource(request);
+            });
+    connect(&m_service, &ApplicationService::directSourceUpdated, this,
+            [this](const DownloadRequest &request) {
+                for (auto &row : m_taken) {
+                    if (sameDedupeKey(row.entry, request.entry))
+                        row = m_service.restoredEntry(request);
+                }
+                m_model.applyRecoveredSource(request);
+                setNotice(tr("已补回抖音链接。请在下载队列中核对直投。"), "accent");
             });
     connect(&m_service,
             &ApplicationService::downloadResumed,
@@ -464,18 +473,8 @@ AppSession::AppSession(QObject *parent)
     const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     const auto restored = m_service.restoreQueue(data.filePath("queue.jsonl"));
     if (!restored.isEmpty()) {
-        for (const auto &task : restored) {
-            const auto &entry = task.request.entry;
-            const auto backend = *task.request.backend;
-            const BackendAdapter *adapter = &m_adapter;
-            if (backend == BackendId::DouyinDownloader)
-                adapter = &m_douyinAdapter;
-            else if (backend == BackendId::Dtk)
-                adapter = &m_dtkAdapter;
-            RoutedEntry restoredEntry{entry, {adapter->provenanceFor(entry.platform)}};
-            restoredEntry.urlOnly = adapter->resolvesToUrlOnly();
-            m_taken.append(restoredEntry);
-        }
+        for (const auto &task : restored)
+            m_taken.append(m_service.restoredEntry(task.request));
         m_model.sync(m_taken, {});
         m_model.restoreTasks(restored);
     }
@@ -2586,7 +2585,7 @@ void AppSession::syncModels()
         // 直投的载体行住主列表（票 17 / ADR-0010）：它是下载的替身，不是可挑选的解析结果。
         if (routed.sourceGroup >= 0)
             continue;
-        if (routed.urlOnly)
+        if (routed.urlOnly && !takenKeys.contains(dedupeKey(routed.entry)))
             mainInput.append(routed);
         else if (!takenKeys.contains(dedupeKey(routed.entry)))
             batchInput.append(routed);

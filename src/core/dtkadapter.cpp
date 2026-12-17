@@ -10,8 +10,9 @@
 #include <QNetworkRequest>
 #include <QSaveFile>
 #include <QTimer>
-#include <QUuid>
 #include <QUrlQuery>
+
+#include "stagingdirectory.h"
 
 #include <core/dtkoutput.h>
 #include <core/platform.h>
@@ -29,19 +30,6 @@ constexpr int kWaitRequestTimeoutMs = 40 * 1000;
 constexpr int kPollRequestTimeoutMs = 15 * 1000;
 constexpr int kFileRequestTimeoutMs = 120 * 1000;
 constexpr int kStatusRequestTimeoutMs = 10 * 1000;
-
-// 内容 ID 拼路径前清洗（照 douyinadapter runDirectoryName 同款理由：一个 "../" 就能逃出临时区）。
-QString sanitizedId(const QString &contentId)
-{
-    QString name;
-    name.reserve(contentId.size());
-    for (const QChar character : contentId) {
-        if (character.isLetterOrNumber() || character == QLatin1Char('-')
-            || character == QLatin1Char('_'))
-            name.append(character);
-    }
-    return name.isEmpty() ? QStringLiteral("run") : name;
-}
 
 } // namespace
 
@@ -468,7 +456,7 @@ void DtkAdapter::startDownload(DownloadJob *job)
             job->downloadId = data.value(QStringLiteral("id")).toString();
         const dtk::RemoteDownload remote{job->downloadId, endpointHash(job->config)};
         if (!remote.valid() || remote.id == job->config.apiKey) {
-            failDownload(job, dtk::downloadNotStartedReason());
+            failDownload(job, dtk::uncertainSubmissionReason());
             return;
         }
         job->awaitingId = false;
@@ -535,12 +523,8 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
         return;
     }
 
-    QString runDirectory =
-        QDir(m_stagingDirectory).absoluteFilePath(QStringLiteral("dtk-") + sanitizedId(job->entry.contentId));
-    // 可能留有上次已取回、尚未入库的唯一副本。
-    if (QFileInfo::exists(runDirectory))
-        runDirectory += "-" + QUuid::createUuid().toString(QUuid::Id128);
-    if (!QDir().mkpath(runDirectory)) {
+    const auto runDirectory = createRunDirectory(m_stagingDirectory, "dtk-", job->entry.contentId);
+    if (runDirectory.isEmpty()) {
         failDownload(job, dtk::stagingFailureReason());
         return;
     }
@@ -594,7 +578,7 @@ void DtkAdapter::failDownload(DownloadJob *job, const QString &reason)
     const QString contentId = job->entry.contentId;
     finishDownload(job);
     emit downloadFailed(DownloadFailure{platform, contentId,
-        job->awaitingId ? dtk::downloadNotStartedReason() : reason, job->awaitingId});
+        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId});
 }
 
 void DtkAdapter::finishDownload(DownloadJob *job)

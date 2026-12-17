@@ -851,6 +851,7 @@ void TstDtkAdapter::downloadFailedStateFails()
     QVERIFY(failed.wait(5000));
     QCOMPARE(failed.first().at(0).value<DownloadFailure>().reason,
              dtk::downloadStateFailureReason(QStringLiteral("failed")));
+    QVERIFY(failed.first().at(0).value<DownloadFailure>().reason.contains("移除"));
 }
 
 void TstDtkAdapter::downloadNotConfiguredFails()
@@ -1063,7 +1064,7 @@ void TstDtkAdapter::downloadMissingIdFails()
     QSignalSpy failed(fixture.adapter.get(), &BackendAdapter::downloadFailed);
     fixture.adapter->download(entry, {});
     QVERIFY(failed.wait(5000));
-    QCOMPARE(failed.first().at(0).value<DownloadFailure>().reason, dtk::downloadNotStartedReason());
+    QCOMPARE(failed.first().at(0).value<DownloadFailure>().reason, dtk::uncertainSubmissionReason());
 }
 
 void TstDtkAdapter::resolveUnsupportedLinkReason()

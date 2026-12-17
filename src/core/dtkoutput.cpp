@@ -246,8 +246,8 @@ QString failureReason(const QString &errorCode, int httpStatus)
 QString downloadStateFailureReason(const QString &state)
 {
     if (state == QLatin1StringView{"cancelled"})
-        return QStringLiteral("这次下载在 dtk 侧被取消了。再试一次。");
-    return QStringLiteral("dtk 没能下完这条内容。再试一次。");
+        return QStringLiteral("dtk 已取消原任务。请核对后移除此项，重新添加链接。");
+    return QStringLiteral("dtk 原任务已失败。请核对后移除此项，重新添加链接。");
 }
 
 QString notConfiguredReason()
@@ -285,7 +285,7 @@ QString unsupportedLinkReason()
     return QStringLiteral("dtk 认不出这条链接指向的内容。换一条视频或作者主页链接。");
 }
 
-QString downloadNotStartedReason()
+QString uncertainSubmissionReason()
 {
     return QStringLiteral("无法确认 dtk 是否已受理。请核对服务端任务，确认未受理后移除本项并重新添加。");
 }

@@ -598,12 +598,62 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void pastedDirectSourceOnlyUnlocksConfirmationForTheMatchingTask()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("queue.jsonl");
+        const auto item = douyin::urlOnlyEntry(QUrl("https://www.douyin.com/user/name?token=private"));
+        {
+            DirectInjectSeam first;
+            first.service.restoreQueue(path);
+            QVERIFY(first.service.download(item, {}, BackendId::DouyinDownloader));
+        }
+        DirectInjectSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QVERIFY(tasks.first().request.entry.missingSource());
+        QSignalSpy started(&next.service, &ApplicationService::downloadStarted);
+        QVERIFY(next.service.resolveUrl(QUrl("https://www.douyin.com/user/other")));
+        QVERIFY(!next.service.confirmDirectDownload(dedupeKey(item)));
+        QVERIFY(next.service.resolveUrl(item.sourceUrl));
+        next.service.continueRestoredDownloads();
+        QVERIFY(!next.service.download(item, {}, BackendId::DouyinDownloader));
+        QCOMPARE(started.size(), 0);
+        QVERIFY(next.service.confirmDirectDownload(dedupeKey(item)));
+        QCOMPARE(started.size(), 1);
+        QFile queue(path);
+        QVERIFY(queue.open(QIODevice::ReadOnly));
+        QVERIFY(!queue.readAll().contains("private"));
+    }
+    void restoredDirectFailureAllowsConfirmedGenericOverride()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("queue.jsonl");
+        const auto item = douyin::urlOnlyEntry(kDouyinUrl);
+        {
+            DirectInjectSeam first;
+            first.service.restoreQueue(path);
+            QVERIFY(first.service.download(item, {}, BackendId::DouyinDownloader));
+        }
+        DtkSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        const auto row = next.service.restoredEntry(tasks.first().request);
+        QVERIFY(row.urlOnly);
+        QCOMPARE(row.routes.size(), 2);
+        QCOMPARE(row.routes.first().backend, BackendId::DouyinDownloader);
+        QCOMPARE(row.routes.last().backend, BackendId::YtDlp);
+        QVERIFY(!next.service.confirmDirectDownload(dedupeKey(item), BackendId::Dtk));
+        QVERIFY(!next.service.download(item, {}, BackendId::YtDlp));
+        QVERIFY(next.service.confirmDirectDownload(dedupeKey(item), BackendId::YtDlp));
+        QCOMPARE(next.generic.startedDownloads(), 1);
+    }
     void wechatStartupIgnoresConversionOutputsAndExplainsIncompleteDownloads()
     {
         QTemporaryDir dir;
         const auto staging = dir.filePath("wechat");
         QVERIFY(QDir().mkpath(staging));
-        const auto original = QDir(staging).filePath("1761724800~作者~上次下载.mp4");
+        const auto original = QDir(staging).filePath("1761724800~作者~上次下载.conv.mp4");
         const auto conversion = original + ".conv.mp4";
         const auto partial = original + ".tmp";
         for (const auto &path : {original, conversion, partial}) {
@@ -618,7 +668,7 @@ private slots:
         adapter.scanStagingDirectory();
         adapter.scanStagingDirectory();
         QCOMPARE(service.library().entries().size(), 1);
-        QCOMPARE(service.library().entries().first().title, QString("上次下载"));
+        QCOMPARE(service.library().entries().first().title, QString("上次下载.conv"));
         QVERIFY(QFileInfo::exists(conversion));
         QVERIFY(QFileInfo::exists(partial));
         QCOMPARE(warnings.size(), 1);
@@ -636,7 +686,8 @@ private slots:
         const auto path = dir.filePath("queue.jsonl");
         const auto entry = douyinCandidate();
         int posts = 0, polls = 0, fetches = 0;
-        int step = 0;
+        enum Scenario { Interrupted, ChangedService, UnknownState, WrongContent, MissingDigest, WrongBytes };
+        Scenario scenario = Interrupted;
         server.setHandler([&](const FakeDtkServer::Request &req) -> FakeDtkServer::Response {
             if (req.method == "POST") {
                 ++posts;
@@ -647,36 +698,38 @@ private slots:
                 return {200, "wrong bytes", "video/mp4"};
             }
             ++polls;
-            if (!step)
+            if (scenario == Interrupted)
                 return {0};
             QJsonObject file{{"kind", "video"}, {"state", "done"}, {"name", "video.mp4"}};
-            if (step != 4)
+            if (scenario != MissingDigest)
                 file.insert("sha256", QString(64, 'a'));
-            return {200, dtkSuccessEnvelope({{"state", step == 2 ? "unknown" : "done"}, {"on_disk", true},
-                {"content_id", step == 3 ? QString("123") : entry.contentId}, {"files", QJsonArray{file}}})};
+            return {200, dtkSuccessEnvelope({{"state", scenario == UnknownState ? "unknown" : "done"}, {"on_disk", true},
+                {"content_id", scenario == WrongContent ? QString("123") : entry.contentId}, {"files", QJsonArray{file}}})};
         });
-        for (; step <= 5; ++step) {
-            const auto base = server.baseUrl().toString() + (step == 1 ? "/other" : "");
+        for (auto test : {Interrupted, ChangedService, UnknownState, WrongContent, MissingDigest, WrongBytes}) {
+            scenario = test;
+            polls = 0;
+            const auto base = server.baseUrl().toString() + (scenario == ChangedService ? "/other" : "");
             DtkAdapter adapter(base, "secret", dir.path(), nullptr, 20, 1000, 2000);
             ApplicationService service{MediaLibrary{dir.filePath("library")}};
             service.addAdapter(&adapter);
             QSignalSpy failure(&service, &ApplicationService::downloadFailed);
             const auto tasks = service.restoreQueue(path);
-            if (!step) {
+            if (scenario == Interrupted) {
                 QVERIFY(service.download(entry, {}, BackendId::Dtk));
                 QTRY_COMPARE(polls, 1);
                 continue;
             }
             QCOMPARE(tasks.size(), 1);
             service.continueRestoredDownloads();
-            if (step > 1) {
+            if (scenario != ChangedService) {
                 QCOMPARE(tasks.first().state, QueueState::Failed);
                 QCOMPARE(service.downloadBatch({tasks.first().request}, {}).size(), 1);
             }
             QTRY_COMPARE_WITH_TIMEOUT(failure.size(), 1, 1000);
             QCOMPARE(posts, 1);
-            QCOMPARE(polls, step);
-            QCOMPARE(fetches, step == 5 ? 1 : 0);
+            QCOMPARE(polls, scenario == ChangedService ? 0 : 1);
+            QCOMPARE(fetches, scenario == WrongBytes ? 1 : 0);
             QVERIFY(service.library().entries().isEmpty());
         }
     }

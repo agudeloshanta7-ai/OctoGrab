@@ -801,8 +801,10 @@ void WeChatAdapter::scan()
         const auto conversion = path.lastIndexOf(".conv.", -1, Qt::CaseInsensitive);
         if (info.completeBaseName().endsWith(".conv", Qt::CaseInsensitive) && conversion >= 0) {
             const auto original = path.left(conversion);
-            incomplete |= !QFileInfo::exists(original);
-            continue;
+            if (wechat::mediaTypeForStagedFile(original)) {
+                incomplete |= !QFileInfo::exists(original);
+                continue;
+            }
         }
         if (!wechat::mediaTypeForStagedFile(path))
             continue;

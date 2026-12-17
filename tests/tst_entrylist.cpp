@@ -190,7 +190,7 @@ private slots:
         QVERIFY(model.queuePlan("resume").targets.isEmpty());
         QVERIFY(model.queuePlan("retry").targets.isEmpty());
         paused.entry.web->url = QUrl("https://cdn.test/stream.m3u8?token=secret");
-        model.applyPausedWebSource(paused);
+        model.applyRecoveredSource(paused);
         QCOMPARE(roleAt(model, 1, EntryListModel::DownloadStateRole), "paused");
         QVERIFY(roleAt(model, 1, EntryListModel::FailureReasonRole).toString().isEmpty());
         QVERIFY(details(1).value("source").toString().isEmpty());
@@ -244,6 +244,42 @@ private slots:
         actions.request("retry", dedupeKey(item));
         actions.confirm(true);
         QCOMPARE(backend.startedDownloads(), 1);
+    }
+    void missingDirectLinkExplainsHowToReleaseTheOldTask()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("queue.jsonl");
+        const auto item = douyin::urlOnlyEntry(QUrl("https://www.douyin.com/user/name?token=private"));
+        {
+            DouyinAdapter adapter({}, {}, dir.path());
+            ApplicationService service{MediaLibrary{dir.filePath("library")}};
+            service.addAdapter(&adapter);
+            service.restoreQueue(path);
+            QVERIFY(service.download(item, {}, BackendId::DouyinDownloader));
+        }
+        DouyinAdapter adapter({}, {}, dir.path());
+        ApplicationService next{MediaLibrary{dir.filePath("library")}};
+        next.addAdapter(&adapter);
+        const auto tasks = next.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        const auto recovered = tasks.first().request.entry;
+        QVERIFY(recovered.sourceUrl.isEmpty());
+        EntryListModel model;
+        RoutedEntry row{recovered};
+        row.urlOnly = true;
+        model.sync({row}, {});
+        model.restoreTasks(tasks);
+        QVERIFY(roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("重新粘贴原直投链接"));
+        QVERIFY(roleAt(model, 0, EntryListModel::TitleRole).toString().contains("直投"));
+        QVERIFY(!next.confirmDirectDownload(dedupeKey(item)));
+        QVERIFY(!next.download(item, {}, BackendId::DouyinDownloader));
+        connect(&next, &ApplicationService::directSourceUpdated, &model, &EntryListModel::applyRecoveredSource);
+        QVERIFY(next.resolveUrl(item.sourceUrl));
+        QCOMPARE(model.queuePlan("retry", dedupeKey(item)).targets.size(), 1);
+        QVERIFY(model.queuePlan("retry").targets.isEmpty());
+        QVERIFY(!roleAt(model, 0, EntryListModel::TitleRole).toString().contains("private"));
+        next.forgetFailedTasks({recovered});
+        QVERIFY(next.download(item, {}, BackendId::DouyinDownloader));
     }
     void mixedQueueChecksTargetsAgainAfterConfirmation();
     void cancellingQueuedOverrideDiscardsPreviousProgress();

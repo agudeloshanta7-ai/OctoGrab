@@ -531,9 +531,18 @@ void TstDouyinAdapter::anAuthorPageRunYieldsEveryProductWithItsOwnMetadata()
     const QUrl authorUrl{QStringLiteral("https://www.douyin.com/user/MS4wLjABAAAA")};
     const MediaEntry carrier = douyin::urlOnlyEntry(authorUrl);
 
+    // 重启后手动确认重新执行，前次中断留在旧目录的文件不能被当成本批产物或被删。
+    const auto oldRun = staging.filePath("douyin-" + carrier.contentId);
+    QVERIFY(QDir().mkpath(oldRun));
+    QFile previous(QDir(oldRun).filePath("previous.mp4"));
+    QVERIFY(previous.open(QIODevice::WriteOnly));
+    QCOMPARE(previous.write("retained"), 8);
+    previous.close();
     const QSignalSpy completed{&adapter, &BackendAdapter::downloadCompleted};
     adapter.download(carrier, TierSelection{});
     QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 30000);
+    QVERIFY(previous.open(QIODevice::ReadOnly));
+    QCOMPARE(previous.readAll(), QByteArray("retained"));
 
     const DownloadOutcome outcome = completed.first().at(0).value<DownloadOutcome>();
     // 完成事件的钥匙仍然是载体行那一把：服务层靠它找回在飞的那次尝试。

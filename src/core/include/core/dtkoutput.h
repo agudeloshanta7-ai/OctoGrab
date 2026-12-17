@@ -117,7 +117,7 @@ QString resolveTimeoutReason();     // 任务轮询超时
 QString downloadTimeoutReason();    // 单条下载超时
 QString noVideoFileReason();        // 下完了但没有可取回的视频文件
 QString unsupportedLinkReason();    // 链接形状认不出 / 不是视频或主页（本地判定，非 HTTP 错误）
-QString downloadNotStartedReason(); // POST /downloads 没返回 download_id（还没开始下）
+QString uncertainSubmissionReason(); // POST /downloads 没返回可核对的任务号，受理情况未知
 QString fileFetchFailureReason();   // 取回文件失败 / 校验和对不上 / 写盘不全
 QString stagingFailureReason();     // 临时区建不出来
 

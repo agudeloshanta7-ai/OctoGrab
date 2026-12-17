@@ -1,7 +1,5 @@
 #include <core/douyinadapter.h>
 
-#include <QUuid>
-
 #include <algorithm>
 
 #include <QDebug>
@@ -13,6 +11,8 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+
+#include "stagingdirectory.h"
 
 #include <core/douyinoutput.h>
 #include <core/platform.h>
@@ -45,7 +45,7 @@ bool isProductFile(const QString &filePath)
 // 所以认产物的办法是「跑完之后这个目录里有哪些视频」。
 //
 // 取**全部**而不是取最新（票 17，ADR-0010）：作者主页链接一次 run 落下的正是一批，
-// 取最新等于把其余 N-1 个白下了。目录每次跑之前都清空过，剩下的都是这一次的。
+// 取最新等于把其余 N-1 个白下了。每次运行独占新目录，里面的文件都是这一次的。
 // 排序是为了入库顺序确定——默认模板以日期开头，所以按路径排也就是按发布日期排，
 // 而库是「最近入库在前」，倒着排完用户看到的正好是新的在上。
 QStringList findProductFiles(const QString &runDirectory)
@@ -72,20 +72,6 @@ QJsonObject readProductData(const QFileInfo &productInfo)
     if (!file.open(QIODevice::ReadOnly))
         return {};
     return QJsonDocument::fromJson(file.readAll()).object();
-}
-
-// 内容 ID 是后端解析出来的，不是我们自己造的，所以拿它拼路径之前先把字母数字以外的东西全去掉：
-// 一个 "../" 就能让产物落到临时区外面。
-QString runDirectoryName(const QString &contentId)
-{
-    QString name;
-    name.reserve(contentId.size());
-    for (const QChar character : contentId) {
-        if (character.isLetterOrNumber() || character == QLatin1Char('-')
-            || character == QLatin1Char('_'))
-            name.append(character);
-    }
-    return QStringLiteral("douyin-") + (name.isEmpty() ? QStringLiteral("run") : name);
 }
 
 } // namespace
@@ -181,13 +167,9 @@ void DouyinAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         return;
     }
 
-    // 重新执行整批时隔离上次的产物，不误收也不清掉尚未入库的文件。
-    QString runDirectory =
-        QDir(m_stagingDirectory).absoluteFilePath(runDirectoryName(entry.contentId));
-    if (QFileInfo::exists(runDirectory))
-        runDirectory += "-" + QUuid::createUuid().toString(QUuid::Id128);
-    if (!QDir().mkpath(runDirectory)) {
-        qWarning() << "临时区建不出来:" << runDirectory;
+    const auto runDirectory = createRunDirectory(m_stagingDirectory, "douyin-", entry.contentId);
+    if (runDirectory.isEmpty()) {
+        qWarning() << "临时区建不出来:" << m_stagingDirectory;
         emit downloadFailed(
             DownloadFailure{entry.platform, entry.contentId, kReasonStagingFailed});
         return;

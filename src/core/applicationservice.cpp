@@ -158,6 +158,27 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
     return restored;
 }
 
+RoutedEntry ApplicationService::restoredEntry(const DownloadRequest &request) const
+{
+    const auto &entry = request.entry;
+    if (!request.backend || !request.options)
+        return RoutedEntry{entry};
+    auto *adapter = adapterWithId(*request.backend);
+    if (!adapter)
+        return RoutedEntry{entry};
+    const bool direct = adapter->resolvesToUrlOnly();
+    RoutedEntry row{entry, {adapter->provenanceFor(entry.platform)}};
+    row.urlOnly = direct;
+    if ((direct || adapter->id() == BackendId::Dtk)
+        && !entry.missingSource() && !request.options->submissionUncertain) {
+        for (const auto &route : routesFor(entry.sourceUrl, entry.platform, direct)) {
+            if (route.backend != request.backend)
+                row.routes.append(route);
+        }
+    }
+    return row;
+}
+
 void ApplicationService::continueRestoredDownloads()
 {
     QList<MediaEntry> resumed;
@@ -177,8 +198,7 @@ void ApplicationService::continueRestoredDownloads()
     pumpQueue();
 }
 
-std::optional<QueueRecord> ApplicationService::Attempt::record(QueueState state,
-                                                               const QString &failure) const
+QueueRecord ApplicationService::Attempt::record(QueueState state, const QString &failure) const
 {
     DownloadRequest request{entry, options.backend};
     request.options = options;
@@ -194,16 +214,12 @@ bool ApplicationService::saveQueue()
         return false;
     m_progressSave.stop();
     QList<QueueRecord> records;
-    const auto append = [&](const Attempt &task, QueueState state) {
-        if (auto record = task.record(state))
-            records.append(*record);
-    };
     for (const auto &task : std::as_const(m_running))
-        append(task, QueueState::Running);
+        records.append(task.record(QueueState::Running));
     for (const auto &task : std::as_const(m_queued))
-        append(task, QueueState::Queued);
+        records.append(task.record(QueueState::Queued));
     for (const auto &task : std::as_const(m_paused))
-        append(task, task.awaitingConsent ? QueueState::Queued : QueueState::Paused);
+        records.append(task.record(task.awaitingConsent ? QueueState::Queued : QueueState::Paused));
     records.append(m_failed);
     for (const auto &run : std::as_const(m_pendingRuns)) {
         if (run.task)
@@ -254,6 +270,8 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     }
                     m_resolvedKeys.insert(key);
                     const bool urlOnly = adapter->resolvesToUrlOnly();
+                    if (urlOnly && adapter->id() == BackendId::DouyinDownloader)
+                        recoverDirectSource(entry);
                     RoutedEntry routed{entry,
                                        routesFor(entry.sourceUrl, entry.platform,
                                                  urlOnly && m_resolveGroups.size() > 1),
@@ -394,13 +412,12 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 }
 
                 if (!m_queuePath.isEmpty() || attempt->entry.web || adapter->id() == BackendId::Dtk) {
-                    if (auto record = attempt->record(QueueState::Failed, failure.reason)) {
-                        if (adapter->id() == BackendId::Dtk && !record->remote) {
-                            record->started = failure.submissionUncertain;
-                            record->request.options->submissionUncertain = failure.submissionUncertain;
-                        }
-                        m_failed.append(*record);
+                    auto record = attempt->record(QueueState::Failed, failure.reason);
+                    if (adapter->id() == BackendId::Dtk && !record.remote) {
+                        record.started = failure.submissionUncertain;
+                        record.request.options->submissionUncertain = failure.submissionUncertain;
                     }
+                    m_failed.append(record);
                     saveQueue();
                 }
                 emit downloadFailed(failure);
@@ -1181,10 +1198,36 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
     return update(request.entry, *request.options) && !downloadBatch({request}, {}).isEmpty();
 }
 
-bool ApplicationService::confirmDirectDownload(const QString &key)
+void ApplicationService::recoverDirectSource(const MediaEntry &entry)
 {
+    // 直投键是原链接摘要。只在内存补回相同链接，不解除逐项确认，也不保存查询参数。
+    const auto key = dedupeKey(entry);
+    for (auto &paused : m_paused) {
+        if (paused.options.confirmDirect && paused.entry.missingSource() && dedupeKey(paused.entry) == key) {
+            paused.entry.sourceUrl = entry.sourceUrl;
+            DownloadRequest request{paused.entry, paused.options.backend};
+            request.options = paused.options;
+            emit directSourceUpdated(request);
+            return;
+        }
+    }
+    for (auto &task : m_failed) {
+        auto &request = task.request;
+        if (request.options->confirmDirect && request.entry.missingSource() && dedupeKey(request.entry) == key) {
+            request.entry.sourceUrl = entry.sourceUrl;
+            emit directSourceUpdated(request);
+            return;
+        }
+    }
+}
+
+bool ApplicationService::confirmDirectDownload(const QString &key, BackendId backend)
+{
+    if (backend != BackendId::DouyinDownloader && backend != BackendId::YtDlp)
+        return false;
     for (auto &task : m_paused) {
-        if (task.options.confirmDirect && dedupeKey(task.entry) == key && !task.entry.missingSource()) {
+        if (task.options.confirmDirect && backend == task.options.backend
+            && dedupeKey(task.entry) == key && !task.entry.missingSource()) {
             task.options.confirmDirect = false;
             const auto entry = task.entry;
             return resumeDownload(entry.platform, entry.contentId);
@@ -1192,8 +1235,10 @@ bool ApplicationService::confirmDirectDownload(const QString &key)
     }
     for (auto &failed : m_failed) {
         auto &request = failed.request;
-        if (request.options->confirmDirect && dedupeKey(request.entry) == key && !request.entry.missingSource()) {
+        if (request.options->confirmDirect && dedupeKey(request.entry) == key
+            && !request.entry.missingSource() && adapterForEntry(request.entry, backend)) {
             request.options->confirmDirect = false;
+            request.backend = backend;
             return !downloadBatch({request}, {}).isEmpty();
         }
     }
