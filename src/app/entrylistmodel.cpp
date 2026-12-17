@@ -324,6 +324,7 @@ QHash<int, QByteArray> EntryListModel::roleNames() const
         {FormatTextRole, "formatText"},
         {TaskDetailsRole, "taskDetails"},
         {DetailsExpandedRole, "detailsExpanded"},
+        {TaskKeyRole, "taskKey"},
     };
 }
 
@@ -338,6 +339,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     const bool audioTask = entry.requestedAudioFormat && row.downloadState != stateLibrary;
 
     switch (role) {
+    case TaskKeyRole:
+        return row.task ? dedupeKey(entry) : QString();
     case DetailsExpandedRole:
         return row.detailsExpanded;
     case TaskDetailsRole: {
@@ -450,6 +453,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case SelectableRole:
         return offersSelection(row);
     case PauseSupportedRole: {
+        if (row.downloadState == stateQueued || row.downloadState == statePaused)
+            return true;
         const auto provenance = displayedProvenance(row);
         return provenance && m_pauseCapableBackends.contains(provenance->backend);
     }
@@ -466,6 +471,8 @@ bool EntryListModel::isSelectable(const Row &row)
 
 bool EntryListModel::offersSelection(const Row &row) const
 {
+    if (m_category == Category::Queue)
+        return !row.header && queueSection(row.downloadState);
     return m_selectionEnabled && !row.header && !row.blocked && isSelectable(row);
 }
 
@@ -797,6 +804,11 @@ void EntryListModel::setCategory(Category category)
 {
     if (m_category == category)
         return;
+    if (m_category == Category::Queue || category == Category::Queue) {
+        for (Row &row : m_rows)
+            row.selected = false;
+        m_queueAnchor.clear();
+    }
     m_category = category;
     applyFilter();
 }
@@ -876,6 +888,7 @@ void EntryListModel::rebuildVisibleRows()
     if (m_category == Category::Queue) {
         m_visible.clear();
         m_filtered.clear();
+        m_queueResults = 0;
         for (int section = 1; section < queueLabels.size(); ++section) {
             if (m_queueFilter && section != m_queueFilter)
                 continue;
@@ -896,10 +909,22 @@ void EntryListModel::rebuildVisibleRows()
             header.group = section;
             header.entry.title = queueLabels.at(section);
             m_visible.append(-section);
-            m_filtered.append(tasks);
-            if (!header.collapsed)
+            m_queueResults += tasks.size();
+            if (!header.collapsed) {
+                m_filtered.append(tasks);
                 m_visible.append(tasks);
+            }
         }
+        const QSet<int> visible(m_filtered.cbegin(), m_filtered.cend());
+        bool anchored = false;
+        for (int i = 0; i < m_rows.size(); ++i) {
+            if (!visible.contains(i))
+                m_rows[i].selected = false;
+            else if (!m_queueAnchor.isEmpty() && dedupeKey(m_rows.at(i).entry) == m_queueAnchor)
+                anchored = true;
+        }
+        if (!anchored)
+            m_queueAnchor.clear();
         return;
     }
     if (m_rows.isEmpty() || !m_rows.first().header) {
@@ -1016,8 +1041,102 @@ void EntryListModel::setSelected(int row, bool selected)
     emit selectionChanged();
 }
 
+EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &action, const QString &singleKey) const
+{
+    QueuePlan plan;
+    const bool selected = singleKey.isEmpty() && selectedCount() > 0;
+    const bool global = singleKey.isEmpty() && !selected;
+    if (global && (action == "cancel" || action == "remove"))
+        return plan;
+    for (const Row &row : m_rows) {
+        if (!row.task || (selected && !row.selected)
+            || (!singleKey.isEmpty() && dedupeKey(row.entry) != singleKey))
+            continue;
+        const auto &state = row.downloadState;
+        const bool stop = action == "pause" || action == "cancel";
+        if (stop && state == stateDownloading
+            && (!row.runningBackend || !m_pauseCapableBackends.contains(row.runningBackend->backend))) {
+            ++plan.skipped[tr("后端不支持")];
+        } else if (stop && (state == stateConverting || state == stateWaitingConvert)) {
+            ++plan.skipped[tr("已进入转换阶段")];
+        } else if ((stop && (state == stateQueued || state == stateDownloading))
+                   || ((action == "resume" || action == "cancel") && state == statePaused)
+                   || ((action == "retry" || action == "remove") && state == stateFailed)) {
+            plan.targets.append({*row.task, row.queueOrder, state, row.runningBackend.has_value()});
+        } else if (!global) {
+            ++plan.skipped[tr("任务状态不适用")];
+        }
+    }
+    // 暂停或取消在途任务会释放名额，先处理目标中的等待项，防止它们被提前派发。
+    std::ranges::sort(plan.targets, [](const QueueTarget &a, const QueueTarget &b) {
+        if (a.state != b.state && (a.state == stateQueued || b.state == stateQueued))
+            return a.state == stateQueued;
+        return a.order < b.order;
+    });
+    return plan;
+}
+
+QVariantMap EntryListModel::queueCounts() const
+{
+    QVariantMap counts;
+    for (const QString &action : QStringList{"pause", "resume", "retry", "cancel", "remove"})
+        counts.insert(action, int(queuePlan(action).targets.size()));
+    return counts;
+}
+
+void EntryListModel::setWaitingOrder(const QStringList &keys)
+{
+    if (keys.isEmpty())
+        return;
+    QHash<QString, qint64> positions;
+    for (const QString &key : keys)
+        positions.insert(key, ++m_lastQueueOrder);
+    for (Row &row : m_rows) {
+        if (row.downloadState == stateQueued)
+            row.queueOrder = positions.value(dedupeKey(row.entry), row.queueOrder);
+    }
+    if (m_category == Category::Queue)
+        applyFilter();
+}
+
+void EntryListModel::removeFailedTasks(const QSet<QString> &keys)
+{
+    beginResetModel();
+    m_rows.removeIf([&](const Row &row) {
+        return row.downloadState == stateFailed && keys.contains(dedupeKey(row.entry));
+    });
+    rebuildVisibleRows();
+    endResetModel();
+    emit queueChanged();
+    emit selectionChanged();
+}
+
+void EntryListModel::selectQueueRow(int row, bool selected, bool extend)
+{
+    if (m_category != Category::Queue || !isEntryRow(row))
+        return;
+    if (!extend || m_queueAnchor.isEmpty()) {
+        m_queueAnchor = dedupeKey(m_rows.at(m_visible.at(row)).entry);
+        setSelected(row, selected);
+        return;
+    }
+    int anchor = 0;
+    while (anchor < rowCount() && (!isEntryRow(anchor)
+           || dedupeKey(m_rows.at(m_visible.at(anchor)).entry) != m_queueAnchor))
+        ++anchor;
+    const int first = qMin(row, anchor);
+    const int last = qMax(row, anchor);
+    for (int i = first; i <= last; ++i) {
+        if (isEntryRow(i))
+            m_rows[m_visible.at(i)].selected = selected;
+    }
+    emit dataChanged(index(first), index(last), {SelectedRole});
+    emit selectionChanged();
+}
+
 void EntryListModel::setAllVisibleSelected(bool selected)
 {
+    m_queueAnchor.clear();
     bool anythingChanged = false;
     for (const int source : m_filtered) {
         Row &target = m_rows[source];
@@ -1196,9 +1315,12 @@ void EntryListModel::applyStarted(const QString &platform, const QString &conten
     const int source = sourceRowFor(platform, contentId);
     if (source < 0)
         return;
+    const bool fallback = m_rows.at(source).downloadState == stateDownloading;
     m_rows[source].runningBackend = provenance;
     // 有些后端不报告进度，派发时先显示下载中，指标保持空白。
     applyProgress({platform, contentId});
+    if (fallback && m_category == Category::Queue)
+        emit selectionChanged();
 }
 
 void EntryListModel::applyProgress(const DownloadProgress &progress)
@@ -1309,6 +1431,7 @@ void EntryListModel::applyConversionState(const QString &platform,
 
     const bool wasSelectable = isSelectable(target);
     const bool moved = queueSection(target.downloadState) != queueSection(state);
+    const bool leavingDownload = target.downloadState == stateDownloading;
     target.downloadState = state;
     target.progress = progress;
     target.speedText.clear();
@@ -1317,6 +1440,8 @@ void EntryListModel::applyConversionState(const QString &platform,
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
     if (moved)
         queueStateChanged();
+    else if (leavingDownload && m_category == Category::Queue)
+        emit selectionChanged();
 
     const int row = visibleRowFor(source);
     if (row >= 0) {
@@ -1335,8 +1460,7 @@ void EntryListModel::applyPaused(const QString &platform, const QString &content
     if (source < 0)
         return;
     Row &target = m_rows[source];
-    // 只认下载中的行：暂停杀的是在飞进程，待下载/排队/库行都没有进程可杀。
-    if (target.downloadState != stateDownloading)
+    if (target.downloadState != stateDownloading && target.downloadState != stateQueued)
         return;
 
     target.downloadState = statePaused;
@@ -1385,13 +1509,16 @@ void EntryListModel::applyCancelled(const QString &platform, const QString &cont
         return;
     Row &target = m_rows[source];
     // 取消不是失败（ui.md 状态与反馈 5）：回未下载态，不标红、不写失败原因。
-    // 只认在飞与已暂停的行；库行不收（迟到的取消不动既成事实）。
-    if (target.downloadState != stateDownloading && target.downloadState != statePaused)
+    if (target.downloadState != stateDownloading && target.downloadState != statePaused
+        && target.downloadState != stateQueued)
         return;
 
     const bool wasSelectable = isSelectable(target);
     target.downloadState = statePending;
     target.task.reset();
+    target.selected = false;
+    target.runningBackend.reset();
+    target.queueOrder = 0;
     target.detailsExpanded = false;
     target.progress = -1.0;
     target.speedText.clear();

@@ -910,7 +910,8 @@ private slots:
     void cancelPausedDiscardsFilesWithoutAProcess();
     void pauseAndCancelAreRejectedOnUnsupportedBackends();
     void pauseResumeCancelRejectUnknownKeys();
-    void pauseAndCancelOnlyApplyToRunningOrPausedDownloads();
+    void queuedDownloadsCanBeManagedWithoutBackendSupport();
+    void movingWaitingTasksChangesDispatchOrder();
     void pausedAttemptSurvivesANewResolveBatch();
 };
 
@@ -4663,10 +4664,34 @@ void TstApplicationService::pauseResumeCancelRejectUnknownKeys()
     QCOMPARE(cancelled.count(), 0);
 }
 
-void TstApplicationService::pauseAndCancelOnlyApplyToRunningOrPausedDownloads()
+void TstApplicationService::movingWaitingTasksChangesDispatchOrder()
 {
     MainSeam seam;
-    seam.adapter.scriptPauseSupport(true);
+    seam.service.setMaxConcurrentDownloads(1);
+    seam.adapter.holdDownload(true);
+    const auto a = candidate(kTitle, kAuthor, "a");
+    const auto b = candidate(kTitle, kAuthor, "b");
+    const auto c = candidate(kTitle, kAuthor, "c");
+    const auto d = candidate(kTitle, kAuthor, "d");
+    const auto e = candidate(kTitle, kAuthor, "e");
+    QCOMPARE(seam.service.downloadBatch(requestsFor({a,b,c,d,e}), {}).size(), 5);
+    QVERIFY(seam.service.moveQueued(dedupeKey(a), "last").isEmpty());
+    QVERIFY(seam.service.moveQueued(dedupeKey(d), "first").size() == 4);
+    QVERIFY(!seam.service.moveQueued(dedupeKey(b), "last").isEmpty());
+    QCOMPARE(seam.service.moveQueued(dedupeKey(e), dedupeKey(c)),
+             QStringList({dedupeKey(d), dedupeKey(e), dedupeKey(c), dedupeKey(b)}));
+    QCOMPARE(seam.adapter.startedDownloads(), 1);
+    QCOMPARE(seam.adapter.lastRequestedEntry()->contentId, "a");
+    for (const auto &expected : {d, e, c, b}) {
+        seam.adapter.completeNextDownload();
+        QCOMPARE(seam.adapter.lastRequestedEntry()->contentId, expected.contentId);
+    }
+    QVERIFY(seam.adapter.cancelCalls().isEmpty());
+}
+
+void TstApplicationService::queuedDownloadsCanBeManagedWithoutBackendSupport()
+{
+    MainSeam seam;
     seam.service.setMaxConcurrentDownloads(1);
     const MediaEntry first = candidate(kTitle, kAuthor, QStringLiteral("idA"));
     const MediaEntry second = candidate(kTitle, kAuthor, QStringLiteral("idB"));
@@ -4674,9 +4699,18 @@ void TstApplicationService::pauseAndCancelOnlyApplyToRunningOrPausedDownloads()
     QVERIFY(seam.service.resolveUrl(first.sourceUrl));
     seam.adapter.holdDownload(true);
     QCOMPARE(seam.service.downloadBatch(requestsFor({first, second}), TierSelection{}).size(), 2);
-    // idB 还在排队（没起进程）：行上只有禁用的「排队中…」，暂停/取消都不适用。
-    QVERIFY(!seam.service.pauseDownload(kPlatform, QStringLiteral("idB")));
-    QVERIFY(!seam.service.cancelDownload(kPlatform, QStringLiteral("idB")));
+    QSignalSpy failures(&seam.service, &ApplicationService::downloadFailed);
+    QVERIFY(seam.service.pauseDownload(kPlatform, second.contentId));
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(second)), ActiveDownload::Paused);
+    QVERIFY(seam.service.resumeDownload(kPlatform, second.contentId));
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(second)), ActiveDownload::Queued);
+    QVERIFY(seam.service.cancelDownload(kPlatform, second.contentId));
+    QVERIFY(!seam.service.activeDownloads().contains(dedupeKey(second)));
+    QVERIFY(seam.service.download(second, {}));
+    QVERIFY(seam.service.pauseDownload(kPlatform, second.contentId));
+    QVERIFY(seam.service.cancelDownload(kPlatform, second.contentId));
+    QCOMPARE(failures.count(), 0);
+    QCOMPARE(seam.adapter.startedDownloads(), 1);
     QCOMPARE(seam.adapter.cancelCalls().size(), qsizetype{0});
 }
 

@@ -138,12 +138,13 @@ public:
     //（.part 断点续传是上游文档化特性），douyin 杀进程 = 整批取消、微信没有逐条进程、
     // dtk 是服务端下载，三路各自灰掉 + 原因 tooltip，不装作全能。
     virtual bool canPauseDownloads() const { return false; }
+    // 仅计可确认归属的临时产物。无法安全清理的后端不提供估算。
+    virtual qint64 discardableBytes(const QString &, const QString &) const { return 0; }
 
     // 杀掉这一条在飞的下载进程（暂停与取消共用的接缝，v0.3 票 09）。
     // 被杀的进程此后不再发任何事件（进度 / 完成 / 失败全吞掉）——状态迁移由服务层驱动：
     // 暂停 = 杀 + 留半截产物 + 行转已暂停；取消 = 杀 + 删半截产物 + 行回未下载。
-    // discardStagedFiles 为真时把这条内容在临时区的全部文件删净（.part / 续传账 /
-    // 分流中间态 / 字幕 / 结果文件）；没有在飞进程时只删文件（已暂停的那条取消走这里）。
+    // discardStagedFiles 为真时只清理可确认归属的临时文件，没有在飞进程时只删文件。
     // 不支持的后端默认什么都不做——服务层先问 canPauseDownloads，不会递到这里。
     virtual void cancelDownload(const QString &platform,
                                 const QString &contentId,

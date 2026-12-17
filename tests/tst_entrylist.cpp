@@ -13,6 +13,9 @@
 #include <core/tier.h>
 
 #include "entrylistmodel.h"
+#include "queueactions.h"
+#include "fakebackendadapter.h"
+#include <core/ytdlpadapter.h>
 #include "tierchoices.h"
 #include "formatchoices.h"
 
@@ -150,6 +153,10 @@ private slots:
     void taskDetailsAndRetryFollowAcceptedRequestAcrossViews();
     void changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
+    void queueSelectionOnlyIncludesVisibleTasks();
+    void queueActionsCountApplicableTasksAndExplainSkips();
+    void cancelConfirmationProtectsTheTasksAndTheirFiles();
+    void mixedQueueChecksTargetsAgainAfterConfirmation();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
     void processedCategoryShowsOnlyLibraryRows();
@@ -834,6 +841,181 @@ void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()
     QCOMPARE(model.queueCount(), 1);
     model.sync({}, {ingested(a)});
     QCOMPARE(model.rowCount(), 0);
+}
+
+void TstEntryList::mixedQueueChecksTargetsAgainAfterConfirmation()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    FakeBackendAdapter yt(BackendId::YtDlp, "www.youtube.com", temp.path());
+    FakeBackendAdapter dtk(BackendId::Dtk, "www.youtube.com", temp.path());
+    yt.scriptPauseSupport(true);
+    yt.holdDownload(true);
+    dtk.holdDownload(true);
+    ApplicationService service{MediaLibrary{temp.filePath("library")}};
+    service.addAdapter(&yt);
+    service.addAdapter(&dtk);
+    service.setMaxConcurrentDownloads(2);
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    model.setPauseCapableBackends({BackendId::YtDlp});
+    QueueActions actions(model, service);
+    connect(&service, &ApplicationService::downloadsAccepted, &model,
+            [&](const auto &requests) { model.markQueuedFor(requests); });
+    connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
+    connect(&service, &ApplicationService::downloadPaused, &model, &EntryListModel::applyPaused);
+    connect(&service, &ApplicationService::downloadResumed, &model, &EntryListModel::applyResumed);
+    connect(&service, &ApplicationService::downloadFailed, &model, &EntryListModel::applyFailure);
+    connect(&service, &ApplicationService::downloadCancelled, &model, &EntryListModel::applyCancelled);
+    QSignalSpy summary(&actions, &QueueActions::reported);
+    const auto a = entry("a", "A");
+    const auto b = entry("b", "B");
+    const auto c = entry("c", "C");
+    model.sync({{a}, {b}, {c}}, {});
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(service.downloadBatch({{a, BackendId::YtDlp}, {b, BackendId::Dtk}, {c, BackendId::YtDlp}},
+                                   {MediaType::Video, QualityTier::Resolution720}).size(), 3);
+    actions.request("pause", {});
+    QCOMPARE(yt.startedDownloads(), 1);
+    QCOMPARE(model.queueCounts().value("resume").toInt(), 2);
+    QVERIFY(summary.last().first().toString().contains("已处理 2 项，跳过 1 项（后端不支持"));
+    actions.request("resume", {});
+    QCOMPARE(yt.startedDownloads(), 2);
+    QCOMPARE(yt.lastRequestedTier()->quality, QualityTier::Resolution720);
+    model.setAllVisibleSelected(true);
+    actions.request("cancel", {});
+    // 等待确认期间并发上限调大，等待任务已开始写文件。
+    service.setMaxConcurrentDownloads(3);
+    actions.confirm(true);
+    QCOMPARE(service.activeDownloads().size(), 3);
+    QCOMPARE(yt.cancelCalls().size(), 1);
+    yt.scriptDownloadFailure("模拟失败");
+    emit yt.downloadFailed({kPlatform, "a", "模拟失败"});
+    model.setAllVisibleSelected(false);
+    actions.request("retry", {});
+    QCOMPARE(yt.lastRequestedTier()->quality, QualityTier::Resolution720);
+    QCOMPARE(yt.startedDownloads(), 4);
+    QCOMPARE(model.failedTaskKeys().size(), 1);
+    actions.request("remove", dedupeKey(a));
+    actions.confirm(true);
+    QVERIFY(model.failedTaskKeys().isEmpty());
+    QCOMPARE(model.queueCount(), 2);
+}
+
+void TstEntryList::cancelConfirmationProtectsTheTasksAndTheirFiles()
+{
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    YtDlpAdapter adapter(QStringLiteral(OCTOGRAB_FAKEYTDLP_DIR "/fakeytdlp.exe"), {}, temp.path());
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "hang");
+    ApplicationService service{MediaLibrary{temp.filePath("library")}};
+    service.setMaxConcurrentDownloads(1);
+    service.addAdapter(&adapter);
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    model.setPauseCapableBackends({BackendId::YtDlp});
+    QueueActions actions(model, service);
+    connect(&service, &ApplicationService::downloadsAccepted, &model,
+            [&](const auto &requests) { model.markQueuedFor(requests); });
+    connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
+    connect(&service, &ApplicationService::downloadCancelled, &model, &EntryListModel::applyCancelled);
+    QSignalSpy confirmation(&actions, &QueueActions::confirmationRequested);
+    QSignalSpy started(&service, &ApplicationService::downloadStarted);
+    QSignalSpy progress(&service, &ApplicationService::downloadProgressed);
+    const auto a = entry("abcdefghijk", "A");
+    const auto b = entry("bcdefghijkl", "B");
+    model.sync({{a}, {b}}, {});
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(service.downloadBatch({{a}, {b}}, {}).size(), 2);
+    QVERIFY(progress.wait(5000));
+    model.setAllVisibleSelected(true);
+    const auto part = temp.filePath("abcdefghijk.mp4.part");
+    const auto bytes = QFileInfo(part).size();
+    QVERIFY(bytes > 0);
+    actions.request("cancel", {});
+    QCOMPARE(confirmation.size(), 1);
+    QVERIFY(confirmation.first().last().toString().contains(formatBytes(bytes)));
+    actions.confirm(false);
+    QCOMPARE(service.activeDownloads().size(), 2);
+    QCOMPARE(QFileInfo(part).size(), bytes);
+    QCOMPARE(model.selectedCount(), 2);
+    actions.request("cancel", {});
+    actions.confirm(true);
+    QCOMPARE(started.size(), 1);
+    QCOMPARE(model.queueCount(), 0);
+    QVERIFY(service.activeDownloads().isEmpty());
+    QTRY_VERIFY(!QFileInfo::exists(part));
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+}
+
+void TstEntryList::queueActionsCountApplicableTasksAndExplainSkips()
+{
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    model.setPauseCapableBackends({BackendId::YtDlp});
+    const auto a = entry("a", "A");
+    const auto b = entry("b", "B");
+    const auto c = entry("c", "C");
+    const auto d = entry("d", "D");
+    model.sync({{a}, {b}, {c}, {d}}, {});
+    model.markQueuedFor({{a}, {b}, {c}, {d}});
+    model.applyStarted(kPlatform, "a", {BackendId::YtDlp});
+    model.applyStarted(kPlatform, "b", {BackendId::Dtk});
+    model.applyFailure({kPlatform, "c", "失败"});
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(model.queueCounts().value("pause").toInt(), 2);
+    QCOMPARE(model.queueCounts().value("retry").toInt(), 1);
+    model.setAllVisibleSelected(true);
+    auto plan = model.queuePlan("cancel");
+    QCOMPARE(plan.targets.size(), 2);
+    // 先操作未派发的任务，避免取消在途任务腾出名额时抢跑。
+    QCOMPARE(plan.targets.first().request.entry.contentId, "d");
+    QCOMPARE(plan.skipped.size(), 2);
+    QVERIFY(plan.skipped.keys().join(" ").contains("后端"));
+    model.selectQueueRow(1, false, false);
+    QCOMPARE(model.queuePlan("pause").targets.size(), 1);
+    QCOMPARE(model.queuePlan("remove").targets.first().request.entry.contentId, "c");
+    model.removeFailedTasks({dedupeKey(c), dedupeKey(a)});
+    QCOMPARE(model.queueCount(), 3);
+    QVERIFY(!model.queueNeedsAttention());
+    model.setWaitingOrder({dedupeKey(d)});
+    QCOMPARE(model.queuePlan("cancel").targets.size(), 1);
+}
+
+void TstEntryList::queueSelectionOnlyIncludesVisibleTasks()
+{
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    const auto a = entry("a", "A");
+    const auto b = entry("b", "B");
+    const auto c = entry("c", "C");
+    model.sync({{a}, {b}, {c}}, {});
+    model.markQueuedFor({{a}, {b}, {c}});
+    model.applyPaused(kPlatform, "c");
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(model.selectedCount(), 0);
+    QCOMPARE(model.rowCount(), 5);
+    model.selectQueueRow(1, true, false);
+    model.selectQueueRow(4, true, true);
+    QCOMPARE(model.selectedCount(), 3);
+    model.toggleGroup(0);
+    QCOMPARE(model.selectedCount(), 1);
+    model.setAllVisibleSelected(true);
+    QCOMPARE(model.selectedCount(), 1);
+    model.toggleGroup(0);
+    model.setAllVisibleSelected(true);
+    model.setSearchText("B");
+    QCOMPARE(model.selectedCount(), 1);
+    model.setSearchText({});
+    QCOMPARE(model.selectedCount(), 1);
+    model.setQueueFilter(3);
+    QCOMPARE(model.selectedCount(), 0);
+    model.setAllVisibleSelected(true);
+    QCOMPARE(model.selectedCount(), 1);
+    model.setCategory(EntryListModel::Category::All);
+    QCOMPARE(model.selectedCount(), 0);
+    model.applyCancelled(kPlatform, "a");
+    QCOMPARE(model.queueCount(), 2);
 }
 
 void TstEntryList::queueSectionsFollowStateAcrossCollapseSearchAndSort()

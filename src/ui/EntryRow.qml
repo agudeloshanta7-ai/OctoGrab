@@ -73,6 +73,7 @@ Item {
     // 票 04：用户在出处那一格换选了后端。递下标而不是后端名——名字是显示用的，认后端靠 id。
     signal backendChoiceSelected(int choice)
     signal selectionToggled(bool selected)
+    signal queueSelectionToggled(bool selected, bool extend)
 
     readonly property bool queued: downloadState === "queued"
     readonly property bool downloading: downloadState === "downloading"
@@ -117,6 +118,12 @@ Item {
         visible: row.failed
     }
 
+    Rectangle {
+        anchors.fill: parent
+        visible: row.queueMode && row.selected
+        color: Theme.accentMuted
+    }
+
     // 悬停底色。ui.md 专门为条目行立了 row.hover，不借按钮的 invisible-bg。
     Rectangle {
         anchors.fill: parent
@@ -145,6 +152,7 @@ Item {
     // 不可勾的行整块不出现，但占位还在：行的左边界不会随行的状态左右跳。
     CheckBox {
         id: selectionBox
+        objectName: "selectTask"
 
         anchors.left: parent.left
         anchors.leftMargin: Theme.space2
@@ -152,8 +160,16 @@ Item {
         visible: row.selectable
         checked: row.selected
         // 未勾选时只留白占位，悬停或键盘聚焦才把方块放出来。
-        indicatorRevealed: checked || hovered || activeFocus
-        onClicked: row.selectionToggled(checked)
+        indicatorRevealed: row.queueMode || checked || hovered || activeFocus
+        onClicked: row.queueMode ? row.queueSelectionToggled(checked, false) : row.selectionToggled(checked)
+        MouseArea {
+            anchors.fill: parent
+            enabled: row.queueMode
+            onClicked: mouse => {
+                selectionBox.forceActiveFocus()
+                row.queueSelectionToggled(!row.selected, !!(mouse.modifiers & Qt.ShiftModifier))
+            }
+        }
     }
 
     Thumbnail {
@@ -162,7 +178,7 @@ Item {
         // 勾选框的占位是固定的一段（命中区 24 + 左间距 8），不可勾的行也留着：
         // 两种行的缩略图与文字列起点必须一致，否则「已处理」与「待下载」混在一起时左右晃。
         anchors.left: parent.left
-        anchors.leftMargin: row.queueMode ? Theme.space4 : Theme.space4 + Theme.hitAreaIcon + Theme.space2
+        anchors.leftMargin: Theme.space4 + Theme.hitAreaIcon + Theme.space2
         anchors.verticalCenter: summary.verticalCenter
         source: row.thumbnailSource
         durationText: row.durationText
@@ -270,7 +286,7 @@ Item {
 
             glyph: Theme.iconPause
             text: qsTr("暂停")
-            visible: row.downloading
+            visible: row.downloading || (row.queueMode && row.queued)
             interactive: row.pauseSupported
             hint: interactive ? qsTr("暂停下载") : qsTr("此后端不支持断点续传")
             anchors.verticalCenter: parent.verticalCenter
@@ -282,7 +298,7 @@ Item {
 
             glyph: Theme.iconCancel
             text: qsTr("取消下载")
-            visible: row.downloading || row.paused
+            visible: row.downloading || row.paused || (row.queueMode && row.queued)
             interactive: row.pauseSupported
             hint: interactive ? qsTr("取消下载") : qsTr("此后端暂不支持取消")
             anchors.verticalCenter: parent.verticalCenter

@@ -115,7 +115,8 @@ private slots:
     void cancelDiscardsEveryStagedFileOfTheContent();
     void resumeRerunsTheSameCommandAndCompletes();
     void pauseDuringMergeSelfHealsOnResume();
-    void cancelWithoutRunningProcessStillDiscardsFiles();
+    void cancellationWithoutOwnershipPreservesFiles();
+    void cleanupEstimateExcludesUnrelatedAndCompleteFiles();
     void redownloadRightAfterCancelKeepsItsOwnFiles();
 };
 
@@ -1251,8 +1252,38 @@ void TstYtDlpAdapter::pauseDuringMergeSelfHealsOnResume()
     QVERIFY(!QFileInfo::exists(staging.filePath(entry.contentId + QStringLiteral(".f139.m4a"))));
 }
 
-// 已暂停的那条再取消：没有在飞进程，只删文件——不崩、不发事件。
-void TstYtDlpAdapter::cancelWithoutRunningProcessStillDiscardsFiles()
+// 已暂停的任务可以清理，完整文件与不属于本任务的文件原样保留。
+void TstYtDlpAdapter::cleanupEstimateExcludesUnrelatedAndCompleteFiles()
+{
+    QTemporaryDir staging;
+    QVERIFY(staging.isValid());
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, staging.path());
+    const auto item = pauseCandidate("cleanup1234");
+    const auto id = item.contentId;
+    const QStringList keep{id + ".mp4", id + ".notes", id + ".other.mp4.part",
+                           id + "0.mp4.part", id + ".bak.srt"};
+    for (const QString &name : keep) {
+        QFile file(staging.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("keep");
+    }
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "hang");
+    QSignalSpy progress(&adapter, &BackendAdapter::downloadProgressed);
+    adapter.download(item, {});
+    QVERIFY(progress.wait(5000));
+    adapter.cancelDownload(item.platform, id, false);
+    QTest::qWait(200);
+    const QFileInfo part(staging.filePath(id + ".mp4.part"));
+    QVERIFY(part.size() > 0);
+    QCOMPARE(adapter.discardableBytes(item.platform, id), part.size());
+    QCOMPARE(adapter.discardableBytes("Other", id), 0);
+    adapter.cancelDownload(item.platform, id, true);
+    QTRY_VERIFY(!QFileInfo::exists(part.filePath()));
+    for (const QString &name : keep)
+        QVERIFY2(QFileInfo::exists(staging.filePath(name)), qPrintable(name));
+}
+
+void TstYtDlpAdapter::cancellationWithoutOwnershipPreservesFiles()
 {
     QTemporaryDir staging;
     QVERIFY(staging.isValid());
@@ -1270,7 +1301,7 @@ void TstYtDlpAdapter::cancelWithoutRunningProcessStillDiscardsFiles()
     QTest::qWait(100);
     QCOMPARE(failed.count(), 0);
     QCOMPARE(completed.count(), 0);
-    QVERIFY(!QFileInfo::exists(part.fileName()));
+    QVERIFY(QFileInfo::exists(part.fileName()));
 }
 
 // 取消后立刻重下：退避删旧文件的定时器不许误删新下载的文件（代际守卫）。

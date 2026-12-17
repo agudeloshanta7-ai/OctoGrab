@@ -224,8 +224,14 @@ AppSession::AppSession(QObject *parent)
       m_batchModel(this),
       m_backendCards(this)
 {
-    // 主列表不再有任何可勾的行（票 18，ADR-0011）：库不可勾、在飞不可勾、批次在解析窗。
+    // 解析窗的默认勾选不用于主列表，队列单独管理多选。
     m_model.setSelectionEnabled(false);
+    connect(&m_queueActions, &QueueActions::reported, this, [this](const QString &summary) {
+        setNotice(summary, QStringLiteral("accent"));
+    });
+    connect(&m_queueActions, &QueueActions::failedTasksRemoved, this, [this](const QSet<QString> &keys) {
+        m_taken.removeIf([&](const RoutedEntry &row) { return keys.contains(dedupeKey(row.entry)); });
+    });
     m_service.addAdapter(&m_adapter);
     // 没配目录也照样注册：路由默认表说抖音走 douyin-downloader，那是用户政策（spec 明写不得
     // 在实现中偷偷改回）。不注册等于把这条政策悄悄废掉，注册了则是一次可读的失败加一次回退。
@@ -1089,12 +1095,6 @@ bool AppSession::resumeDownload(int row)
     if (restart)
         setNotice(QStringLiteral("无法确认视频内容未变，已从头下载。"));
     return true;
-}
-
-bool AppSession::cancelDownload(int row)
-{
-    const auto entry = m_model.entryAt(row);
-    return entry && m_service.cancelDownload(entry->platform, entry->contentId);
 }
 
 void AppSession::toggleSelected(int row, bool selected)

@@ -37,6 +37,7 @@ public:
     //（探针 09 实测 Resuming download at byte N），所以机制是杀进程 + 同参重启，
     // 不用挂起（占并发名额、长暂停可能断连、不冻 ffmpeg 合并子进程、Windows 专属）。
     bool canPauseDownloads() const override;
+    qint64 discardableBytes(const QString &platform, const QString &contentId) const override;
     void cancelDownload(const QString &platform,
                         const QString &contentId,
                         bool discardStagedFiles) override;
@@ -58,9 +59,8 @@ private:
     // 建好进程、填上程序与参数，但不 start()：调用方连完信号再启动，
     // 因为 FailedToStart 可能是同步发出的，先启动后连接就会漏掉它。
     QProcess *prepareProcess(const QStringList &arguments);
-    // 删净这条内容在临时区的全部文件（取消用，命名约定 %(id)s 开头）。
-    // 返回是否还有剩（被锁删不掉的），供退避重试判断。
-    bool removeStagedFilesFor(const QString &contentId);
+    QStringList discardableFiles(const QString &key) const;
+    bool removeStagedFilesFor(const QString &key);
     // 取消后的删净退避重试（Windows 句柄释放比进程退出通知晚）：200ms 首发、
     // 800ms 步进退避共五轮，删净即停；代际不符（取消后已重下）即弃。
     void scheduleDiscard(const QString &key, int attempt, int revision);
@@ -76,6 +76,9 @@ private:
     QHash<QString, QProcess *> m_downloadProcesses;
     // 删净代际（票 09）：每次 download() 递增；退避清理认代际，取消后重下的新 .part 不被误删。
     QHash<QString, int> m_discardRevision;
+    // 临时区文件名没有平台字段。不同任务共用前缀时放弃清理。
+    QHash<QString, QString> m_stagingOwners;
+    QHash<QString, QStringList> m_preexisting;
 };
 
 } // namespace octograb

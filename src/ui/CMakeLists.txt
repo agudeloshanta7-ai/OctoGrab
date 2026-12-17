@@ -55,6 +55,7 @@ qt_add_qml_module(octograb_ui
         EntryRow.qml
         MainEntryRow.qml
         DownloadQueue.qml
+        QueueDiscardDialog.qml
         EmptyState.qml
         SelectionBar.qml
         TierSelect.qml

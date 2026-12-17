@@ -22,6 +22,7 @@
 
 #include "backendstatusmodel.h"
 #include "entrylistmodel.h"
+#include "queueactions.h"
 
 class QProcess;
 
@@ -35,6 +36,7 @@ class AppSession : public QObject
     QML_ELEMENT
 
     Q_PROPERTY(QAbstractItemModel *entries READ entries CONSTANT)
+    Q_PROPERTY(QObject *queueActions READ queueActions CONSTANT)
     // 解析窗的批次模型（票 18，ADR-0011）：批次只住窗口，主列表回归「库 + 在飞下载」。
     Q_PROPERTY(QAbstractItemModel *batchEntries READ batchEntries CONSTANT)
     Q_PROPERTY(bool resolving READ resolving NOTIFY resolvingChanged)
@@ -364,7 +366,7 @@ public:
     Q_INVOKABLE bool pauseDownload(int row);
     Q_INVOKABLE bool restartOnResume(int row) const;
     Q_INVOKABLE bool resumeDownload(int row);
-    Q_INVOKABLE bool cancelDownload(int row);
+    QObject *queueActions() { return &m_queueActions; }
 
     // 批量（票 05，票 18 移进解析窗）：勾选、全选与「下载所选」，全作用于批次模型。
     // 档位与类型取的还是工具条上那两个下拉——批量不是另一套参数，是同一个选择用在一批上。
@@ -639,6 +641,7 @@ private:
     WeChatAdapter m_wechat;
     ApplicationService m_service;
     EntryListModel m_model;
+    QueueActions m_queueActions{m_model, m_service};
     // 解析窗的批次模型（票 18）：选择状态、退役标志那套机制原样复用，只是不收库行。
     EntryListModel m_batchModel;
     // 被下载领走或导入（v0.3 票 07）、还没入库的行（票 18）。它们离开批次、住主列表，走既有

@@ -151,6 +151,10 @@ target_compile_definitions(tst_douyinenvironment PRIVATE
 # 所以这个测试是无 GUI 的；两个 .cpp 直接编进来，跟 fakebackendadapter 同一个做法。
 qt_add_executable(tst_entrylist
     tst_entrylist.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/queueactions.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/queueactions.h
+    fakebackendadapter.cpp
+    fakebackendadapter.h
     ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.h
     ${CMAKE_SOURCE_DIR}/src/app/tierchoices.cpp
@@ -160,6 +164,10 @@ qt_add_executable(tst_entrylist
 )
 
 target_include_directories(tst_entrylist PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+add_dependencies(tst_entrylist fakeytdlp)
+target_compile_definitions(tst_entrylist PRIVATE
+    OCTOGRAB_FAKEYTDLP_DIR="$<TARGET_FILE_DIR:fakeytdlp>"
+)
 
 target_link_libraries(tst_entrylist PRIVATE
     Qt6::Test

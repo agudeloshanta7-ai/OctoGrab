@@ -28,12 +28,15 @@ EntryRow {
     backendChoiceIndex: model?.backendChoiceIndex ?? 0
     failureReason: model?.failureReason ?? ""
     pauseSupported: model?.pauseSupported ?? false
+    selectable: queueMode && (model?.selectable ?? false)
+    selected: queueMode && (model?.selected ?? false)
+    onQueueSelectionToggled: (value, extend) => session.entries.selectQueueRow(index, value, extend)
     restartOnResume: paused && session.restartOnResume(index)
     recoveryKey: failed ? session.webRecoveryKey(index) : ""
     onDownloadClicked: session.download(index)
     onPauseClicked: session.pauseDownload(index)
     onResumeClicked: session.resumeDownload(index)
-    onCancelClicked: session.cancelDownload(index)
+    onCancelClicked: session.queueActions.request("cancel", model.taskKey)
     onBackendChoiceSelected: choice => session.setBackendChoice(index, choice)
 
     readonly property var details: model?.taskDetails ?? ({})
@@ -83,6 +86,27 @@ EntryRow {
                 text: qsTr("复制脱敏错误")
                 enabled: row.failed && !!row.failureReason
                 onTriggered: row.session.copyTaskText(row.failureReason)
+            }
+            MenuItem {
+                objectName: "moveFirst"
+                visible: row.queueMode && row.queued
+                height: visible ? implicitHeight : 0
+                text: qsTr("移到最前")
+                onTriggered: row.session.queueActions.move(row.model.taskKey, "first")
+            }
+            MenuItem {
+                objectName: "moveLast"
+                visible: row.queueMode && row.queued
+                height: visible ? implicitHeight : 0
+                text: qsTr("移到最后")
+                onTriggered: row.session.queueActions.move(row.model.taskKey, "last")
+            }
+            MenuItem {
+                objectName: "removeFailed"
+                visible: row.failed
+                height: visible ? implicitHeight : 0
+                text: qsTr("移除失败任务")
+                onTriggered: row.session.queueActions.request("remove", row.model.taskKey)
             }
         }
     }

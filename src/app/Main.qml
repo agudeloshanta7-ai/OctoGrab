@@ -44,6 +44,11 @@ Window {
 
     readonly property bool inQueue: app.categoryIndex === 1
 
+    QueueDiscardDialog {
+        id: discardDialog
+        actions: app.queueActions
+    }
+
     // 解析窗（票 18，ADR-0011）：合集解析结果的唯一住所，非模态、关即藏。
     // 显隐 / 芯片 / 置前的状态机在 AppSession，这里只给它主窗口引用（打开时居中于它）。
     // 窗体对象常驻：藏只是 visible=false，批次视图的滚动等状态留在窗体里；
@@ -569,6 +574,7 @@ Window {
                 active: window.inQueue
                 sourceComponent: DownloadQueue {
                     session: app
+                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible
                     onRecoveryRequested: key => window.showWeb(app.webRecoveryUrl(key), key)
                 }
             }

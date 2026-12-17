@@ -42,6 +42,9 @@ class EntryListModel : public QAbstractListModel
     Q_PROPERTY(QStringList queueFilters READ queueFilters CONSTANT)
     Q_PROPERTY(int queueFilter READ queueFilter WRITE setQueueFilter NOTIFY queueFilterChanged)
     Q_PROPERTY(int queueResultCount READ queueResultCount NOTIFY selectionChanged)
+    Q_PROPERTY(int queueSelectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(bool queueAllSelected READ allVisibleSelected NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap queueCounts READ queueCounts NOTIFY selectionChanged)
 public:
     // 角色名就是 QML 里 model.xxx 的名字。文本类角色一律返回已排好的显示字符串
     // （"3:33"、"21.4 MB"、"2160p"），没有值时返回空串——界面按「缺字段整段省略」拼分隔符。
@@ -83,6 +86,7 @@ public:
         FormatTextRole,
         TaskDetailsRole,
         DetailsExpandedRole,
+        TaskKeyRole,
     };
 
     // downloadState 的八个取值。字符串而不是枚举：跨到 QML 那边枚举要注册类型，
@@ -125,7 +129,22 @@ public:
     QStringList queueFilters() const;
     int queueFilter() const { return m_queueFilter; }
     void setQueueFilter(int filter);
-    int queueResultCount() const { return m_filtered.size(); }
+    int queueResultCount() const { return m_queueResults; }
+    Q_INVOKABLE void selectQueueRow(int row, bool selected, bool extend);
+    struct QueueTarget {
+        DownloadRequest request;
+        qint64 order;
+        QString state;
+        bool started;
+    };
+    struct QueuePlan {
+        QList<QueueTarget> targets;
+        QMap<QString, int> skipped;
+    };
+    QueuePlan queuePlan(const QString &action, const QString &singleKey = {}) const;
+    QVariantMap queueCounts() const;
+    void removeFailedTasks(const QSet<QString> &keys);
+    void setWaitingOrder(const QStringList &keys);
 
     // 排序（v0.3 票 01，对齐 4KVD+ 的名称/日期排序）。**只作用于库段**：非库行在前、
     // 库行在后的分区不变（票 18「在飞在前」），在飞段恒首次出现序（重排它进度行会乱跳）；
@@ -162,9 +181,7 @@ public:
               bool includeLibraryRows = true,
               const QSet<QString> &unfinished = {});
 
-    // 这个模型提不提供勾选（票 18）。主列表的模型关掉：库不可勾、在飞不可勾、批次在窗口，
-    // 主列表于是没有任何可勾的行，SelectionBar 也不再出现在主窗口。状态机不受它影响——
-    // 排队 / 下载中 / 失败的迁移照旧，markQueuedFor 也不依赖勾选。构造后、sync 前设一次。
+    // 设置解析批次的勾选。主列表关闭它，下载队列独立提供默认不选的任务勾选。
     void setSelectionEnabled(bool enabled);
 
     // 过滤条件，两者叠加：先按分类筛，再按搜索词筛。搜索按标题与作者，大小写不算。
@@ -180,7 +197,7 @@ public:
     // percent 0–99 画进度条；-1 = 探不到时长，只显「转换中…」不显百分比。
     void applyConversionQueued(const QString &platform, const QString &contentId);
     void applyConversionProgress(const QString &platform, const QString &contentId, int percent);
-    // 暂停/恢复/取消三态（v0.3 票 09）：暂停冻结进度清速度（只认下载中的行）；
+    // 暂停/恢复/取消三态：等待中和下载中都可暂停，冻结进度清速度；
     // 恢复回排队态（重新入队等名额，进度事件到了才提成下载中）；取消回未下载态
     //（不标红、不写失败原因——取消不是失败）。库行一律不收（迟到事件不动既成事实）。
     void applyPaused(const QString &platform, const QString &contentId);
@@ -212,7 +229,7 @@ public:
     // 永远是全部勾选行，不只是看得见的那些。全选 / 全不选作用于当前可见的行——
     // 用户看到的是哪一批，那一颗勾选框管的就是哪一批。
     void setSelected(int row, bool selected);
-    void setAllVisibleSelected(bool selected);
+    Q_INVOKABLE void setAllVisibleSelected(bool selected);
     // 反选（票 14）：作用域与全选同一个——当前可见的可勾行。库条目、排队与下载中的行
     // 本就不可勾，反选不会给它们勾上；被分类或搜索藏起来的勾选原样留着（跨过滤保留）。
     void invertVisibleSelection();
@@ -317,11 +334,13 @@ private:
     // 队列标题不占任务的位置。m_visible 中负值 -n 指向第 n 个分区的标题。
     QHash<int, Row> m_queueHeaders;
     int m_queueFilter = 0;
+    int m_queueResults = 0;
+    QString m_queueAnchor;
     qint64 m_lastQueueOrder = 0;
     // 暴露给界面的行，值是 m_rows 的下标。被过滤掉的行仍然留在 m_rows 里：
     // 它的进度事件还在来，换个分类回来时状态得是对的。
     QList<int> m_visible;
-    // 折叠只影响显示，整组和全选仍作用于搜索命中的项。
+    // 解析窗包括折叠的搜索命中项，下载队列只包括展开的任务。
     QList<int> m_filtered;
     Category m_category = Category::All;
     SortOrder m_sortOrder = SortOrder::Default;

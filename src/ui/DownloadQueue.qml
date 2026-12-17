@@ -6,7 +6,16 @@ Item {
     id: queue
     required property var session
     readonly property var entries: session.entries
+    property bool shortcutsEnabled: true
+    readonly property int selected: entries.queueSelectedCount
+    readonly property var counts: entries.queueCounts
     signal recoveryRequested(string key)
+
+    Shortcut {
+        sequence: "Ctrl+A"
+        enabled: queue.visible && queue.shortcutsEnabled
+        onActivated: queue.entries.setAllVisibleSelected(true)
+    }
 
     TabBar {
         id: filters
@@ -28,10 +37,44 @@ Item {
         }
     }
 
+    component ActionButton: Button {
+        required property string command
+        required property string label
+        readonly property int affected: queue.counts[command] ?? 0
+        objectName: "bulk" + command.charAt(0).toUpperCase() + command.slice(1)
+        text: label + " " + affected
+        role: Button.Ghost
+        horizontalPadding: Theme.space2
+        enabled: affected > 0
+        onClicked: queue.session.queueActions.request(command, "")
+    }
+
+    Flow {
+        id: actions
+        anchors.top: filters.bottom
+        anchors.topMargin: Theme.space1
+        x: Theme.space2
+        width: parent.width - x * 2
+        spacing: Theme.space1
+        CheckBox {
+            objectName: "selectQueue"
+            text: queue.selected ? qsTr("已选 %1").arg(queue.selected) : qsTr("全选")
+            checkState: queue.entries.queueAllSelected ? Qt.Checked
+                        : queue.selected ? Qt.PartiallyChecked : Qt.Unchecked
+            nextCheckState: () => checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked
+            onClicked: queue.entries.setAllVisibleSelected(checked)
+        }
+        ActionButton { command: "pause"; label: queue.selected ? qsTr("暂停") : qsTr("全部暂停") }
+        ActionButton { command: "resume"; label: queue.selected ? qsTr("恢复") : qsTr("全部继续") }
+        ActionButton { command: "retry"; label: queue.selected ? qsTr("重试") : qsTr("重试全部失败项") }
+        ActionButton { command: "cancel"; label: qsTr("取消"); visible: queue.selected > 0 }
+        ActionButton { command: "remove"; label: qsTr("移除"); visible: queue.selected > 0 }
+    }
+
     ListView {
         id: list
         objectName: "queueList"
-        anchors.top: filters.bottom
+        anchors.top: actions.bottom
         anchors.topMargin: Theme.space1
         anchors.bottom: parent.bottom
         width: parent.width
@@ -72,6 +115,7 @@ Item {
             id: delegate
             required property int index
             required property var model
+            readonly property string waitingKey: model?.downloadState === "queued" ? model.taskKey : ""
             width: list.width
             sourceComponent: model.groupHeader ? heading : task
 
@@ -134,6 +178,67 @@ Item {
                     onRecoveryClicked: key => queue.recoveryRequested(key)
                 }
             }
+        }
+    }
+
+    // 从等待行的缩略图或标题拖到另一行。列表滚动或刷新时只传任务键。
+    MouseArea {
+        id: dragArea
+        anchors.fill: list
+        preventStealing: true
+        property string sourceKey
+        property real startY
+        property bool moving: pressed && Math.abs(mouseY - startY) >= Qt.styleHints.startDragDistance
+        property var destination: null
+        cursorShape: moving ? Qt.ClosedHandCursor : Qt.ArrowCursor
+        function at(x, y) {
+            return list.itemAt(x + list.contentX, y + list.contentY)
+        }
+        function updateTarget() {
+            const item = at(mouseX, mouseY)
+            destination = item?.waitingKey && item.waitingKey !== sourceKey ? item : null
+        }
+        onPressed: mouse => {
+            const item = at(mouse.x, mouse.y)
+            if (!item?.waitingKey || mouse.x < Theme.space4 + Theme.hitAreaIcon + Theme.space2
+                    || mouse.x > width - 240 || mouse.y + list.contentY - item.y > item.item.summaryHeight) {
+                mouse.accepted = false
+                return
+            }
+            startY = mouse.y
+            sourceKey = item.waitingKey
+        }
+        onPositionChanged: if (pressed) updateTarget()
+        onCanceled: destination = null
+        onReleased: mouse => {
+            const item = at(mouse.x, mouse.y)
+            destination = null
+            if (!item?.waitingKey)
+                return
+            if (item.waitingKey === sourceKey)
+                queue.entries.selectQueueRow(item.index, !item.model.selected, !!(mouse.modifiers & Qt.ShiftModifier))
+            else if (Math.abs(mouse.y - startY) >= Qt.styleHints.startDragDistance)
+                queue.session.queueActions.move(sourceKey, item.waitingKey)
+        }
+        Timer {
+            interval: 32
+            repeat: true
+            running: dragArea.moving && (dragArea.mouseY < Theme.space4
+                                         || dragArea.mouseY > list.height - Theme.space4)
+            onTriggered: {
+                const step = dragArea.mouseY < Theme.space4 ? -Theme.space3 : Theme.space3
+                list.contentY = Math.max(list.originY, Math.min(list.originY + list.contentHeight - list.height,
+                                                               list.contentY + step))
+                dragArea.updateTarget()
+            }
+        }
+        Rectangle {
+            visible: dragArea.moving && !!dragArea.destination
+            width: parent.width
+            height: Theme.borderWidth * 2
+            color: Theme.accentEmphasis
+            y: !visible ? 0 : dragArea.destination.y - list.contentY
+               + (dragArea.mouseY > dragArea.startY ? dragArea.destination.height - height : 0)
         }
     }
 

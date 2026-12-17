@@ -144,22 +144,17 @@ public:
     // 媒体文件与 sidecar 一起移除；删不掉时返回 false，条目留在库里。
     bool removeFromLibrary(const QString &libraryPath);
 
-    // ---- 行内暂停 / 恢复 / 取消（v0.3 票 09，只 yt-dlp 路成立）----
-    //
-    // 机制 = 杀+重启（定案 2）：暂停杀进程留 .part、让出并发名额；恢复同参重新入队，
-    // yt-dlp 原生 --continue 续传。三个动作都只作用于声明了 canPauseDownloads 的后端
-    //（douyin 杀进程 = 整批取消、微信没有逐条进程、dtk 是服务端下载，三路灰掉）。
-    // 暂停是会话态（定案 3）：重启即散，.part 留临时区无害，零新增持久化。
-    //
-    // 暂停一条在飞的下载：杀进程（留半截产物）+ 尝试停进暂停账 + 让出名额泵队列。
-    // 不在飞、或后端不支持时返回 false，什么都不动。
+    // 未派发时直接操作队列。在飞时要求后端支持停止，暂停保留临时文件并让出名额。
     bool pauseDownload(const QString &platform, const QString &contentId);
     // 恢复一条已暂停的下载：同参重新入队等名额（定案 7，尊重并发上限，不立即起进程），
     // 派发承诺（档位/格式/钉死/字幕/音频格式）原样继承。续传失败走既有失败态。
     bool resumeDownload(const QString &platform, const QString &contentId);
-    // 取消一条在飞或已暂停的下载：杀进程 + 删净半截产物，行回未下载态（定案 5，
-    // 取消不是失败：不标红、不写失败原因）。不确认（非破坏性，可重下）。
+    // 调用方先确认进度损失。取消不记为失败。
     bool cancelDownload(const QString &platform, const QString &contentId);
+    // 目标是另一个等待任务的键或 first/last。返回实际派发顺序，任一任务已离队则拒绝。
+    QStringList moveQueued(const QString &key, const QString &destination);
+    qint64 discardableBytes(const MediaEntry &entry) const;
+    void forgetFailedTasks(const QList<MediaEntry> &entries);
 
     // ---- 导出 / 导入下载列表（v0.3 票 07，对齐 4KVD+）----
     //
@@ -226,6 +221,7 @@ private:
         BackendAdapter *adapter;
         MediaEntry entry;
         TaskOptions options;
+        bool started = false;
     };
 
     // 一次 run 的入库账（票 22）：产物可能先经转换再入库，载体行退役与通知要等
@@ -278,6 +274,7 @@ private:
     bool dropResolvedEntry(const QString &platform, const QString &contentId);
     // 把队列里的条目补进空出来的名额，直到名额用完或队列空。
     void pumpQueue();
+    void discardProgress(const MediaEntry &entry);
     // 对库索引里所有缺图的库行入队抽首帧（票 20）。顺序跟库索引一致（最近入库在前）；
     // ffmpeg 缺失时队列什么都不收，等于这一步没发生。
     void backfillThumbnails();
@@ -333,7 +330,7 @@ private:
     // 磁盘与内存也扛不住。同时在飞的上限可配（setMaxConcurrentDownloads），默认 3——
     // 桌面下载器的通行值（对标的 4K Video Downloader+ 同款默认）。
     QList<Attempt> m_queued;
-    // 已暂停的尝试（v0.3 票 09）：进程已杀、.part 在临时区，恢复就是把它重新入队。
+    // 已暂停的尝试：未派发或已停止进程，恢复时原参重新入队。
     // 会话态：不持久化，重启即散（定案 3）。
     QList<Attempt> m_paused;
     bool m_pumping = false;

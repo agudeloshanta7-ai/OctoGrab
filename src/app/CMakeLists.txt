@@ -32,6 +32,8 @@ target_sources(octograb PRIVATE
     backendstatusmodel.cpp
     entrylistmodel.h
     entrylistmodel.cpp
+    queueactions.h
+    queueactions.cpp
     fontsetup.h
     fontsetup.cpp
     tierchoices.h

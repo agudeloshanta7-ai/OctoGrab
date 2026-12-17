@@ -18,6 +18,14 @@ TestCase {
             color: Theme.canvasDefault
             property QueueFixture entries: QueueFixture {}
             property int paused: -1
+            property QtObject queueActions: QtObject {
+                property string requested
+                property string moved
+                signal confirmationRequested(string action, string message)
+                function confirm(accepted) { requested = accepted ? "yes" : "no" }
+                function request(action, key) { requested = action + "/" + key }
+                function move(key, destination) { moved = key + "/" + destination }
+            }
             property string copied
             property string libraryDirectory: "D:/Videos/新库"
             property string opened
@@ -25,6 +33,8 @@ TestCase {
             function openLibraryDirectory() { opened = libraryDirectory }
             function setLibraryDirectory(path, fromSettings) { libraryDirectory = path }
             property alias change: change
+            property alias discard: discard
+            QueueDiscardDialog { id: discard; actions: host.queueActions }
             LibraryChangeDialog { id: change; session: host }
             property alias drawer: drawer
             function pauseDownload(index) { paused = index }
@@ -46,6 +56,50 @@ TestCase {
                 panel: Rectangle { color: Theme.canvasSubtle }
             }
         }
+    }
+
+    function test_confirmDiscard() {
+        const host = createTemporaryObject(fixture, test)
+        host.queueActions.confirmationRequested("cancel", "将取消 2 项，预计释放 8 KB。")
+        tryVerify(() => host.discard.opened)
+        mouseClick(findChild(host.contentItem, "keepTasks"))
+        tryCompare(host.queueActions, "requested", "no")
+        tryVerify(() => !host.discard.visible)
+        host.queueActions.confirmationRequested("remove", "将移除 1 项。")
+        tryVerify(() => host.discard.opened)
+        mouseClick(findChild(host.contentItem, "discardTasks"))
+        tryCompare(host.queueActions, "requested", "yes")
+        host.close()
+    }
+
+    function test_multiSelect() {
+        failOnWarning(/.*(TypeError|ReferenceError|Unable to assign|Binding loop).*/)
+        const host = createTemporaryObject(fixture, test)
+        host.entries.populate(10)
+        const list = findChild(host.contentItem, "queueList")
+        host.entries.queueFilter = 2
+        tryCompare(list, "count", 7)
+        tryVerify(() => !!list.itemAtIndex(3))
+        const pause = findChild(host.contentItem, "bulkPause")
+        verify(!!pause)
+        verify(pause.text.includes("全部暂停") && pause.text.includes("7"))
+        const one = findChild(list.itemAtIndex(1), "selectTask")
+        const three = findChild(list.itemAtIndex(3), "selectTask")
+        mouseClick(one)
+        mouseClick(three, 10, 10, Qt.LeftButton, Qt.ShiftModifier)
+        compare(host.entries.queueSelectedCount, 3)
+        verify(pause.text.includes("3"))
+        mouseClick(pause)
+        compare(host.queueActions.requested, "pause/")
+        host.requestActivate()
+        tryVerify(() => host.active)
+        keyClick(Qt.Key_A, Qt.ControlModifier)
+        tryCompare(host.entries, "queueSelectedCount", 6)
+        mouseClick(findChild(host.contentItem, "selectQueue"))
+        compare(host.entries.queueSelectedCount, 0)
+        mouseDrag(list.itemAtIndex(1), 85, 35, 0, 152, Qt.LeftButton)
+        tryCompare(host.queueActions, "moved", "YouTube\n4/YouTube\n6")
+        host.close()
     }
 
     function test_libraryChange() {

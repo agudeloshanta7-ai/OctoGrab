@@ -44,8 +44,10 @@ public:
         setPauseCapableBackends({BackendId::YtDlp});
         sync(rows, {});
         markQueuedFor(requests, {ContainerFormat::Mp4});
+        applyStarted("YouTube", "0", {BackendId::YtDlp, true});
         applyProgress({"YouTube", "0", 42, 100, 2097152., 64});
         applyConversionProgress("YouTube", "1", 35);
+        applyStarted("YouTube", "2", {BackendId::YtDlp, true});
         applyProgress({"YouTube", "2", 24, 100});
         applyPaused("YouTube", "2");
         applyFailure({"YouTube", "3", "请登录后重试。 Cookie: sid=secret"});

@@ -238,7 +238,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
 
                 if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl)) {
                     // 回退占用的是同一个名额：它还是这一条的同一次下载，不额外排队。
-                    m_running.append(Attempt{fallback, attempt->entry, attempt->options});
+                    m_running.append(Attempt{fallback, attempt->entry, attempt->options, true});
                     emit downloadStarted(failure.platform, failure.contentId,
                                          fallback->provenanceFor(failure.platform));
                     fallback->download(attempt->entry, attempt->options.tier);
@@ -882,8 +882,61 @@ bool ApplicationService::removeFromLibrary(const QString &libraryPath)
     return true;
 }
 
+qint64 ApplicationService::discardableBytes(const MediaEntry &entry) const
+{
+    qint64 total = 0;
+    for (const auto *adapter : m_adapters)
+        total += adapter->discardableBytes(entry.platform, entry.contentId);
+    return total;
+}
+
+void ApplicationService::discardProgress(const MediaEntry &entry)
+{
+    for (auto *adapter : std::as_const(m_adapters)) {
+        if (adapter->discardableBytes(entry.platform, entry.contentId) > 0)
+            adapter->cancelDownload(entry.platform, entry.contentId, true);
+    }
+}
+
+void ApplicationService::forgetFailedTasks(const QList<MediaEntry> &entries)
+{
+    const auto busy = activeDownloads();
+    bool changed = false;
+    for (const auto &entry : entries) {
+        const auto key = dedupeKey(entry);
+        if (busy.contains(key))
+            continue;
+        discardProgress(entry);
+        if (m_submittedKeys.remove(key))
+            changed |= dropResolvedEntry(entry.platform, entry.contentId);
+    }
+    if (changed)
+        emit resolvedEntriesChanged();
+}
+
+QStringList ApplicationService::moveQueued(const QString &key, const QString &destination)
+{
+    QStringList order;
+    for (const Attempt &task : std::as_const(m_queued))
+        order.append(dedupeKey(task.entry));
+    const auto from = order.indexOf(key);
+    const auto to = destination == "first" ? 0 : destination == "last" ? order.size() - 1
+                                                                        : order.indexOf(destination);
+    if (from < 0 || to < 0)
+        return {};
+    m_queued.move(from, to);
+    order.move(from, to);
+    return order;
+}
+
 bool ApplicationService::pauseDownload(const QString &platform, const QString &contentId)
 {
+    if (auto queued = takeAttempt(m_queued, platform, contentId)) {
+        m_paused.append(std::move(*queued));
+        emit downloadPaused(platform, contentId);
+        emit activeDownloadsChanged();
+        return true;
+    }
     const auto attempt = peekAttempt(m_running, platform, contentId);
     if (attempt == m_running.end() || !attempt->adapter->canPauseDownloads())
         return false;
@@ -926,11 +979,15 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         pumpQueue();
         return true;
     }
-    auto paused = takeAttempt(m_paused, platform, contentId);
-    if (!paused)
+    auto stopped = takeAttempt(m_queued, platform, contentId);
+    if (!stopped)
+        stopped = takeAttempt(m_paused, platform, contentId);
+    if (!stopped)
         return false;
-    // 没有在飞进程：适配器只删净临时区的半截产物。
-    paused->adapter->cancelDownload(platform, contentId, true);
+    if (stopped->started)
+        stopped->adapter->cancelDownload(platform, contentId, true);
+    else if (stopped->options.retries > 0)
+        discardProgress(stopped->entry);
     emit downloadCancelled(platform, contentId);
     emit activeDownloadsChanged();
     return true;
@@ -1047,7 +1104,8 @@ void ApplicationService::pumpQueue()
         return;
     QScopedValueRollback<bool> pumping(m_pumping, true);
     while (m_running.size() < m_maxConcurrentDownloads && !m_queued.isEmpty()) {
-        const Attempt next = m_queued.takeFirst();
+        Attempt next = m_queued.takeFirst();
+        next.started = true;
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。
         m_running.append(next);

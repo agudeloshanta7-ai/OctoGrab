@@ -279,14 +279,29 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         return;
     }
 
+    static const QRegularExpression invalidId(QStringLiteral(R"([\\/:*?"<>|\r\n])"));
+    if (entry.contentId.isEmpty() || entry.contentId.contains(invalidId)) {
+        emit downloadFailed({entry.platform, entry.contentId, kReasonProductMissing});
+        return;
+    }
+    const QString key = dedupeKey(entry);
+    const QString prefix = entry.contentId.toCaseFolded();
+    const bool privateMedia = entry.web || directPlaylist(entry.sourceUrl);
+    if (!m_stagingOwners.contains(prefix)) {
+        m_stagingOwners.insert(prefix, key);
+        if (!privateMedia)
+            m_preexisting.insert(key, ytdlp::stagedFilesForContent(
+                staging.entryList(QDir::Files), entry.contentId));
+    } else if (m_stagingOwners.value(prefix) != key) {
+        m_stagingOwners[prefix].clear();
+    }
     // 合并多格式时产物名与扩展名都由 yt-dlp 决定，所以让它自己把最终路径写进这个文件。
     const QString resultFilePath = staging.absoluteFilePath(entry.contentId + kResultFileSuffix);
     // 上一次失败留下的结果文件会让这一次读到旧路径。
     QFile::remove(resultFilePath);
 
-    const bool privateMedia = entry.web || directPlaylist(entry.sourceUrl);
     auto cookies = std::make_unique<QTemporaryFile>();
-    if (privateMedia && removeStagedFilesFor(entry.contentId)) {
+    if (privateMedia && (m_stagingOwners.value(prefix) != key || removeStagedFilesFor(key))) {
         emit downloadFailed({entry.platform, entry.contentId, kReasonProductMissing});
         return;
     }
@@ -344,7 +359,6 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
     QProcess *process = prepareProcess(arguments);
     if (!cookies->fileName().isEmpty())
         cookies.release()->setParent(process);
-    const QString key = dedupeKey(entry.platform, entry.contentId);
     m_downloadProcesses.insert(key, process);
     // 代际递增：取消后立刻重下时，旧进程迟到的退避删文件认代际即弃，
     // 不许删新下载的半截产物（与摘账「只认自己」同一条守卫理由）。
@@ -488,19 +502,45 @@ void YtDlpAdapter::cancelDownload(const QString &platform,
     }
     // 没有在飞进程（已暂停的那条取消）：直接删。
     if (discardStagedFiles)
-        removeStagedFilesFor(contentId);
+        scheduleDiscard(dedupeKey(platform, contentId), 0,
+                        m_discardRevision.value(dedupeKey(platform, contentId)));
 }
 
-bool YtDlpAdapter::removeStagedFilesFor(const QString &contentId)
+QStringList YtDlpAdapter::discardableFiles(const QString &key) const
 {
-    // 取消删净这条内容的全部临时区文件（.part / 续传账 / 分流中间态 / 字幕 / 结果文件）。
-    // 暂停不走这里：.part 留着，恢复时 yt-dlp 原生续传（探针 09 实测）。
-    QDir staging(m_stagingDirectory);
-    const QStringList names =
-        ytdlp::stagedFilesForContent(staging.entryList(QDir::Files), contentId);
-    for (const QString &name : names)
-        QFile::remove(staging.absoluteFilePath(name));
-    return !ytdlp::stagedFilesForContent(staging.entryList(QDir::Files), contentId).isEmpty();
+    const QString id = key.section(QLatin1Char('\n'), 1);
+    if (m_stagingOwners.value(id.toCaseFolded()) != key)
+        return {};
+    // 只认分片、续传记录、分流中间文件、字幕与结果路径。保留完整媒体和未知后缀。
+    static const QRegularExpression temporary(QStringLiteral(
+        R"(^(?:octograb-result|[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*\.srt|)"
+        R"((?:f[0-9]+\.)?(?:mp4|m4a|webm|mkv|ts|opus|mp3|ogg|flv)\.part(?:\.ytdl|-Frag\d+)?|)"
+        R"(f[0-9]+\.(?:mp4|m4a|webm))$)"));
+    const QDir staging(m_stagingDirectory);
+    const auto existing = m_preexisting.value(key);
+    QStringList paths;
+    for (const QString &name : ytdlp::stagedFilesForContent(
+             staging.entryList(QDir::Files | QDir::NoSymLinks), id)) {
+        if (!existing.contains(name) && temporary.match(name.mid(id.size() + 1)).hasMatch())
+            paths.append(staging.absoluteFilePath(name));
+    }
+    return paths;
+}
+
+qint64 YtDlpAdapter::discardableBytes(const QString &platform, const QString &contentId) const
+{
+    qint64 bytes = 0;
+    for (const auto &path : discardableFiles(dedupeKey(platform, contentId)))
+        bytes += QFileInfo(path).size();
+    return bytes;
+}
+
+bool YtDlpAdapter::removeStagedFilesFor(const QString &key)
+{
+    bool remaining = false;
+    for (const auto &path : discardableFiles(key))
+        remaining |= !QFile::remove(path);
+    return remaining;
 }
 
 void YtDlpAdapter::scheduleDiscard(const QString &key, int attempt, int revision)
@@ -508,8 +548,7 @@ void YtDlpAdapter::scheduleDiscard(const QString &key, int attempt, int revision
     // 代际守卫：这条内容取消后已重下就停手——旧进程的迟到清理不许碰新 .part。
     if (m_discardRevision.value(key) != revision)
         return;
-    const QString contentId = key.section(QLatin1Char('\n'), 1);
-    const bool anyLeft = removeStagedFilesFor(contentId);
+    const bool anyLeft = removeStagedFilesFor(key);
     if (!anyLeft || attempt >= 4)
         return;
     QTimer::singleShot(800 * (attempt + 1), this, [this, key, attempt, revision] {
