@@ -222,12 +222,10 @@ private:
     // 一次下载尝试：收下之后先在队列里等名额，起到进程上就在 m_running 里。
     // 回退要拿同一个档位再跑一次通用后端，而失败事件里不带档位，所以档位记在这里。
     // 是列表不是单个值：用户连点两行的下载，同一时刻就有两次在飞。
-    // format 是收下那一刻的快照（票 22）：回退也用它，后改选择不影响在飞与排队。
     struct Attempt {
         BackendAdapter *adapter;
         MediaEntry entry;
-        TierSelection tier;
-        FormatSelection format;
+        TaskOptions options;
     };
 
     // 一次 run 的入库账（票 22）：产物可能先经转换再入库，载体行退役与通知要等
@@ -296,7 +294,7 @@ private:
                      const QString &stagedFilePath,
                      const Provenance &provenance,
                      int runId,
-                     const FormatSelection &format,
+                     const TaskOptions &options,
                      const QStringList &subtitleFiles = {});
     // 进转换队列的统一接缝（票 22/06）：记账 + 排队通知（含直投载体行镜像）+ 入队。
     void queueConversion(const ConversionJob &job,

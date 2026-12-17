@@ -471,6 +471,7 @@ public:
     // fromSettingsWindow 只决定「文件没跟着搬」那句提示说给哪个面：设置窗改的留在设置窗，
     // 工具条 / 解析窗改的走主窗 notice——改目录时用户站在哪个面，话就说给哪个面。
     Q_INVOKABLE void setLibraryDirectory(const QString &path, bool fromSettingsWindow);
+    Q_INVOKABLE QString libraryFolderPath(const QUrl &folder) const;
     // 导出 / 导入下载列表（v0.3 票 07，设置窗常规类媒体库节）。导出聚合全部库条目成单个
     // JSON；导入产出主列表会话态待下载行（不触发下载、不建库记录），按去重键吸收。
     // 两者的结果都走 settingsNotice 细行（票 19 按入口路由先例：用户站在设置窗，话说给设置窗）。
@@ -482,6 +483,7 @@ public:
     Q_INVOKABLE void declineProvisioningOffer();
     // 缺失项那几行命令是给人复制到终端里去的，所以给一个一键复制。
     Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void copyTaskText(const QString &text);
 
     // ---- 微信代理的起停（票 08）----
 

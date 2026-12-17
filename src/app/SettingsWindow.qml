@@ -149,6 +149,12 @@ Window {
         return "file:///" + p.replace(/\\/g, "/")
     }
 
+    LibraryChangeDialog {
+        id: libraryChange
+        session: settingsWindow.session
+        fromSettings: true
+    }
+
     FolderDialog {
         id: folderDialog
 
@@ -158,7 +164,7 @@ Window {
             // 目录 URL 恒以 / 结尾，去掉尾斜杠再交给会话，避免与已存路径比出假差异。
             const path = selectedFolder.toString().replace(/^file:\/*/, "").replace(/\/+$/, "")
             if (settingsWindow.folderPurpose === "library")
-                settingsWindow.session.setLibraryDirectory(path, true)
+                libraryChange.request(settingsWindow.session.libraryFolderPath(selectedFolder))
             else if (settingsWindow.folderPurpose === "douyin")
                 settingsWindow.session.setDouyinDirectory(path)
         }

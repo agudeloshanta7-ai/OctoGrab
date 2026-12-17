@@ -211,6 +211,7 @@ target_link_libraries(tst_wechatadapter PRIVATE
 
 qt_add_executable(tst_visualfoundation
     tst_visualfoundation.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/tierchoices.cpp
     ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.cpp
     ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.h
     ${CMAKE_SOURCE_DIR}/src/app/formatchoices.cpp

@@ -4,6 +4,7 @@
 #include <optional>
 #include <utility>
 
+#include <QDateTime>
 #include <QList>
 
 #include <core/backendid.h>
@@ -59,6 +60,15 @@ struct RoutedEntry {
     int sourceGroup = -1;
 };
 
+// 与条目上的格式候选、字幕语言、音频格式一起，在服务接受请求时固定。
+struct TaskOptions {
+    TierSelection tier;
+    FormatSelection format;
+    bool embedSubtitles = false;
+    QDateTime created;
+    int retries = 0;
+};
+
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。
 // backend 为空就按路由表走。
 //
@@ -72,6 +82,8 @@ struct DownloadRequest {
 
     MediaEntry entry;
     std::optional<BackendId> backend;
+    // 收下后 backend 是实际选定的首选后端。再次提交这份请求即按原参数重试。
+    std::optional<TaskOptions> options;
 };
 
 // Smart Mode 直下的入队判定（票 16，ADR-0009；v0.3 票 03 修订：合集不再豁免）。

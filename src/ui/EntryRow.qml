@@ -20,6 +20,9 @@ Item {
     property real progress: -1
     property string speedText
     property bool queueMode: false
+    property real trailingSpace: 0
+    property real detailsHeight: 0
+    readonly property real summaryHeight: Theme.entryRowHeight + (queueMode ? Theme.space3 : 0)
     property string platform
     property string formatText
     property string remainingText
@@ -84,7 +87,7 @@ Item {
 
     // 元数据的数值列。固定列宽、列内右对齐，两个数值列才会在行与行之间对齐。
     component MetricColumn: Text {
-        visible: !row.queueMode
+        visible: !row.queueMode && (!row.trailingSpace || row.width >= 960)
         width: Theme.metadataColumnWidth
         horizontalAlignment: Text.AlignRight
         anchors.verticalCenter: parent.verticalCenter
@@ -98,7 +101,11 @@ Item {
         elide: Text.ElideRight
     }
 
-    implicitHeight: Theme.entryRowHeight + (queueMode ? Theme.space3 : 0)
+    implicitHeight: summaryHeight + detailsHeight
+    Item {
+        id: summary
+        height: row.summaryHeight
+    }
 
     // 失败行的底走 danger.muted——ui.md 状态色表里给这个 token 定的用处就是它。
     // 声明在悬停层之前，所以悬停仍然盖得住它。
@@ -139,7 +146,7 @@ Item {
 
         anchors.left: parent.left
         anchors.leftMargin: Theme.space2
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: summary.verticalCenter
         visible: row.selectable
         checked: row.selected
         // 未勾选时只留白占位，悬停或键盘聚焦才把方块放出来。
@@ -154,7 +161,7 @@ Item {
         // 两种行的缩略图与文字列起点必须一致，否则「已处理」与「待下载」混在一起时左右晃。
         anchors.left: parent.left
         anchors.leftMargin: row.queueMode ? Theme.space4 : Theme.space4 + Theme.hitAreaIcon + Theme.space2
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: summary.verticalCenter
         source: row.thumbnailSource
         durationText: row.durationText
         // 已暂停也画冻结的进度（v0.3 票 09 定案 4）：进度条停在暂停那一刻的百分比。
@@ -170,8 +177,8 @@ Item {
         layoutDirection: row.queueMode ? Qt.RightToLeft : Qt.LeftToRight
 
         anchors.right: parent.right
-        anchors.rightMargin: Theme.space4
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.rightMargin: Theme.space4 + row.trailingSpace
+        anchors.verticalCenter: summary.verticalCenter
         height: Theme.controlHeight
         spacing: Theme.space2
 
@@ -292,7 +299,7 @@ Item {
 
         anchors.right: actionArea.left
         anchors.rightMargin: Theme.space3
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: summary.verticalCenter
         spacing: Theme.space2
 
         // 已处理徽章：12px 字、neutral.emphasis 底（ui.md 状态色表给这个 token 定的
@@ -338,7 +345,8 @@ Item {
         // （Theme.provenanceColumnWidth），后端名长短只改变列内留白，不推着左边的
         // 已处理徽章与数值列逐行漂移；右对齐保住右端观感（水印徽章仍钉行右端）。
         Item {
-            width: row.queueMode ? provenanceBadge.implicitWidth : Theme.provenanceColumnWidth
+            width: row.queueMode || (row.trailingSpace && row.width < 960)
+                   ? provenanceBadge.implicitWidth : Theme.provenanceColumnWidth
             height: provenanceBadge.implicitHeight
 
             ProvenanceBadge {
@@ -363,7 +371,7 @@ Item {
         visible: row.queueMode && !row.showQueueChoice
         anchors.right: actionArea.left
         anchors.rightMargin: Theme.space3
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: summary.verticalCenter
         spacing: Theme.space1
         width: row.width < 880 ? 104 : 168
         Text {
@@ -390,7 +398,7 @@ Item {
         anchors.leftMargin: Theme.space3
         anchors.right: row.queueMode && !row.showQueueChoice ? queueMetrics.left : rightCluster.left
         anchors.rightMargin: Theme.space3
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenter: summary.verticalCenter
         spacing: 0
 
         Text {

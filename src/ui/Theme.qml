@@ -98,6 +98,7 @@ QtObject {
     // 码点经两族图标字体栅格化比对验过字形（2026-12-11），钉死在 tst_visualfoundation.qml。
     readonly property string iconPause: "\ue769"
     readonly property string iconCancel: "\ue711"
+    readonly property string iconMore: "\ue712"
 
     // ---- 字号五档 / 字重两档 / 行高 ----
 

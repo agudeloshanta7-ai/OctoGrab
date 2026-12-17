@@ -151,15 +151,17 @@ T.AbstractButton {
         }
     }
 
+    LibraryChangeDialog {
+        id: libraryChange
+        session: control.session
+    }
+
     FolderDialog {
         id: folderDialog
 
         onAccepted: {
-            // 目录 URL 恒以 / 结尾，去掉尾斜杠再交给会话，避免与已存路径比出假差异
-            // （与设置窗那个 FolderDialog 同一条处理）。
-            const path = selectedFolder.toString().replace(/^file:\/*/, "").replace(/\/+$/, "")
             if (control.session)
-                control.session.setLibraryDirectory(path, false)
+                libraryChange.request(control.session.libraryFolderPath(selectedFolder))
         }
     }
 

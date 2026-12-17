@@ -18,6 +18,14 @@ TestCase {
             color: Theme.canvasDefault
             property QueueFixture entries: QueueFixture {}
             property int paused: -1
+            property string copied
+            property string libraryDirectory: "D:/Videos/新库"
+            property string opened
+            function copyTaskText(text) { copied = text }
+            function openLibraryDirectory() { opened = libraryDirectory }
+            function setLibraryDirectory(path, fromSettings) { libraryDirectory = path }
+            property alias change: change
+            LibraryChangeDialog { id: change; session: host }
             property alias drawer: drawer
             function pauseDownload(index) { paused = index }
             function restartOnResume(index) { return false }
@@ -29,6 +37,62 @@ TestCase {
                 panel: Rectangle { color: Theme.canvasSubtle }
             }
         }
+    }
+
+    function test_libraryChange() {
+        const host = createTemporaryObject(fixture, test)
+        host.change.request("D:/First")
+        compare(host.libraryDirectory, "D:/First")
+        host.entries.populate(10)
+        host.change.request("D:/Second")
+        tryVerify(() => host.change.opened)
+        compare(host.libraryDirectory, "D:/First")
+        host.change.reject()
+        tryVerify(() => !host.change.visible)
+        compare(host.libraryDirectory, "D:/First")
+        host.change.request("D:/Third")
+        tryVerify(() => host.change.opened)
+        mouseClick(findChild(host.contentItem, "confirmLibraryChange"))
+        compare(host.libraryDirectory, "D:/Third")
+        host.close()
+    }
+
+    function test_details() {
+        failOnWarning(/.*(TypeError|ReferenceError|Unable to assign|Binding loop).*/)
+        const host = createTemporaryObject(fixture, test)
+        host.entries.populate(10)
+        const list = findChild(host.contentItem, "queueList")
+        host.entries.queueFilter = 4
+        tryCompare(list, "count", 2)
+        tryVerify(() => !!list.itemAtIndex(1))
+        const row = list.itemAtIndex(1)
+        const collapsed = row.height
+        const more = findChild(row, "taskMenuButton")
+        verify(!!more)
+        function choose(name) {
+            mouseClick(more)
+            const action = findChild(host.contentItem, name)
+            verify(!!action, name)
+            tryVerify(() => action.visible && action.enabled)
+            mouseClick(action)
+            tryVerify(() => !action.visible)
+        }
+        choose("toggleDetails")
+        tryVerify(() => row.height > collapsed)
+        const path = findChild(row, "taskDestination")
+        verify(path.text.includes(host.libraryDirectory))
+        host.libraryDirectory = "D:/Downloads/新位置"
+        tryVerify(() => path.text.includes(host.libraryDirectory))
+        choose("openDestination")
+        compare(host.opened, host.libraryDirectory)
+        choose("copySource")
+        compare(host.copied, "https://example.test/watch?v=3")
+        choose("copyFailure")
+        verify(host.copied.includes("请登录后重试"))
+        verify(!host.copied.includes("secret"))
+        choose("toggleDetails")
+        tryCompare(row, "height", collapsed)
+        host.close()
     }
 
     function test_queue_data() {

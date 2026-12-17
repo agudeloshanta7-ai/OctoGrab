@@ -1051,12 +1051,14 @@ bool AppSession::pasteAndResolve()
 
 bool AppSession::download(int row)
 {
+    if (const auto retry = m_model.retryRequestAt(row))
+        return !m_service.downloadBatch({*retry}, {}).isEmpty();
     const auto entry = m_model.entryAt(row);
     if (!entry)
         return false;
-    // 钉死开关在派发点认（票 04）：单条批的承诺跟着这一条走，含失败后的重试。
     MediaEntry dispatched = *entry;
     dispatched.pinTierFormats = pinFormatsFor(dispatched);
+    dispatched.requestedAudioFormat = audioFormatFor(dispatched);
     // 用户在出处那一格换选过后端就照他选的走（覆盖）；没换选、或这一行压根没有候选
     // （已入库的条目）就交给服务层按路由表决定。
     return m_service.download(dispatched, m_tier, m_model.backendChoiceAt(row), m_format);
@@ -1149,7 +1151,7 @@ void AppSession::enqueueAccepted(const QList<DownloadRequest> &accepted)
     syncModels();
     // 只把真收下的那些行标成排队中：downloadBatch 会丢掉没有后端接的条目，
     // 把没被收下的行也标成排队中，它就会永远停在那一态。
-    m_model.markQueuedFor(accepted, m_format);
+    m_model.markQueuedFor(accepted);
     // 行全被下载领走时窗口自动藏（勾部分下载时走的走、留的留，窗口不动）。
     if (!groupedPreview() && m_batchModel.selectableRowCount() == 0)
         setResolveWindowVisible(false);
@@ -2025,6 +2027,11 @@ void AppSession::testDtkConnection()
     m_dtkAdapter.testConnection();
 }
 
+QString AppSession::libraryFolderPath(const QUrl &folder) const
+{
+    return folder.isLocalFile() ? QDir::cleanPath(folder.toLocalFile()) : QString();
+}
+
 void AppSession::setLibraryDirectory(const QString &path, bool fromSettingsWindow)
 {
     const QString trimmed = path.trimmed();
@@ -2142,6 +2149,14 @@ void AppSession::copyText(const QString &text)
         return;
     QGuiApplication::clipboard()->setText(text);
     setSettingsNotice(QStringLiteral("命令已复制到剪贴板。"));
+}
+
+void AppSession::copyTaskText(const QString &text)
+{
+    if (text.isEmpty())
+        return;
+    QGuiApplication::clipboard()->setText(text);
+    setNotice(QStringLiteral("已复制到剪贴板。"), QStringLiteral("accent"));
 }
 
 void AppSession::startWeChatProxy()

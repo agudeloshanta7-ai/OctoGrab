@@ -597,6 +597,68 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void batchRetryKeepsAudioAndBackendAfterRouteChange()
+    {
+        DouyinSeam seam;
+        QVERIFY(seam.service.setRouteDefault(kDouyinPlatform, BackendId::YtDlp));
+        seam.service.setAudioFormat(AudioFormat::Mp3);
+        seam.generic.scriptDownloadFailure("timeout");
+        auto second = douyinCandidate();
+        second.contentId = "second";
+        const auto batch = seam.service.downloadBatch(
+            {{douyinCandidate()}, {second}}, {MediaType::Audio, QualityTier::BestAvailable});
+        QCOMPARE(batch.size(), 2);
+        QVERIFY(seam.service.setRouteDefault(kDouyinPlatform, BackendId::DouyinDownloader));
+        seam.service.setAudioFormat(AudioFormat::Ogg);
+        const auto retried = seam.service.downloadBatch(batch, {});
+        QCOMPARE(seam.specialized.startedDownloads(), 0);
+        QCOMPARE(seam.generic.startedDownloads(), 4);
+        QCOMPARE(seam.generic.lastRequestedTier()->mediaType, MediaType::Audio);
+        QCOMPARE(seam.generic.lastRequestedEntry()->requestedAudioFormat, AudioFormat::Mp3);
+        QCOMPARE(retried.size(), 2);
+        QVERIFY(retried.first().options->created.isValid());
+        QCOMPARE(retried.first().options->created, batch.first().options->created);
+        QCOMPARE(retried.first().options->retries, 1);
+    }
+
+    void retryKeepsAcceptedOptionsThroughConversionAndLibrarySwitch()
+    {
+        FormatSeam seam;
+        MediaEntry entry = candidate();
+        entry.pinTierFormats = true;
+        entry.requestedSubtitles = {QStringLiteral("en")};
+        seam.service.setEmbedSubtitles(true);
+        seam.adapter.scriptDownloadFailure("timeout");
+        const auto accepted = seam.service.downloadBatch(
+            {DownloadRequest{entry}}, {MediaType::Video, QualityTier::Resolution720},
+            {ContainerFormat::Mp4, VideoCodec::H264});
+        QCOMPARE(accepted.size(), 1);
+
+        seam.adapter.scriptDownloadFailure({});
+        seam.adapter.scriptSubtitles({"en"});
+        seam.service.setEmbedSubtitles(false);
+        const auto retry = seam.service.downloadBatch(
+            accepted, {MediaType::Audio, QualityTier::Original}, {ContainerFormat::Mkv});
+        QCOMPARE(retry.size(), 1);
+        QCOMPARE(seam.adapter.lastRequestedTier()->mediaType, MediaType::Video);
+        QCOMPARE(seam.adapter.lastRequestedTier()->quality, QualityTier::Resolution720);
+        QVERIFY(seam.adapter.lastRequestedEntry()->pinTierFormats);
+        QCOMPARE(seam.adapter.lastRequestedEntry()->requestedSubtitles, QStringList{"en"});
+        QCOMPARE(seam.transcoder.jobs.size(), 1);
+        QCOMPARE(seam.transcoder.jobs.first().format.container, ContainerFormat::Mp4);
+        QCOMPARE(seam.transcoder.jobs.first().format.codec, VideoCodec::H264);
+        QCOMPARE(seam.transcoder.jobs.first().subtitlePaths.size(), 1);
+
+        QTemporaryDir destination;
+        QVERIFY(destination.isValid());
+        seam.service.setLibraryDirectory(destination.path());
+        seam.transcoder.finishNext(false, {});
+        QCOMPARE(seam.service.library().entries().size(), 1);
+        const QFileInfo file(seam.service.library().entries().first().libraryPath);
+        QVERIFY(file.exists());
+        QCOMPARE(file.absolutePath(), destination.path());
+    }
+
     void webMediaKeepsSnapshotAndDropsSessionOnIngest()
     {
         QTemporaryDir libraryDir, staging;
@@ -608,9 +670,17 @@ private slots:
         media.url = QUrl(QStringLiteral("https://cdn.test/private.m3u8?token=secret"));
         media.cookie = QStringLiteral("session=secret");
         media.tier.quality = QualityTier::Resolution720;
+        media.format = {ContainerFormat::Mkv, VideoCodec::H265};
         item.web = media;
+        adapter.scriptDownloadFailure("timeout");
+        const auto accepted = service.downloadBatch({{item}}, {}, {ContainerFormat::Mp4});
+        QCOMPARE(accepted.size(), 1);
+        adapter.scriptDownloadFailure({});
         adapter.holdDownload(true);
-        QVERIFY(service.download(item, TierSelection{}));
+        const auto retry = service.downloadBatch(accepted, {MediaType::Audio});
+        QCOMPARE(retry.size(), 1);
+        QCOMPARE(retry.first().options->format.container, ContainerFormat::Mkv);
+        QCOMPARE(adapter.lastRequestedTier()->mediaType, MediaType::Video);
         QVERIFY(!service.download(item, TierSelection{}));
         QCOMPARE(adapter.lastRequestedTier()->quality, QualityTier::Resolution720);
         QCOMPARE(adapter.lastRequestedEntry()->web->url, media.url);

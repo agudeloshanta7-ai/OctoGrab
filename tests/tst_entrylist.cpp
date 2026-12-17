@@ -143,6 +143,9 @@ private slots:
     void queueFollowsAllAndCountsOnlyUnfinishedTasks();
     void failedTaskStaysInMainQueueUntilRetryOrIngest();
     void directQueueTitleOmitsCredentialsAndSignatures();
+    void taskFailureIsSafeForDisplayAndClipboard();
+    void taskDetailsExcludeSessionAndSignedMedia();
+    void taskDetailsAndRetryFollowAcceptedRequestAcrossViews();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
     void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
@@ -664,6 +667,91 @@ void TstEntryList::directQueueTitleOmitsCredentialsAndSignatures()
     QVERIFY(!title.contains("secret"));
     QVERIFY(!title.contains("token"));
     QVERIFY(title.contains("example"));
+}
+
+void TstEntryList::taskFailureIsSafeForDisplayAndClipboard()
+{
+    EntryListModel model;
+    const auto item = entry("a", "A");
+    model.sync({{item}}, {});
+    model.markQueuedFor({{item}});
+    for (const auto &detail : QStringList{"Cookie: sid=secret; id=other",
+                                        "Authorization: Bearer secret", "api_key=secret",
+                                        "https://name:secret@cdn.test/video?sign=secret",
+                                        "proxy=socks5://user:secret@host", "token=secret"}) {
+        model.applyFailure({kPlatform, "a", "下载失败。网络超时。 " + detail});
+        const QString error = roleAt(model, 0, EntryListModel::FailureReasonRole).toString();
+        QVERIFY(error.contains("网络超时"));
+        QVERIFY(!error.contains("secret"));
+        QVERIFY(!error.contains("other"));
+    }
+}
+
+void TstEntryList::taskDetailsExcludeSessionAndSignedMedia()
+{
+    auto item = entry("video", "A");
+    auto details = [&] {
+        EntryListModel model;
+        model.sync({{item}}, {});
+        DownloadRequest task{item, BackendId::YtDlp};
+        task.options.emplace();
+        model.markQueuedFor({task});
+        return roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap();
+    };
+    for (const auto &source : QStringList{"https://name:secret@host.test/watch",
+                                         "https://cdn.test/clip.mp4?sign=secret",
+                                         "https://example.test/watch#token=secret",
+                                         "https://example.test/token/secret/watch",
+                                         "https://example.test/watch?X-Amz-Signature=secret"}) {
+        item.sourceUrl = QUrl(source);
+        QVERIFY(details().value("source").toString().isEmpty());
+    }
+    item.web.emplace();
+    item.web->url = QUrl("https://cdn.test/secret/stream.m3u8");
+    item.web->page = QUrl("https://example.test/watch?session=secret");
+    item.web->cookie = "sid=secret";
+    item.sourceUrl = QUrl("https://example.test/watch");
+    item.requestedSubtitles = {"en", "Cookie: sid=secret"};
+    QCOMPARE(details().value("source").toString(), "https://example.test/watch");
+    for (const QVariant &value : details())
+        QVERIFY(!value.toString().contains("secret"));
+    item.web->discovered = false;
+    QVERIFY(details().value("source").toString().isEmpty());
+}
+
+void TstEntryList::taskDetailsAndRetryFollowAcceptedRequestAcrossViews()
+{
+    EntryListModel model;
+    const auto item = entry("video", "A");
+    DownloadRequest accepted{item, BackendId::YtDlp};
+    accepted.entry.requestedSubtitles = {"zh-CN", "en"};
+    accepted.entry.pinTierFormats = true;
+    accepted.options = TaskOptions{{MediaType::Video, QualityTier::Resolution720},
+                                   {ContainerFormat::Mp4, VideoCodec::H264}, true,
+                                   QDateTime(QDate(2026, 12, 17), QTime(10, 20)), 2};
+    model.sync({withTwoRoutes(item)}, {});
+    model.markQueuedFor({accepted});
+    QVERIFY(!model.retryRequestAt(0));
+    QVERIFY(!roleAt(model, 0, EntryListModel::DetailsExpandedRole).toBool());
+    model.toggleTaskDetails(0);
+    model.applyFailure({kPlatform, "video", "下载失败"});
+    model.sync({withTwoRoutes(item)}, {});
+    model.setCategory(EntryListModel::Category::Queue);
+    QVERIFY(roleAt(model, 1, EntryListModel::DetailsExpandedRole).toBool());
+    const auto details = roleAt(model, 1, EntryListModel::TaskDetailsRole).toMap();
+    QCOMPARE(details.value("source").toString(), item.sourceUrl.toString());
+    QCOMPARE(details.value("created").toString(), "2026-12-17 10:20:00");
+    QCOMPARE(details.value("retries").toInt(), 2);
+    for (const auto &text : QStringList{"视频", "720p", "MP4", "H.264", "zh-CN", "en", "嵌入"})
+        QVERIFY2(details.value("parameters").toString().contains(text), qPrintable(text));
+    const auto retry = model.retryRequestAt(1);
+    QVERIFY(retry && retry->options);
+    QCOMPARE(retry->backend, BackendId::YtDlp);
+    QCOMPARE(retry->options->tier.quality, QualityTier::Resolution720);
+    QCOMPARE(retry->entry.requestedSubtitles, accepted.entry.requestedSubtitles);
+    QVERIFY(retry->entry.pinTierFormats);
+    model.setBackendChoice(1, 0);
+    QCOMPARE(model.retryRequestAt(1)->backend, BackendId::DouyinDownloader);
 }
 
 void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()

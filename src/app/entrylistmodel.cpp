@@ -1,13 +1,16 @@
 #include "entrylistmodel.h"
 #include "formatchoices.h"
+#include "tierchoices.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringView>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <core/backendid.h>
 
@@ -27,6 +30,71 @@ QString rowKey(const MediaEntry &entry)
 QString displaySource(const QUrl &url)
 {
     return url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+
+// 后端通常只给出面向用户的原因。附带请求、凭据或原始日志时，整段丢弃，
+// 防止多值 Cookie 和后续行从复制操作流出。
+QString safeFailureReason(const QString &reason)
+{
+    static const QRegularExpression sensitive(
+        QStringLiteral(R"([a-z][a-z0-9+.-]*://|[\r\n@=]|cookie|authorization|bearer|basic\s|token|password|passwd|secret|api[-_ ]?key|signature|credential|sessionid|x-auth|密钥|令牌)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = sensitive.match(reason);
+    if (!match.hasMatch())
+        return reason;
+    const QString prefix = reason.left(match.capturedStart());
+    return prefix.left(prefix.lastIndexOf(QChar(u'。')) + 1) + QStringLiteral("敏感信息已隐藏。");
+}
+
+QString safeTaskSource(const MediaEntry &entry)
+{
+    // 嗅探只提供来源页，直贴清单没有独立的来源页。绝不读取 web 的媒体地址或请求头。
+    const QUrl &url = entry.sourceUrl;
+    if ((entry.web && !entry.web->discovered) || !url.isValid() || url.host().isEmpty()
+        || (url.scheme() != "http" && url.scheme() != "https")
+        || !url.userInfo().isEmpty() || url.hasFragment())
+        return {};
+    static const QRegularExpression privatePath(
+        QStringLiteral(R"([@=;?&#%\\]|(?:^|[/._-])(?:auth|token|signature|sign|sig|key|session|cookie|expires|credential)|\.(?:m3u8|mpd|mp4|m4s|ts)$|[a-z0-9_-]{64})"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (privatePath.match(url.path()).hasMatch())
+        return {};
+    // 仅允许定位公开作品的参数，未知的查询不猜测是否为授权凭据。
+    static const QSet<QString> publicKeys{"v", "list", "id", "p", "bvid", "aid", "t"};
+    static const QRegularExpression identifier(QStringLiteral("^[a-zA-Z0-9_-]{1,64}$"));
+    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    for (const auto &[key, value] : items) {
+        if (!publicKeys.contains(key) || !identifier.match(value).hasMatch())
+            return {};
+    }
+    return url.toString(QUrl::FullyEncoded);
+}
+
+QString taskParameters(const DownloadRequest &task)
+{
+    const auto &entry = task.entry;
+    const auto &options = *task.options;
+    static const QRegularExpression language(QStringLiteral(R"(^(?:[a-zA-Z0-9_-]{1,35}|zh\.\*|en\.\*)$)"));
+    QStringList parts;
+    if (entry.requestedAudioFormat) {
+        parts << mediaTypeLabel(MediaType::Audio) << audioFormatLabel(*entry.requestedAudioFormat);
+    } else {
+        parts << mediaTypeLabel(options.tier.mediaType) << qualityTierLabel(options.tier.quality)
+              << formatSummary(options.format);
+        if (options.format.container != ContainerFormat::Keep)
+            parts << videoCodecLabels().value(videoCodecIndexFor(options.format.codec));
+        if (entry.requestedSubtitles.isEmpty()) {
+            parts << QStringLiteral("不下载字幕");
+        } else {
+            const QStringList languages = entry.requestedSubtitles.filter(language);
+            parts << (languages.isEmpty() ? QStringLiteral("已选字幕")
+                                          : QStringLiteral("字幕 %1").arg(languages.join(", ")));
+            parts << (options.embedSubtitles ? QStringLiteral("可用时嵌入") : QStringLiteral("外挂"));
+        }
+    }
+    if (entry.web && language.match(entry.web->audioLanguage).hasMatch())
+        parts << QStringLiteral("音轨 %1").arg(entry.web->audioLanguage);
+    return parts.join(QStringLiteral(" · "));
 }
 
 struct CategoryChoice {
@@ -238,6 +306,8 @@ QHash<int, QByteArray> EntryListModel::roleNames() const
         {SectionCountRole, "sectionCount"},
         {PlatformRole, "platform"},
         {FormatTextRole, "formatText"},
+        {TaskDetailsRole, "taskDetails"},
+        {DetailsExpandedRole, "detailsExpanded"},
     };
 }
 
@@ -252,6 +322,19 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     const bool audioTask = entry.requestedAudioFormat && row.downloadState != stateLibrary;
 
     switch (role) {
+    case DetailsExpandedRole:
+        return row.detailsExpanded;
+    case TaskDetailsRole: {
+        if (!row.task || !row.task->options)
+            return QVariantMap{};
+        const auto &task = *row.task;
+        const auto &options = *task.options;
+        return QVariantMap{{"parameters", taskParameters(task)},
+                           {"backend", task.backend ? backendName(*task.backend) : QString()},
+                           {"source", safeTaskSource(task.entry)},
+                           {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
+                           {"retries", options.retries}};
+    }
     case RemainingTextRole:
         return row.downloadState == stateDownloading ? row.remainingText : QString();
     case SectionCountRole:
@@ -587,6 +670,8 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
             }
         }
         if (inLibrary.contains(key)) {
+            row.task.reset();
+            row.detailsExpanded = false;
             row.downloadState = stateLibrary;
             row.progress = -1.0;
             row.speedText.clear();
@@ -982,8 +1067,10 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
         }
         row.queueOrder = m_lastQueueOrder + position + 1;
         const auto &entry = request.entry;
+        row.task = request;
+        row.runningBackend.reset();
         row.formatText = entry.requestedAudioFormat ? audioFormatSummary(*entry.requestedAudioFormat)
-            : formatSummary(entry.web && entry.web->discovered ? entry.web->format : format);
+            : formatSummary(request.options ? request.options->format : format);
         putOnItsWay(row.selected,
                     row.downloadState,
                     row.progress,
@@ -999,6 +1086,30 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
     if (m_category != Category::Queue && !m_visible.isEmpty())
         emit dataChanged(index(0), index(static_cast<int>(m_visible.size()) - 1));
     emit selectionChanged();
+}
+
+std::optional<DownloadRequest> EntryListModel::retryRequestAt(int row) const
+{
+    if (!isEntryRow(row))
+        return std::nullopt;
+    const Row &target = m_rows.at(m_visible.at(row));
+    if (target.downloadState != stateFailed || !target.task)
+        return std::nullopt;
+    auto request = *target.task;
+    if (const auto choice = backendChoiceOf(target))
+        request.backend = choice;
+    return request;
+}
+
+void EntryListModel::toggleTaskDetails(int row)
+{
+    if (!isEntryRow(row))
+        return;
+    Row &target = m_rows[m_visible.at(row)];
+    if (!target.task)
+        return;
+    target.detailsExpanded = !target.detailsExpanded;
+    emit dataChanged(index(row), index(row), {DetailsExpandedRole});
 }
 
 int EntryListModel::selectedCount() const
@@ -1120,7 +1231,7 @@ void EntryListModel::applyFailure(const DownloadFailure &failure)
     target.downloadState = stateFailed;
     target.progress = -1.0;
     target.speedText.clear();
-    target.failureReason = failure.reason;
+    target.failureReason = safeFailureReason(failure.reason);
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
 
     queueStateChanged();
@@ -1250,6 +1361,8 @@ void EntryListModel::applyCancelled(const QString &platform, const QString &cont
 
     const bool wasSelectable = isSelectable(target);
     target.downloadState = statePending;
+    target.task.reset();
+    target.detailsExpanded = false;
     target.progress = -1.0;
     target.speedText.clear();
     target.failureReason.clear();

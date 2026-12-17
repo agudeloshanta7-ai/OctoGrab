@@ -80,6 +80,8 @@ public:
         RemainingTextRole,
         PlatformRole,
         FormatTextRole,
+        TaskDetailsRole,
+        DetailsExpandedRole,
     };
 
     // downloadState 的八个取值。字符串而不是枚举：跨到 QML 那边枚举要注册类型，
@@ -219,6 +221,8 @@ public:
     // 把没被收下的行也标成排队中，它就会永远停在那一态（僵尸行）。
     // 按去重键认行——批量的那一批里可能有被分类或搜索藏起来的行，那些行号在界面上不存在。
     void markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format = {});
+    std::optional<DownloadRequest> retryRequestAt(int row) const;
+    Q_INVOKABLE void toggleTaskDetails(int row);
     int selectedCount() const;
     // 「本次 N 条」的 N（票 15）：可勾的行数。与 selectedCount() 同域——数 m_rows 全体、
     // 不限可见，否则过滤态下 M 会大于 N。可勾的行恰好就是「这一批」（见 isSelectable：
@@ -267,6 +271,8 @@ private:
         QString remainingText;
         QString formatText;
         std::optional<Provenance> runningBackend;
+        std::optional<DownloadRequest> task;
+        bool detailsExpanded = false;
         qint64 queueOrder = 0;
         int sectionCount = 0;
         QString failureReason;

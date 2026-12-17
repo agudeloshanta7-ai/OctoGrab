@@ -64,6 +64,7 @@ qt_add_qml_module(octograb_ui
         ResolveChip.qml
         WebDrawer.qml
         SaveLocationPath.qml
+        LibraryChangeDialog.qml
         FormatSelect.qml
         SubtitleSelect.qml
 )

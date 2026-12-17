@@ -1,7 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // 「全部」和队列共用主列表的行号和动作。解析窗另有批次模型。
 EntryRow {
+    id: row
     required property var session
     required property var model
     required property int index
@@ -33,4 +35,100 @@ EntryRow {
     onResumeClicked: session.resumeDownload(index)
     onCancelClicked: session.cancelDownload(index)
     onBackendChoiceSelected: choice => session.setBackendChoice(index, choice)
+
+    readonly property var details: model?.taskDetails ?? ({})
+    readonly property bool expanded: model?.detailsExpanded ?? false
+    trailingSpace: more.visible ? more.width + Theme.space2 : 0
+    detailsHeight: panel.active ? panel.height + Theme.space3 : 0
+
+    IconButton {
+        id: more
+        objectName: "taskMenuButton"
+        visible: !!row.details.created
+        anchors.right: parent.right
+        anchors.rightMargin: Theme.space4
+        y: (row.summaryHeight - height) / 2
+        glyph: Theme.iconMore
+        text: qsTr("任务菜单")
+        hint: text
+        onClicked: actions.open()
+
+        Menu {
+            id: actions
+            x: more.width - width
+            y: more.height + Theme.space1
+            onAboutToShow: currentIndex = 0
+            MenuItem {
+                objectName: "toggleDetails"
+                text: row.expanded ? qsTr("收起详情") : qsTr("展开详情")
+                onTriggered: row.session.entries.toggleTaskDetails(row.index)
+            }
+            MenuItem {
+                objectName: "openDestination"
+                text: qsTr("打开保存位置")
+                enabled: !!row.session.libraryDirectory
+                onTriggered: row.session.openLibraryDirectory()
+            }
+            MenuItem {
+                objectName: "copySource"
+                text: qsTr("复制来源链接")
+                enabled: !!row.details.source
+                onTriggered: row.session.copyTaskText(row.details.source)
+            }
+            MenuItem {
+                objectName: "copyFailure"
+                text: qsTr("复制脱敏错误")
+                enabled: row.failed && !!row.failureReason
+                onTriggered: row.session.copyTaskText(row.failureReason)
+            }
+        }
+    }
+
+    component DetailLine: Text {
+        width: parent.width
+        color: Theme.fgMuted
+        font.pixelSize: Theme.fontSizeMeta
+        font.weight: Theme.fontWeightRegular
+        font.contextFontMerging: true
+        font.features: Theme.fontFeaturesTabular
+        lineHeightMode: Text.FixedHeight
+        lineHeight: Theme.lineHeightMeta
+        wrapMode: Text.Wrap
+        textFormat: Text.PlainText
+    }
+
+    Loader {
+        id: panel
+        active: row.expanded
+        x: Theme.space4
+        width: Math.max(0, row.width - 2 * x)
+        y: row.summaryHeight
+        sourceComponent: Column {
+            spacing: Theme.space1
+            DetailLine {
+                text: [qsTr("来源  %1").arg(row.platform), qsTr("后端  %1").arg(row.details.backend),
+                       row.backendName && row.backendName !== row.details.backend
+                       ? (row.failed ? qsTr("下次使用  %1") : qsTr("实际使用  %1")).arg(row.backendName) : ""]
+                    .filter(Boolean).join("    ")
+            }
+            DetailLine {
+                text: qsTr("下载参数  %1").arg(row.details.parameters)
+                color: Theme.fgDefault
+            }
+            DetailLine {
+                objectName: "taskDestination"
+                text: qsTr("保存位置  %1").arg(row.session.libraryDirectory)
+                font.family: Theme.fontFamilyMono
+            }
+            DetailLine {
+                text: qsTr("进度  %1    重试  %2 次    创建于  %3")
+                      .arg(row.queueStatus).arg(row.details.retries).arg(row.details.created)
+            }
+            DetailLine {
+                visible: row.failed && !!row.failureReason
+                color: Theme.dangerFg
+                text: qsTr("失败原因  %1").arg(row.failureReason)
+            }
+        }
+    }
 }

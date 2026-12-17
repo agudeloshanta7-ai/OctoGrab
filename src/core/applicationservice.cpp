@@ -211,7 +211,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                 artifact.stagedFilePath,
                                 outcome.provenance,
                                 runId,
-                                attempt->format,
+                                attempt->options,
                                 artifact.subtitleFiles);
                 if (outcome.artifacts.isEmpty())
                     finalizeRun(runId);
@@ -238,10 +238,10 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
 
                 if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl)) {
                     // 回退占用的是同一个名额：它还是这一条的同一次下载，不额外排队。
-                    m_running.append(Attempt{fallback, attempt->entry, attempt->tier, attempt->format});
+                    m_running.append(Attempt{fallback, attempt->entry, attempt->options});
                     emit downloadStarted(failure.platform, failure.contentId,
                                          fallback->provenanceFor(failure.platform));
-                    fallback->download(attempt->entry, attempt->tier);
+                    fallback->download(attempt->entry, attempt->options.tier);
                     return;
                 }
 
@@ -280,7 +280,7 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
                             artifact.stagedFilePath,
                             artifact.provenance,
                             runId,
-                            m_format);
+                            TaskOptions{{}, m_format, m_embedSubtitles});
             });
 }
 
@@ -494,7 +494,7 @@ void ApplicationService::beginIngest(const MediaEntry &entry,
                                      const QString &stagedFilePath,
                                      const Provenance &provenance,
                                      int runId,
-                                     const FormatSelection &format,
+                                     const TaskOptions &options,
                                      const QStringList &subtitleFiles)
 {
     // 音频产物（v0.3 票 06）：派发承诺 engaged（类型=音频下载，或条目本身是音频）即音频路，
@@ -529,7 +529,8 @@ void ApplicationService::beginIngest(const MediaEntry &entry,
     // 下载本身是成功的，不能因为转换不了把整条下载标成失败态。
     // 票 05：嵌入开关开着 + 有字幕 + 最终封装收得下（MP4/MKV）时，保持原样也进队列
     // （mux 必须起 ffmpeg）；收不下的容器静默缺席——能力缺席不是失败，不发 notice。
-    const bool wantsEmbed = m_embedSubtitles && !subtitleFiles.isEmpty();
+    const auto &format = options.format;
+    const bool wantsEmbed = options.embedSubtitles && !subtitleFiles.isEmpty();
     // 最终封装：选了目标就是目标，保持原样跟源扩展名（认不出的名字落 Keep = 收不下）。
     const ContainerFormat finalContainer =
         convertsAnything(format)
@@ -832,11 +833,22 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
             continue;
         const auto backend = web ? BackendId::YtDlp : request.backend;
         if (BackendAdapter *adapter = adapterForEntry(request.entry, backend)) {
-            const bool snapshot = web && web->discovered;
-            m_queued.append(Attempt{adapter, request.entry,
-                                    snapshot ? web->tier : tier,
-                                    snapshot ? web->format : format});
-            accepted.append(request);
+            DownloadRequest task = request;
+            task.backend = adapter->id();
+            if (task.options) {
+                ++task.options->retries;
+            } else {
+                const bool discovered = web && web->discovered;
+                task.options = TaskOptions{discovered ? web->tier : tier,
+                                           discovered ? web->format : format,
+                                           m_embedSubtitles, QDateTime::currentDateTime()};
+                if (!task.entry.requestedAudioFormat
+                    && (task.options->tier.mediaType == MediaType::Audio
+                        || task.entry.mediaType == MediaType::Audio))
+                    task.entry.requestedAudioFormat = m_audioFormat;
+            }
+            m_queued.append(Attempt{adapter, task.entry, *task.options});
+            accepted.append(std::move(task));
             added.insert(key);
         }
     }
@@ -1039,7 +1051,7 @@ void ApplicationService::pumpQueue()
         m_running.append(next);
         emit downloadStarted(next.entry.platform, next.entry.contentId,
                              next.adapter->provenanceFor(next.entry.platform));
-        next.adapter->download(next.entry, next.tier);
+        next.adapter->download(next.entry, next.options.tier);
     }
     emit activeDownloadsChanged();
 }

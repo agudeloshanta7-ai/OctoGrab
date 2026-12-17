@@ -24,6 +24,7 @@ public:
             MediaEntry entry;
             entry.platform = "YouTube";
             entry.contentId = QString::number(i);
+            entry.sourceUrl = QUrl(QStringLiteral("https://example.test/watch?v=%1").arg(i));
             entry.title = QStringLiteral("第 %1 集 · 城市与自然 ").arg(i + 1).repeated(12);
             entry.author = "纪录片工作室";
             entry.resolutionHeight = 1080;
@@ -33,6 +34,9 @@ public:
                 routes.append({BackendId::Dtk, false});
             rows.append(RoutedEntry{entry, routes});
             requests.append(DownloadRequest{entry});
+            requests.last().backend = BackendId::YtDlp;
+            requests.last().options = TaskOptions{{}, {ContainerFormat::Mp4}, false,
+                                                  QDateTime::currentDateTime()};
         }
         setSelectionEnabled(false);
         setPauseCapableBackends({BackendId::YtDlp});
@@ -42,7 +46,7 @@ public:
         applyConversionProgress("YouTube", "1", 35);
         applyProgress({"YouTube", "2", 24, 100});
         applyPaused("YouTube", "2");
-        applyFailure({"YouTube", "3", "请登录后重试。"});
+        applyFailure({"YouTube", "3", "请登录后重试。 Cookie: sid=secret"});
         setCategory(Category::Queue);
     }
 };
