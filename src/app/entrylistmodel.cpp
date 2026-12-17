@@ -1,4 +1,5 @@
 #include "entrylistmodel.h"
+#include "formatchoices.h"
 
 #include <algorithm>
 #include <array>
@@ -28,15 +29,33 @@ struct CategoryChoice {
     EntryListModel::Category value;
 };
 
-// 顺序就是 tab 从左到右的顺序，也是 tab 下标。六个分类与 spec 故事 19 同序。
+// 顺序就是 tab 从左到右的顺序，也是 tab 下标。
 constexpr std::array kCategoryChoices{
     CategoryChoice{u"全部", EntryListModel::Category::All},
+    CategoryChoice{u"下载队列", EntryListModel::Category::Queue},
     CategoryChoice{u"视频", EntryListModel::Category::Video},
     CategoryChoice{u"音频", EntryListModel::Category::Audio},
     CategoryChoice{u"播放列表", EntryListModel::Category::Playlist},
     CategoryChoice{u"频道", EntryListModel::Category::Channel},
     CategoryChoice{u"已处理", EntryListModel::Category::Processed},
 };
+
+const QStringList queueLabels{"全部任务", "进行中", "等待中", "已暂停", "失败"};
+
+int queueSection(const QString &state)
+{
+    using Model = EntryListModel;
+    if (state == Model::stateDownloading || state == Model::stateWaitingConvert
+        || state == Model::stateConverting)
+        return 1;
+    if (state == Model::stateQueued)
+        return 2;
+    if (state == Model::statePaused)
+        return 3;
+    if (state == Model::stateFailed)
+        return 4;
+    return 0;
+}
 
 struct SortChoice {
     QStringView label;
@@ -119,6 +138,8 @@ std::optional<Provenance> EntryListModel::displayedProvenance(const Row &row)
 {
     if (row.entry.provenance)
         return row.entry.provenance;
+    if (row.runningBackend && (row.downloadState == stateDownloading || row.downloadState == statePaused))
+        return row.runningBackend;
     if (row.routeIndex < row.routes.size())
         return row.routes.at(row.routeIndex);
     return std::nullopt;
@@ -206,6 +227,10 @@ QHash<int, QByteArray> EntryListModel::roleNames() const
         {GroupExpandedRole, "groupExpanded"},
         {GroupCheckStateRole, "groupCheckState"},
         {PreviewStatusRole, "previewStatus"},
+        {RemainingTextRole, "remainingText"},
+        {SectionCountRole, "sectionCount"},
+        {PlatformRole, "platform"},
+        {FormatTextRole, "formatText"},
     };
 }
 
@@ -214,10 +239,19 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     if (!index.isValid() || index.row() < 0 || index.row() >= m_visible.size())
         return {};
 
-    const Row &row = m_rows.at(m_visible.at(index.row()));
+    const int source = m_visible.at(index.row());
+    const Row &row = source < 0 ? m_queueHeaders.constFind(-source).value() : m_rows.at(source);
     const MediaEntry &entry = row.entry;
 
     switch (role) {
+    case RemainingTextRole:
+        return row.downloadState == stateDownloading ? row.remainingText : QString();
+    case SectionCountRole:
+        return row.sectionCount;
+    case PlatformRole:
+        return entry.platform;
+    case FormatTextRole:
+        return row.formatText;
     case GroupHeaderRole:
         return row.header;
     case SourceGroupRole:
@@ -225,7 +259,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case GroupExpandedRole:
         return !row.collapsed;
     case GroupCheckStateRole: {
-        if (!row.header)
+        if (!row.header || source < 0)
             return -1;
         int total = 0;
         int selected = 0;
@@ -418,7 +452,13 @@ int EntryListModel::selectedDirectCount() const
 
 void EntryListModel::toggleGroup(int header)
 {
-    if (header < 0 || header >= rowCount())
+    if (header >= 0 && header < rowCount() && m_visible.at(header) < 0) {
+        Row &section = m_queueHeaders[-m_visible.at(header)];
+        section.collapsed = !section.collapsed;
+        applyFilter();
+        return;
+    }
+    if (!isEntryRow(header))
         return;
     Row &row = m_rows[m_visible.at(header)];
     if (!row.header)
@@ -429,7 +469,7 @@ void EntryListModel::toggleGroup(int header)
 
 void EntryListModel::setGroupSelected(int header, bool selected)
 {
-    if (header < 0 || header >= rowCount())
+    if (!isEntryRow(header))
         return;
     const Row &row = m_rows.at(m_visible.at(header));
     if (!row.header)
@@ -503,11 +543,9 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
             // 转换两态同理（票 22）：产物还在转换队列里，事件还会来。
             // 已暂停同理（票 09）：尝试在服务层的暂停账上，恢复之后进度事件还会来。
             // 已经被 retireRow() 收掉的那一行除外：它的下载结束了，没有进度还会来。
-            if (!old.retired
-                && (old.downloadState == stateQueued || old.downloadState == stateDownloading
-                    || old.downloadState == statePaused
-                    || old.downloadState == stateWaitingConvert
-                    || old.downloadState == stateConverting))
+            // 已提交的失败任务也要跨解析批次保留，直到重试入库或用户放弃。
+            if (!old.retired && queueSection(old.downloadState)
+                && (old.downloadState != stateFailed || old.queueOrder > 0))
                 activeRows.append(old);
             continue;
         }
@@ -577,7 +615,47 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
     rebuildVisibleRows();
     endResetModel();
     // 行的集合换了，「已选 N 条」与全选三态跟着变。
+    emit queueChanged();
     emit selectionChanged();
+}
+
+bool EntryListModel::isEntryRow(int row) const
+{
+    return row >= 0 && row < rowCount() && m_visible.at(row) >= 0;
+}
+
+int EntryListModel::queueCount() const
+{
+    return std::ranges::count_if(m_rows, [](const Row &row) {
+        return queueSection(row.downloadState) != 0;
+    });
+}
+
+bool EntryListModel::queueNeedsAttention() const
+{
+    return std::ranges::any_of(m_rows, [](const Row &row) { return row.downloadState == stateFailed; });
+}
+
+void EntryListModel::queueStateChanged()
+{
+    if (m_category == Category::Queue)
+        applyFilter();
+    emit queueChanged();
+}
+
+QStringList EntryListModel::queueFilters() const
+{
+    return queueLabels;
+}
+
+void EntryListModel::setQueueFilter(int filter)
+{
+    if (filter < 0 || filter >= queueLabels.size() || filter == m_queueFilter)
+        return;
+    m_queueFilter = filter;
+    if (m_category == Category::Queue)
+        applyFilter();
+    emit queueFilterChanged();
 }
 
 void EntryListModel::setCategory(Category category)
@@ -609,6 +687,10 @@ void EntryListModel::setSearchText(const QString &text)
 bool EntryListModel::matches(const Row &row) const
 {
     switch (m_category) {
+    case Category::Queue:
+        if (!queueSection(row.downloadState))
+            return false;
+        break;
     case Category::Video:
         if (row.entry.mediaType != MediaType::Video)
             return false;
@@ -655,6 +737,35 @@ void EntryListModel::applyFilter()
 
 void EntryListModel::rebuildVisibleRows()
 {
+    if (m_category == Category::Queue) {
+        m_visible.clear();
+        m_filtered.clear();
+        for (int section = 1; section < queueLabels.size(); ++section) {
+            if (m_queueFilter && section != m_queueFilter)
+                continue;
+            QList<int> tasks;
+            for (int i = 0; i < m_rows.size(); ++i) {
+                const Row &row = m_rows.at(i);
+                if (queueSection(row.downloadState) == section && matches(row))
+                    tasks.append(i);
+            }
+            if (tasks.isEmpty())
+                continue;
+            std::stable_sort(tasks.begin(), tasks.end(), [this](int left, int right) {
+                return m_rows.at(left).queueOrder < m_rows.at(right).queueOrder;
+            });
+            Row &header = m_queueHeaders[section];
+            header.sectionCount = tasks.size();
+            header.header = true;
+            header.group = section;
+            header.entry.title = queueLabels.at(section);
+            m_visible.append(-section);
+            m_filtered.append(tasks);
+            if (!header.collapsed)
+                m_visible.append(tasks);
+        }
+        return;
+    }
     if (m_rows.isEmpty() || !m_rows.first().header) {
         m_filtered = m_visible = visibleSourceRows();
         return;
@@ -726,7 +837,7 @@ QList<int> EntryListModel::visibleSourceRows() const
 
 void EntryListModel::markQueued(int row)
 {
-    if (row < 0 || row >= m_visible.size())
+    if (!isEntryRow(row))
         return;
 
     Row &target = m_rows[m_visible.at(row)];
@@ -735,20 +846,22 @@ void EntryListModel::markQueued(int row)
     if (!isSelectable(target))
         return;
 
+    target.queueOrder = ++m_lastQueueOrder;
     putOnItsWay(target.selected,
                 target.downloadState,
                 target.progress,
                 target.speedText,
                 target.failureReason);
 
-    const QModelIndex changed = index(row);
-    emit dataChanged(changed, changed);
+    queueStateChanged();
+    if (m_category != Category::Queue)
+        emit dataChanged(index(row), index(row));
     emit selectionChanged();
 }
 
 void EntryListModel::setSelected(int row, bool selected)
 {
-    if (row < 0 || row >= m_visible.size())
+    if (!isEntryRow(row))
         return;
 
     Row &target = m_rows[m_visible.at(row)];
@@ -833,21 +946,26 @@ QList<DownloadRequest> EntryListModel::selectedRequests() const
 // 或搜索藏起来的行，那些行号在界面上不存在；而没被收下的行必须留在原态，
 // 标成排队中就成了永远等不到进度的僵尸行。按去重键认行，不要求行勾着：
 // 主列表模型不提供勾选（票 18），自动下载与直投领走的行同样从这里转排队态。
-void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted)
+void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format)
 {
-    QHash<QString, std::optional<BackendId>> choices;
-    for (const DownloadRequest &request : accepted)
-        choices.insert(dedupeKey(request.entry), request.backend);
+    QHash<QString, int> positions;
+    for (int i = 0; i < accepted.size(); ++i)
+        positions.insert(dedupeKey(accepted.at(i).entry), i);
 
     bool anythingChanged = false;
     for (Row &row : m_rows) {
-        const auto choice = choices.constFind(dedupeKey(row.entry));
-        if (!isSelectable(row) || choice == choices.cend())
+        const int position = positions.value(dedupeKey(row.entry), -1);
+        if (!isSelectable(row) || position < 0)
             continue;
+        const DownloadRequest &request = accepted.at(position);
         for (int i = 0; i < row.routes.size(); ++i) {
-            if (row.routes.at(i).backend == choice.value())
+            if (row.routes.at(i).backend == request.backend)
                 row.routeIndex = i;
         }
+        row.queueOrder = m_lastQueueOrder + position + 1;
+        const auto &entry = request.entry;
+        row.formatText = entry.requestedAudioFormat ? audioFormatSummary(*entry.requestedAudioFormat)
+            : formatSummary(entry.web && entry.web->discovered ? entry.web->format : format);
         putOnItsWay(row.selected,
                     row.downloadState,
                     row.progress,
@@ -858,7 +976,9 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted)
     if (!anythingChanged)
         return;
 
-    if (!m_visible.isEmpty())
+    m_lastQueueOrder += accepted.size();
+    queueStateChanged();
+    if (m_category != Category::Queue && !m_visible.isEmpty())
         emit dataChanged(index(0), index(static_cast<int>(m_visible.size()) - 1));
     emit selectionChanged();
 }
@@ -912,6 +1032,16 @@ bool EntryListModel::hasVisibleSelectableRows() const
     return false;
 }
 
+void EntryListModel::applyStarted(const QString &platform, const QString &contentId, Provenance provenance)
+{
+    const int source = sourceRowFor(platform, contentId);
+    if (source < 0)
+        return;
+    m_rows[source].runningBackend = provenance;
+    // 有些后端不报告进度，派发时先显示下载中，指标保持空白。
+    applyProgress({platform, contentId});
+}
+
 void EntryListModel::applyProgress(const DownloadProgress &progress)
 {
     const int source = sourceRowFor(progress.platform, progress.contentId);
@@ -927,7 +1057,10 @@ void EntryListModel::applyProgress(const DownloadProgress &progress)
     const bool wasSelectable = isSelectable(target);
     // 进度到达就意味着在下载，所以待下载态与失败态都直接提上来：假适配器是同步发进度的，
     // 事件会比 markDownloading 先到，只认 markDownloading 就会把那一次进度丢掉。
+    const bool started = target.downloadState != stateDownloading;
     target.downloadState = stateDownloading;
+    target.remainingText = progress.secondsRemaining && *progress.secondsRemaining >= 0
+                               ? formatDuration(*progress.secondsRemaining) : QString();
     target.failureReason.clear();
     target.progress = (progress.totalBytes && *progress.totalBytes > 0)
                           ? qBound(0.0,
@@ -935,8 +1068,11 @@ void EntryListModel::applyProgress(const DownloadProgress &progress)
                                        / static_cast<qreal>(*progress.totalBytes),
                                    1.0)
                           : -1.0;
-    target.speedText = progress.bytesPerSecond ? formatSpeed(*progress.bytesPerSecond) : QString();
+    target.speedText = progress.bytesPerSecond && *progress.bytesPerSecond >= 0
+                           ? formatSpeed(*progress.bytesPerSecond) : QString();
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
+    if (started)
+        queueStateChanged();
 
     // 这一行被过滤掉了就不发通知：那个行号在界面上不存在，QML 拿到会去索引一个没有的行。
     // 状态已经记在 m_rows 里，换个分类回来时是对的。
@@ -969,6 +1105,7 @@ void EntryListModel::applyFailure(const DownloadFailure &failure)
     target.failureReason = failure.reason;
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
 
+    queueStateChanged();
     const int row = visibleRowFor(source);
     if (row >= 0) {
         const QModelIndex changed = index(row);
@@ -1012,12 +1149,15 @@ void EntryListModel::applyConversionState(const QString &platform,
         return;
 
     const bool wasSelectable = isSelectable(target);
+    const bool moved = queueSection(target.downloadState) != queueSection(state);
     target.downloadState = state;
     target.progress = progress;
     target.speedText.clear();
     if (clearFailureReason)
         target.failureReason.clear();
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
+    if (moved)
+        queueStateChanged();
 
     const int row = visibleRowFor(source);
     if (row >= 0) {
@@ -1045,6 +1185,7 @@ void EntryListModel::applyPaused(const QString &platform, const QString &content
     target.speedText.clear();
     target.failureReason.clear();
 
+    queueStateChanged();
     const int row = visibleRowFor(source);
     if (row >= 0) {
         const QModelIndex changed = index(row);
@@ -1062,13 +1203,15 @@ void EntryListModel::applyResumed(const QString &platform, const QString &conten
     if (target.downloadState != statePaused)
         return;
 
-    // 恢复 = 重新入队等名额（定案 7）：回排队态，第一条进度到达才提成下载中。
+    // 恢复时服务会把任务追加到等待队尾。
+    target.queueOrder = ++m_lastQueueOrder;
     putOnItsWay(target.selected,
                 target.downloadState,
                 target.progress,
                 target.speedText,
                 target.failureReason);
 
+    queueStateChanged();
     const int row = visibleRowFor(source);
     if (row >= 0) {
         const QModelIndex changed = index(row);
@@ -1094,6 +1237,7 @@ void EntryListModel::applyCancelled(const QString &platform, const QString &cont
     target.failureReason.clear();
     const bool selectableFlipped = isSelectable(target) != wasSelectable;
 
+    queueStateChanged();
     const int row = visibleRowFor(source);
     if (row >= 0) {
         const QModelIndex changed = index(row);
@@ -1123,7 +1267,7 @@ void EntryListModel::retireRow(const QString &platform, const QString &contentId
 
 void EntryListModel::setBackendChoice(int row, int choice)
 {
-    if (row < 0 || row >= m_visible.size())
+    if (!isEntryRow(row))
         return;
 
     Row &target = m_rows[m_visible.at(row)];
@@ -1131,10 +1275,12 @@ void EntryListModel::setBackendChoice(int row, int choice)
         return;
 
     target.routeIndex = choice;
-    // 换后端就是换一句「将会拿到什么」，失败原因是上一个选择的后果，跟着清掉。
-    target.failureReason.clear();
-    if (target.downloadState == stateFailed)
+    // 已提交任务只有在重试被接受后才清除失败状态。
+    if (target.downloadState == stateFailed && !target.queueOrder) {
+        target.failureReason.clear();
         target.downloadState = statePending;
+        queueStateChanged();
+    }
 
     const QModelIndex changed = index(row);
     emit dataChanged(changed, changed);
@@ -1144,7 +1290,7 @@ void EntryListModel::setBackendChoice(int row, int choice)
 
 std::optional<BackendId> EntryListModel::backendChoiceAt(int row) const
 {
-    if (row < 0 || row >= m_visible.size())
+    if (!isEntryRow(row))
         return std::nullopt;
     return backendChoiceOf(m_rows.at(m_visible.at(row)));
 }
@@ -1158,7 +1304,7 @@ std::optional<BackendId> EntryListModel::backendChoiceOf(const Row &row)
 
 std::optional<MediaEntry> EntryListModel::entryAt(int row) const
 {
-    if (row < 0 || row >= m_visible.size())
+    if (!isEntryRow(row))
         return std::nullopt;
     return m_rows.at(m_visible.at(row)).entry;
 }

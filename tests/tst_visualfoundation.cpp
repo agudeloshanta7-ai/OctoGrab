@@ -1,7 +1,43 @@
 #include <QQuickStyle>
+#include <QtQml/qqml.h>
 #include <QtQuickTest>
 
 #include "../src/app/fontsetup.h"
+#include "../src/app/entrylistmodel.h"
+
+// 使用正式列表模型，任务只在内存里生成，不启动真实会话或读写媒体库。
+class QueueFixture : public octograb::EntryListModel
+{
+    Q_OBJECT
+public:
+    Q_INVOKABLE void populate(int count)
+    {
+        using namespace octograb;
+        QList<RoutedEntry> rows;
+        QList<DownloadRequest> requests;
+        for (int i = 0; i < count; ++i) {
+            MediaEntry entry;
+            entry.platform = "YouTube";
+            entry.contentId = QString::number(i);
+            entry.title = QStringLiteral("第 %1 集 · 城市与自然 ").arg(i + 1).repeated(12);
+            entry.author = "纪录片工作室";
+            entry.resolutionHeight = 1080;
+            entry.durationSeconds = 601;
+            rows.append(RoutedEntry{entry, {{BackendId::YtDlp, true}}});
+            requests.append(DownloadRequest{entry});
+        }
+        setSelectionEnabled(false);
+        setPauseCapableBackends({BackendId::YtDlp});
+        sync(rows, {});
+        markQueuedFor(requests, {ContainerFormat::Mp4});
+        applyProgress({"YouTube", "0", 42, 100, 2097152., 64});
+        applyConversionProgress("YouTube", "1", 35);
+        applyProgress({"YouTube", "2", 24, 100});
+        applyPaused("YouTube", "2");
+        applyFailure({"YouTube", "3", "请登录后重试。"});
+        setCategory(Category::Queue);
+    }
+};
 
 // 样张页与断言页都从这里进。源码目录由 CMake 经 QUICK_TEST_SOURCE_DIR 传进来，跑测试时不依赖当前工作目录。
 class VisualFoundationSetup : public QObject
@@ -16,6 +52,7 @@ public slots:
     {
         QQuickStyle::setStyle(QStringLiteral("Basic"));
         octograb::applyUiFont();
+        qmlRegisterType<QueueFixture>("OctoGrab.Tests", 1, 0, "QueueFixture");
     }
 };
 

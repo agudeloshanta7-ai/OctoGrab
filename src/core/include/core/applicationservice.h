@@ -192,6 +192,7 @@ signals:
     void libraryChanged();
     // 先创建并标记界面行，再启动可能同步失败的后端。
     void downloadsAccepted(const QList<DownloadRequest> &requests);
+    void downloadStarted(const QString &platform, const QString &contentId, Provenance provenance);
     void downloadProgressed(const DownloadProgress &progress);
     // 回退穷尽之后才发。回退本身是内部过程，界面上不单独标（ui.md 状态与反馈 1）。
     void downloadFailed(const DownloadFailure &failure);

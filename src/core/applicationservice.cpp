@@ -235,6 +235,8 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl)) {
                     // 回退占用的是同一个名额：它还是这一条的同一次下载，不额外排队。
                     m_running.append(Attempt{fallback, attempt->entry, attempt->tier, attempt->format});
+                    emit downloadStarted(failure.platform, failure.contentId,
+                                         fallback->provenanceFor(failure.platform));
                     fallback->download(attempt->entry, attempt->tier);
                     return;
                 }
@@ -590,10 +592,11 @@ void ApplicationService::finalizeRun(int runId)
 
     const bool succeeded = run.ingested > 0;
     if (run.ingested < run.total) {
-        const QString reason = QStringLiteral("%1 个文件未能入库。请检查保存目录权限和剩余空间。")
-                                   .arg(run.total - run.ingested);
-        if (!succeeded)
-            emit downloadFailed({run.platform, run.contentId, reason});
+        const QString reason = succeeded
+            ? QStringLiteral("%1 个文件未能入库。重试会重新提交整批，请先核对已入库的文件。")
+                  .arg(run.total - run.ingested)
+            : QStringLiteral("%1 个文件未能入库。请检查保存目录权限和剩余空间。").arg(run.total);
+        emit downloadFailed({run.platform, run.contentId, reason});
         // 微信没有下载行，批量直投也可能仅有部分文件失败。
         emit ingestFailed(reason);
     }
@@ -603,10 +606,9 @@ void ApplicationService::finalizeRun(int runId)
     // 留着就是一条永远停在「待下载」的僵尸行。常规后端的产物就是那一条本身，
     // 键对得上，行照旧留着并被库行吸收——那条规则一个字都不改。
     //
-    // 产物一个都没入库时不收：那次 run 对用户来说等于没发生，行留着才能就地重试；
-    // 只有一条 qWarning 而把行收掉，用户看到的是它凭空消失。
+    // 只有全部产物都已入库才收掉任务。上游明确跳过（零产物）仍沿用原来的提示。
     // 新解析可能已替换服务层列表，而旧载体仍在界面中，退役不取决于是否找到旧条目。
-    const bool retire = run.carrierRow && (succeeded || run.total == 0);
+    const bool retire = run.carrierRow && run.ingested == run.total;
     if (retire)
         dropResolvedEntry(run.platform, run.contentId);
 
@@ -1031,6 +1033,8 @@ void ApplicationService::pumpQueue()
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。
         m_running.append(next);
+        emit downloadStarted(next.entry.platform, next.entry.contentId,
+                             next.adapter->provenanceFor(next.entry.platform));
         next.adapter->download(next.entry, next.tier);
     }
     emit activeDownloadsChanged();

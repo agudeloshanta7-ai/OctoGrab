@@ -36,6 +36,11 @@ QString formatBytes(qint64 bytes);
 class EntryListModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(int queueCount READ queueCount NOTIFY queueChanged)
+    Q_PROPERTY(bool queueNeedsAttention READ queueNeedsAttention NOTIFY queueChanged)
+    Q_PROPERTY(QStringList queueFilters READ queueFilters CONSTANT)
+    Q_PROPERTY(int queueFilter READ queueFilter WRITE setQueueFilter NOTIFY queueFilterChanged)
+    Q_PROPERTY(int queueResultCount READ queueResultCount NOTIFY selectionChanged)
 public:
     // 角色名就是 QML 里 model.xxx 的名字。文本类角色一律返回已排好的显示字符串
     // （"3:33"、"21.4 MB"、"2160p"），没有值时返回空串——界面按「缺字段整段省略」拼分隔符。
@@ -71,13 +76,16 @@ public:
         GroupExpandedRole,
         GroupCheckStateRole,
         PreviewStatusRole,
+        SectionCountRole,
+        RemainingTextRole,
+        PlatformRole,
+        FormatTextRole,
     };
 
     // downloadState 的八个取值。字符串而不是枚举：跨到 QML 那边枚举要注册类型，
     // 字符串不用，而这一层本来就是给界面读的。
     static inline const QString statePending = QStringLiteral("pending");
-    // 用户已经点了下载、条目在服务层的队列里。它可能立刻起、也可能在等名额，
-    // 界面上两种都显示成「排队中…」的禁用按钮；进度事件一到就提成下载中。
+    // 已被服务层接受，等名额。派发后即使没有进度上报也显示下载中。
     static inline const QString stateQueued = QStringLiteral("queued");
     static inline const QString stateDownloading = QStringLiteral("downloading");
     // 转换两态（票 22，ADR-0014）：下载完成、产物进了转换队列（等待转换），
@@ -92,10 +100,11 @@ public:
     // 也与下载中不是一回事——票 02 留下的「失败行永远停在下载中」就是这个态补上的。
     static inline const QString stateFailed = QStringLiteral("failed");
 
-    // 分类 tabs（spec 故事 19 的六个）。播放列表与频道靠 sidecar 里的合集信息分，
+    // 分类 tabs。播放列表与频道靠 sidecar 里的合集信息分，
     // 那份信息票 05 才开始写：在此之前这两个分类做出来就是永远空的 tab，所以票 03 撤下过。
     enum class Category {
         All,
+        Queue,
         Video,
         Audio,
         Playlist,
@@ -107,6 +116,12 @@ public:
     static QStringList categoryLabels();
     static std::optional<Category> categoryAt(int index);
     static int defaultCategoryIndex();
+    int queueCount() const;
+    bool queueNeedsAttention() const;
+    QStringList queueFilters() const;
+    int queueFilter() const { return m_queueFilter; }
+    void setQueueFilter(int filter);
+    int queueResultCount() const { return m_filtered.size(); }
 
     // 排序（v0.3 票 01，对齐 4KVD+ 的名称/日期排序）。**只作用于库段**：非库行在前、
     // 库行在后的分区不变（票 18「在飞在前」），在飞段恒首次出现序（重排它进度行会乱跳）；
@@ -130,7 +145,7 @@ public:
     void syncGrouped(const QList<ResolveGroup> &groups, const QList<RoutedEntry> &entries,
                      const QHash<QString, ActiveDownload> &active, bool smart = false);
     void setGroupSelected(int header, bool selected);
-    void toggleGroup(int header);
+    Q_INVOKABLE void toggleGroup(int header);
     int selectedDirectCount() const;
     bool hasRows() const { return !m_rows.isEmpty(); }
 
@@ -151,9 +166,10 @@ public:
     void setCategory(Category category);
     void setSearchText(const QString &text);
 
-    // 用户点了下载：条目进了服务层的队列。行上先是排队态（进度事件到了才提成下载中），
+    // 用户点了下载：条目进了服务层的队列。行上先是排队态，
     // 否则那一下之后还能再点一次、把同一条排两遍队。
     void markQueued(int row);
+    void applyStarted(const QString &platform, const QString &contentId, Provenance provenance);
     void applyProgress(const DownloadProgress &progress);
     // 转换两态（票 22）：下载收尾、产物进转换队列 → 等待转换；ffmpeg 开工 → 转换中。
     // percent 0–99 画进度条；-1 = 探不到时长，只显「转换中…」不显百分比。
@@ -202,7 +218,7 @@ public:
     // 收请求列表而不是「全部勾选行」：downloadBatch 会丢掉没有后端接的条目，
     // 把没被收下的行也标成排队中，它就会永远停在那一态（僵尸行）。
     // 按去重键认行——批量的那一批里可能有被分类或搜索藏起来的行，那些行号在界面上不存在。
-    void markQueuedFor(const QList<DownloadRequest> &accepted);
+    void markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format = {});
     int selectedCount() const;
     // 「本次 N 条」的 N（票 15）：可勾的行数。与 selectedCount() 同域——数 m_rows 全体、
     // 不限可见，否则过滤态下 M 会大于 N。可勾的行恰好就是「这一批」（见 isSelectable：
@@ -215,7 +231,7 @@ public:
     // 有没有可勾的可见行。批量操作条照它决定出不出现（库条目一行都不可勾时它是假的）。
     bool hasVisibleSelectableRows() const;
 
-    // 用户在出处那一格换选了后端（覆盖）。换选会清掉上一次的失败原因：那是上一个选择的后果。
+    // 用户在出处那一格换选后端。已提交的任务在重试前保留失败原因。
     void setBackendChoice(int row, int choice);
     // 这一行现在选中的后端。没有候选（已入库、或只有一个后端接这条链接）时返回 std::nullopt，
     // 那时由服务层按路由表自己决定。
@@ -226,6 +242,8 @@ public:
     std::optional<MediaEntry> entryAt(int row) const;
 
 signals:
+    void queueChanged();
+    void queueFilterChanged();
     // 勾选数或可勾行变了。批量操作条上的「已选 N 条」与全选三态都绑它。
     void selectionChanged();
 
@@ -246,6 +264,11 @@ private:
         // 这时缩略图下沿的 overlay 整条不画，行上只剩速度文字一个反馈。
         qreal progress = -1.0;
         QString speedText;
+        QString remainingText;
+        QString formatText;
+        std::optional<Provenance> runningBackend;
+        qint64 queueOrder = 0;
+        int sectionCount = 0;
         QString failureReason;
         bool selected = false;
         // 下载已收尾、而这一行不会变成库行：下一次 sync() 不要再把它当「还在飞」留住。
@@ -263,6 +286,8 @@ private:
     bool offersSelection(const Row &row) const;
 
     bool matches(const Row &row) const;
+    void queueStateChanged();
+    bool isEntryRow(int row) const;
     QList<int> visibleSourceRows() const;
     void rebuildVisibleRows();
     void applyFilter();
@@ -280,6 +305,10 @@ private:
     static std::optional<BackendId> backendChoiceOf(const Row &row);
 
     QList<Row> m_rows;
+    // 队列标题不占任务的位置。m_visible 中负值 -n 指向第 n 个分区的标题。
+    QHash<int, Row> m_queueHeaders;
+    int m_queueFilter = 0;
+    qint64 m_lastQueueOrder = 0;
     // 暴露给界面的行，值是 m_rows 的下标。被过滤掉的行仍然留在 m_rows 里：
     // 它的进度事件还在来，换个分类回来时状态得是对的。
     QList<int> m_visible;

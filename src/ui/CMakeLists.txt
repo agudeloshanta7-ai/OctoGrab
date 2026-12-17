@@ -53,6 +53,7 @@ qt_add_qml_module(octograb_ui
         Thumbnail.qml
         ProvenanceBadge.qml
         EntryRow.qml
+        DownloadQueue.qml
         EmptyState.qml
         SelectionBar.qml
         TierSelect.qml

@@ -140,7 +140,10 @@ private slots:
     // 而名字是 QSettings 里的持久化格式，改动等于让已存的偏好失效。
     void tierEnumsIndicesAndLabelsAgreeWithOneAnother();
     void tierNamesAreThePersistedFormatAndUnknownNamesAreRejected();
-    void categoryLabelsFollowTheSixCategories();
+    void queueFollowsAllAndCountsOnlyUnfinishedTasks();
+    void failedTaskStaysInMainQueueUntilRetryOrIngest();
+    void queueSectionsFollowStateAcrossCollapseSearchAndSort();
+    void dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress();
     void videoAndAudioCategoriesSplitTheList();
     void processedCategoryShowsOnlyLibraryRows();
     void searchMatchesTitleAndAuthorIgnoringCase();
@@ -593,10 +596,11 @@ void TstEntryList::tierNamesAreThePersistedFormatAndUnknownNamesAreRejected()
 
 // 六个分类（spec 故事 19）。播放列表与频道曾被票 03 撤下（那时 sidecar 里没有合集信息，
 // 做出来就是两个永远空的 tab）；票 05 让合集信息进了 sidecar，两个 tab 于是加回来。
-void TstEntryList::categoryLabelsFollowTheSixCategories()
+void TstEntryList::queueFollowsAllAndCountsOnlyUnfinishedTasks()
 {
     QCOMPARE(EntryListModel::categoryLabels(),
              (QStringList{QStringLiteral("全部"),
+                          QStringLiteral("下载队列"),
                           QStringLiteral("视频"),
                           QStringLiteral("音频"),
                           QStringLiteral("播放列表"),
@@ -604,18 +608,129 @@ void TstEntryList::categoryLabelsFollowTheSixCategories()
                           QStringLiteral("已处理")}));
 
     QVERIFY(EntryListModel::categoryAt(0) == EntryListModel::Category::All);
-    QVERIFY(EntryListModel::categoryAt(1) == EntryListModel::Category::Video);
-    QVERIFY(EntryListModel::categoryAt(2) == EntryListModel::Category::Audio);
-    QVERIFY(EntryListModel::categoryAt(3) == EntryListModel::Category::Playlist);
-    QVERIFY(EntryListModel::categoryAt(4) == EntryListModel::Category::Channel);
-    QVERIFY(EntryListModel::categoryAt(5) == EntryListModel::Category::Processed);
+    QVERIFY(EntryListModel::categoryAt(1) == EntryListModel::Category::Queue);
+    QVERIFY(EntryListModel::categoryAt(2) == EntryListModel::Category::Video);
+    QVERIFY(EntryListModel::categoryAt(3) == EntryListModel::Category::Audio);
+    QVERIFY(EntryListModel::categoryAt(4) == EntryListModel::Category::Playlist);
+    QVERIFY(EntryListModel::categoryAt(5) == EntryListModel::Category::Channel);
+    QVERIFY(EntryListModel::categoryAt(6) == EntryListModel::Category::Processed);
 
     // tab 的下标是唯一输入，越界不能拿它去索引枚举表。
     QVERIFY(!EntryListModel::categoryAt(-1).has_value());
-    QVERIFY(!EntryListModel::categoryAt(6).has_value());
+    QVERIFY(!EntryListModel::categoryAt(7).has_value());
 
     QVERIFY(EntryListModel::categoryAt(EntryListModel::defaultCategoryIndex())
             == EntryListModel::Category::All);
+
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    const auto a = entry("a", "A");
+    const auto b = entry("b", "B");
+    model.sync({{a}, {b}}, {ingested(entry("c", "C"))});
+    model.setCategory(EntryListModel::Category::Audio);
+    model.markQueuedFor({{a}});
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(model.queueCount(), 1);
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(roleAt(model, 0, EntryListModel::TitleRole), "等待中");
+    QVERIFY(!model.entryAt(0));
+    QCOMPARE(model.entryAt(1)->contentId, "a");
+    model.applyFailure({kPlatform, "a", "保存失败"});
+    QCOMPARE(roleAt(model, 0, EntryListModel::TitleRole), "失败");
+    QVERIFY(model.queueNeedsAttention());
+    model.setCategory(EntryListModel::Category::All);
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(roleAt(model, 0, EntryListModel::FailureReasonRole), "保存失败");
+    model.sync({{b}}, {ingested(a)});
+    QCOMPARE(model.queueCount(), 0);
+    QVERIFY(!model.queueNeedsAttention());
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void TstEntryList::failedTaskStaysInMainQueueUntilRetryOrIngest()
+{
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    const auto a = entry("a", "A");
+    model.sync({withTwoRoutes(a)}, {});
+    model.markQueuedFor({{a}});
+    model.applyFailure({kPlatform, "a", "入库失败"});
+    model.sync({}, {});
+    QCOMPARE(model.queueCount(), 1);
+    model.setBackendChoice(0, 1);
+    QVERIFY(model.queueNeedsAttention());
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(roleAt(model, 1, EntryListModel::FailureReasonRole), "入库失败");
+    model.markQueuedFor({{a, BackendId::YtDlp}});
+    QVERIFY(!model.queueNeedsAttention());
+    QCOMPARE(model.queueCount(), 1);
+    model.sync({}, {ingested(a)});
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void TstEntryList::queueSectionsFollowStateAcrossCollapseSearchAndSort()
+{
+    EntryListModel model;
+    model.setSelectionEnabled(false);
+    const auto a = entry("a", "Zulu");
+    const auto b = entry("b", "Alpha");
+    const auto c = entry("c", "Beta");
+    model.sync({{a}, {b}, {c}}, {});
+    model.markQueuedFor({{a}, {b}, {c}});
+    model.setCategory(EntryListModel::Category::Queue);
+    model.setSortOrder(EntryListModel::SortOrder::Title);
+    QCOMPARE(model.entryAt(1)->title, "Zulu");
+    model.toggleGroup(0);
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(roleAt(model, 0, EntryListModel::SectionCountRole), 3);
+    model.applyProgress(halfWay("a"));
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(roleAt(model, 0, EntryListModel::TitleRole), "进行中");
+    QCOMPARE(roleAt(model, 1, EntryListModel::RemainingTextRole), "0:01");
+    model.applyPaused(kPlatform, "a");
+    QCOMPARE(roleAt(model, 1, EntryListModel::TitleRole), "已暂停");
+    QVERIFY(roleAt(model, 2, EntryListModel::RemainingTextRole).toString().isEmpty());
+    model.applyConversionQueued(kPlatform, "b");
+    model.applyConversionProgress(kPlatform, "b", 34);
+    QCOMPARE(roleAt(model, 0, EntryListModel::TitleRole), "进行中");
+    QCOMPARE(roleAt(model, 1, EntryListModel::ProgressRole), 0.34);
+    model.setQueueFilter(3);
+    QCOMPARE(model.rowCount(), 2);
+    model.setSearchText("Beta");
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(model.queueCount(), 3);
+    model.setSearchText({});
+    model.applyResumed(kPlatform, "a");
+    QCOMPARE(model.rowCount(), 0);
+    model.setQueueFilter(0);
+    model.toggleGroup(2);
+    QCOMPARE(model.entryAt(3)->title, "Beta");
+    QCOMPARE(model.entryAt(4)->title, "Zulu"); // 恢复后在等待队尾
+    model.applyProgress({kPlatform, "a"});
+    QVERIFY(roleAt(model, 1, EntryListModel::RemainingTextRole).toString().isEmpty());
+    model.applyCancelled(kPlatform, "a");
+    QCOMPARE(model.queueCount(), 2);
+    QCOMPARE(model.rowCount(), 4);
+}
+
+void TstEntryList::dispatchedTaskShowsSourceAndRequestedFormatBeforeFirstProgress()
+{
+    EntryListModel model;
+    const auto a = entry("a", "A");
+    auto b = audio("b", "B");
+    b.requestedAudioFormat = AudioFormat::Mp3;
+    model.sync({withTwoRoutes(a), {b}}, {});
+    model.markQueuedFor({{a}, {b}}, {ContainerFormat::Mp4});
+    model.setCategory(EntryListModel::Category::Queue);
+    model.applyStarted(kPlatform, "a", {BackendId::YtDlp, true});
+    QCOMPARE(roleAt(model, 0, EntryListModel::TitleRole), "进行中");
+    QCOMPARE(roleAt(model, 1, EntryListModel::PlatformRole), "youtube");
+    QCOMPARE(roleAt(model, 1, EntryListModel::FormatTextRole), "MP4");
+    QCOMPARE(roleAt(model, 1, EntryListModel::ProgressRole), -1.0);
+    QCOMPARE(roleAt(model, 1, EntryListModel::BackendNameRole), "yt-dlp");
+    QCOMPARE(roleAt(model, 3, EntryListModel::FormatTextRole), "MP3");
 }
 
 void TstEntryList::videoAndAudioCategoriesSplitTheList()
@@ -2362,7 +2477,9 @@ void TstEntryList::synchronousFailureRemainsVisible()
     service.addAdapter(&adapter);
     EntryListModel model;
     model.setSelectionEnabled(false);
-    connect(&service, &ApplicationService::downloadsAccepted, &model, &EntryListModel::markQueuedFor);
+    connect(&service, &ApplicationService::downloadsAccepted, &model,
+            [&](const auto &requests) { model.markQueuedFor(requests); });
+    connect(&service, &ApplicationService::downloadStarted, &model, &EntryListModel::applyStarted);
     connect(&service, &ApplicationService::downloadFailed, &model, &EntryListModel::applyFailure);
     QVERIFY(service.resolveUrl(QUrl("https://www.douyin.com/video/123")));
     model.sync(service.resolvedEntries(), {});

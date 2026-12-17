@@ -211,6 +211,9 @@ target_link_libraries(tst_wechatadapter PRIVATE
 
 qt_add_executable(tst_visualfoundation
     tst_visualfoundation.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.h
+    ${CMAKE_SOURCE_DIR}/src/app/formatchoices.cpp
     ${CMAKE_SOURCE_DIR}/src/app/fontsetup.cpp
     ${CMAKE_SOURCE_DIR}/src/app/fontsetup.h
 )
@@ -218,6 +221,7 @@ target_link_libraries(tst_visualfoundation PRIVATE
     Qt6::QuickTest
     Qt6::QuickControls2
     octograb_ui
+    octograb_core
 )
 
 # 断言页与样张页都从源码目录找（QUICK_TEST_SOURCE_DIR 是编译期宏），不依赖当前工作目录。

@@ -347,6 +347,7 @@ AppSession::AppSession(QObject *parent)
             &m_model,
             &EntryListModel::applyProgress);
     connect(&m_service, &ApplicationService::downloadsAccepted, this, &AppSession::enqueueAccepted);
+    connect(&m_service, &ApplicationService::downloadStarted, &m_model, &EntryListModel::applyStarted);
     // 回退穷尽之后才会到这里：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级）。
     connect(&m_service, &ApplicationService::downloadFailed, &m_model, &EntryListModel::applyFailure);
     // 暂停/恢复/取消三态（v0.3 票 09）：只住主列表（在飞与暂停的行都在那边，批次是纯挑选面）。
@@ -1148,7 +1149,7 @@ void AppSession::enqueueAccepted(const QList<DownloadRequest> &accepted)
     syncModels();
     // 只把真收下的那些行标成排队中：downloadBatch 会丢掉没有后端接的条目，
     // 把没被收下的行也标成排队中，它就会永远停在那一态。
-    m_model.markQueuedFor(accepted);
+    m_model.markQueuedFor(accepted, m_format);
     // 行全被下载领走时窗口自动藏（勾部分下载时走的走、留的留，窗口不动）。
     if (!groupedPreview() && m_batchModel.selectableRowCount() == 0)
         setResolveWindowVisible(false);

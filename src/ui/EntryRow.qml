@@ -19,6 +19,16 @@ Item {
     // <0 表示没有可显示的进度，缩略图下沿那条 overlay 就不画。
     property real progress: -1
     property string speedText
+    property bool queueMode: false
+    property string platform
+    property string formatText
+    property string remainingText
+    readonly property string queueStatus: {
+        const state = queued ? qsTr("等待中") : paused ? qsTr("已暂停")
+                    : waitingConvert ? qsTr("等待转换") : converting ? qsTr("转换中")
+                    : failed ? qsTr("失败") : qsTr("下载中")
+        return progress < 0 ? state : state + "  " + Math.round(progress * 100) + "%"
+    }
     property string backendName
     property bool watermarkFree: false
     // 覆盖（ui.md 屏幕骨架 2）：还没入库时出处那一格能点，就地展开下拉换后端。
@@ -86,7 +96,7 @@ Item {
         elide: Text.ElideRight
     }
 
-    implicitHeight: Theme.entryRowHeight
+    implicitHeight: Theme.entryRowHeight + (queueMode ? Theme.space3 : 0)
 
     // 失败行的底走 danger.muted——ui.md 状态色表里给这个 token 定的用处就是它。
     // 声明在悬停层之前，所以悬停仍然盖得住它。
@@ -141,12 +151,12 @@ Item {
         // 勾选框的占位是固定的一段（命中区 24 + 左间距 8），不可勾的行也留着：
         // 两种行的缩略图与文字列起点必须一致，否则「已处理」与「待下载」混在一起时左右晃。
         anchors.left: parent.left
-        anchors.leftMargin: Theme.space4 + Theme.hitAreaIcon + Theme.space2
+        anchors.leftMargin: row.queueMode ? Theme.space4 : Theme.space4 + Theme.hitAreaIcon + Theme.space2
         anchors.verticalCenter: parent.verticalCenter
         source: row.thumbnailSource
         durationText: row.durationText
         // 已暂停也画冻结的进度（v0.3 票 09 定案 4）：进度条停在暂停那一刻的百分比。
-        progress: row.downloading || row.converting || row.paused ? row.progress : -1
+        progress: !row.queueMode && (row.downloading || row.converting || row.paused) ? row.progress : -1
         playOverlayVisible: row.inLibrary
         onPlayOverlayClicked: row.playClicked()
     }
@@ -154,6 +164,8 @@ Item {
     // 右侧动作区。ui.md：下载中时这一格临时换成速度文字，不同时出现两套动作。
     Row {
         id: actionArea
+        width: row.queueMode ? Math.max(implicitWidth, row.width < 720 ? 96 : 128) : implicitWidth
+        layoutDirection: row.queueMode ? Qt.RightToLeft : Qt.LeftToRight
 
         anchors.right: parent.right
         anchors.rightMargin: Theme.space4
@@ -202,7 +214,7 @@ Item {
                                       ? qsTr("转换中 %1%").arg(Math.round(row.progress * 100))
                                       : qsTr("转换中…"))
                   : ""
-            visible: row.downloading || row.paused || row.waitingConvert || row.converting
+            visible: !row.queueMode && (row.downloading || row.paused || row.waitingConvert || row.converting)
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeBody
             font.weight: Theme.fontWeightRegular
@@ -232,7 +244,8 @@ Item {
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
             enabled: !row.queued
-            visible: !row.previewOnly && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
+            visible: !row.previewOnly && !(row.queueMode && row.queued)
+                     && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
             onClicked: row.paused ? row.resumeClicked() : row.downloadClicked()
         }
 
@@ -242,6 +255,7 @@ Item {
         // 控件保持 enabled 悬停才活得下来，点击在这里拦。
         IconButton {
             id: pauseAction
+            objectName: "pauseTask"
 
             glyph: Theme.iconPause
             text: qsTr("暂停")
@@ -272,6 +286,7 @@ Item {
     // Row 会跳过不可见的子项，所以已处理徽章隐去时不会在数值列右边留一个空洞。
     Row {
         id: rightCluster
+        visible: !row.queueMode
 
         anchors.right: actionArea.left
         anchors.rightMargin: Theme.space3
@@ -341,11 +356,34 @@ Item {
     }
 
     Column {
+        id: queueMetrics
+        visible: row.queueMode
+        anchors.right: actionArea.left
+        anchors.rightMargin: Theme.space3
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Theme.space1
+        width: row.width < 880 ? 104 : 168
+        Text {
+            text: row.queueStatus
+            font.pixelSize: Theme.fontSizeMeta
+            font.features: Theme.fontFeaturesTabular
+            font.contextFontMerging: true
+            color: row.failed ? Theme.dangerFg : row.downloading || row.converting
+                   ? Theme.accentFg : Theme.fgMuted
+        }
+        ProgressBar {
+            width: parent.width
+            visible: row.progress >= 0
+            value: Math.max(0, row.progress)
+        }
+    }
+
+    Column {
         id: textColumn
 
         anchors.left: thumbnail.right
         anchors.leftMargin: Theme.space3
-        anchors.right: rightCluster.left
+        anchors.right: row.queueMode ? queueMetrics.left : rightCluster.left
         anchors.rightMargin: Theme.space3
         anchors.verticalCenter: parent.verticalCenter
         spacing: 0
@@ -355,6 +393,7 @@ Item {
 
             width: textColumn.width
             text: row.title
+            textFormat: Text.PlainText
             // 已处理 = 整行降到 fg.muted（ui.md 条目行的密度）。这一行上只有标题是
             // fg.default，作者、数值列与出处徽章本来就是 fg.muted，所以「整行降」落到
             // 实现上就是这一处换色——不给整行套 opacity：那会把已处理徽章的底与字
@@ -362,7 +401,7 @@ Item {
             // 不划线、不加边框：12px 中文划掉会糊成一条线。
             color: row.inLibrary ? Theme.fgMuted : Theme.fgDefault
             font.pixelSize: Theme.fontSizeBody
-            font.weight: Theme.fontWeightRegular
+            font.weight: row.queueMode ? Theme.fontWeightSemibold : Theme.fontWeightRegular
             font.contextFontMerging: true
             lineHeightMode: Text.FixedHeight
             lineHeight: Theme.lineHeightBody
@@ -375,13 +414,28 @@ Item {
             id: authorLabel
 
             width: textColumn.width
-            text: row.author
+            text: row.queueMode
+                ? [row.platform, row.resolutionText, row.formatText, row.backendName, row.author,
+                   row.sizeText].filter(Boolean).join("  ·  ") : row.author
+            textFormat: Text.PlainText
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeMeta
             font.weight: Theme.fontWeightRegular
             font.contextFontMerging: true
             lineHeightMode: Text.FixedHeight
             lineHeight: Theme.lineHeightMeta
+            elide: Text.ElideRight
+        }
+
+        Text {
+            visible: row.queueMode && row.downloading && text.length > 0
+            width: textColumn.width
+            text: [row.speedText, row.remainingText ? qsTr("剩余 %1").arg(row.remainingText) : ""]
+                  .filter(Boolean).join("    ")
+            color: Theme.accentFg
+            font.pixelSize: Theme.fontSizeMeta
+            font.contextFontMerging: true
+            font.features: Theme.fontFeaturesTabular
             elide: Text.ElideRight
         }
 
@@ -394,6 +448,7 @@ Item {
             width: textColumn.width
             visible: row.failed && row.failureReason.length > 0
             text: row.failureReason
+            textFormat: Text.PlainText
             color: Theme.dangerFg
             font.pixelSize: Theme.fontSizeMeta
             font.weight: Theme.fontWeightRegular

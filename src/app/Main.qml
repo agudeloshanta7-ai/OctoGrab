@@ -42,6 +42,8 @@ Window {
         id: app
     }
 
+    readonly property bool inQueue: app.categoryIndex === 1
+
     // 解析窗（票 18，ADR-0011）：合集解析结果的唯一住所，非模态、关即藏。
     // 显隐 / 芯片 / 置前的状态机在 AppSession，这里只给它主窗口引用（打开时居中于它）。
     // 窗体对象常驻：藏只是 visible=false，批次视图的滚动等状态留在窗体里；
@@ -376,9 +378,6 @@ Window {
 
         // ---- 分类 tabs 与搜索 ----
         //
-        // 六个分类（spec 故事 19）。播放列表与频道曾被票 03 撤下（那时 sidecar 里没有
-        // 合集信息，做出来就是两个永远空的 tab）；票 05 让合集信息进了 sidecar，两个加回来。
-        //
         // tab 行的底与下沿边框由这个容器出（TabBar 自己不画底，见 src/ui/TabBar.qml）：
         // tab 与搜索框共用一条底，画在控件里就会画两遍、搜索框那一段还缺底。
         Rectangle {
@@ -402,6 +401,8 @@ Window {
 
                 TabBar {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    clip: true
                     Layout.preferredHeight: Theme.controlHeight
                     // 贴底：选中项下沿那条指示条要压在容器的 1px 边框上。
                     Layout.alignment: Qt.AlignBottom
@@ -417,7 +418,20 @@ Window {
                             required property int index
                             required property string modelData
 
-                            text: modelData
+                            horizontalPadding: window.width < 820 ? Theme.space2 : Theme.space3
+                            text: index === 1 && app.entries.queueCount
+                                  ? modelData + "  " + app.entries.queueCount
+                                  : modelData
+                            Rectangle {
+                                visible: index === 1 && app.entries.queueNeedsAttention
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.topMargin: Theme.space1
+                                width: Theme.space2
+                                height: width
+                                radius: width / 2
+                                color: Theme.dangerFg
+                            }
                         }
                     }
                 }
@@ -427,7 +441,7 @@ Window {
                 // 会话内有效、不持久化。解析窗不加排序（批次序 = 后端序）。
                 Text {
                     Layout.alignment: Qt.AlignVCenter
-                    text: qsTr("%1 条").arg(entryList.count)
+                    text: qsTr("%1 条").arg(window.inQueue ? app.entries.queueResultCount : entryList.count)
                     color: Theme.fgMuted
                     font.pixelSize: Theme.fontSizeMeta
                     font.weight: Theme.fontWeightRegular
@@ -439,6 +453,7 @@ Window {
 
                 IconButton {
                     id: sortButton
+                    visible: !window.inQueue
 
                     Layout.alignment: Qt.AlignVCenter
                     glyph: Theme.iconSort
@@ -470,7 +485,7 @@ Window {
                 TextField {
                     id: searchField
 
-                    Layout.preferredWidth: Theme.controlImplicitWidth + Theme.space5
+                    Layout.preferredWidth: window.width < 820 ? 136 : Theme.controlImplicitWidth + Theme.space5
                     Layout.alignment: Qt.AlignVCenter
                     placeholderText: qsTr("搜索标题或作者")
                     // 每敲一个字就过滤：票面要百条规模下即时响应，模型侧实测 500 条 0.04ms。
@@ -503,7 +518,8 @@ Window {
 
                 anchors.fill: parent
                 clip: true
-                model: app.entries
+                visible: !window.inQueue
+                model: window.inQueue ? null : app.entries
 
                 delegate: EntryRow {
                     width: entryList.width
@@ -571,10 +587,19 @@ Window {
 
             EmptyState {
                 anchors.fill: parent
-                visible: entryList.count === 0
+                visible: !window.inQueue && entryList.count === 0
                 // categoryIndex 0 是「全部」：只有它还空着才是真的空库。
                 title: listArea.emptyTitles[listArea.emptyKind]
                 hint: listArea.emptyHints[listArea.emptyKind]
+            }
+
+            Loader {
+                anchors.fill: parent
+                active: window.inQueue
+                sourceComponent: DownloadQueue {
+                    session: app
+                    onRecoveryRequested: key => window.showWeb(app.webRecoveryUrl(key), key)
+                }
             }
         }
     }

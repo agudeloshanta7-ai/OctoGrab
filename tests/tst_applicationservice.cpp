@@ -1902,8 +1902,9 @@ void TstApplicationService::reportsPartialIngest()
     QCOMPARE(seam.service.library().entries().size(), 1);
     QCOMPARE(notice.size(), 1);
     QVERIFY(notice.first().first().toString().startsWith("1 "));
-    QCOMPARE(failed.size(), 0);
-    QVERIFY(seam.service.resolvedEntries().isEmpty());
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(failed.first().first().value<DownloadFailure>().contentId, carrier.contentId);
+    QCOMPARE(seam.service.resolvedEntries().size(), 1);
 }
 
 // 零产物 + skip 锚点不是失败（票 17，ui.md 状态与反馈 9）：载体行照样收尾消失，
@@ -2383,6 +2384,9 @@ void TstApplicationService::downloadBatchIngestsEveryEntryWithItsOwnSidecar()
 void TstApplicationService::batchDownloadsRunThroughABoundedQueue()
 {
     MainSeam seam;
+    QStringList started;
+    connect(&seam.service, &ApplicationService::downloadStarted, this,
+            [&](const QString &, const QString &id) { started.append(id); });
     QList<MediaEntry> batch;
     for (int index = 0; index < 7; ++index)
         batch.append(candidate(kTitle, kAuthor, QStringLiteral("id%1").arg(index)));
@@ -2393,10 +2397,12 @@ void TstApplicationService::batchDownloadsRunThroughABoundedQueue()
     QCOMPARE(seam.service.downloadBatch(requestsFor(batch), TierSelection{}).size(), 7);
     // 七条全部收下，但同时只有三条真起了进程。
     QCOMPARE(seam.adapter.startedDownloads(), 3);
+    QCOMPARE(started, QStringList({"id0", "id1", "id2"}));
 
     // 完成一条，队列补一条上来；名额始终是三个，不会越补越多。
     seam.adapter.completeNextDownload();
     QCOMPARE(seam.adapter.startedDownloads(), 4);
+    QCOMPARE(started.last(), "id3");
     QCOMPARE(seam.service.library().entries().size(), qsizetype{1});
 
     seam.adapter.completeNextDownload();
