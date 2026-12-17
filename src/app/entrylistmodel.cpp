@@ -201,6 +201,10 @@ QHash<int, QByteArray> EntryListModel::roleNames() const
         {SelectedRole, "selected"},
         {SelectableRole, "selectable"},
         {PauseSupportedRole, "pauseSupported"},
+        {GroupHeaderRole, "groupHeader"},
+        {GroupExpandedRole, "groupExpanded"},
+        {GroupCheckStateRole, "groupCheckState"},
+        {PreviewStatusRole, "previewStatus"},
     };
 }
 
@@ -213,8 +217,31 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     const MediaEntry &entry = row.entry;
 
     switch (role) {
+    case GroupHeaderRole:
+        return row.header;
+    case GroupExpandedRole:
+        return !row.collapsed;
+    case GroupCheckStateRole: {
+        if (!row.header)
+            return -1;
+        int total = 0;
+        int selected = 0;
+        for (int i = m_visible.at(index.row()) + 1; i < m_rows.size(); ++i) {
+            const Row &child = m_rows.at(i);
+            if (child.header)
+                break;
+            if (offersSelection(child) && matches(child)) {
+                ++total;
+                selected += child.selected;
+            }
+        }
+        return !total ? -1 : !selected ? int(Qt::Unchecked)
+            : selected == total ? int(Qt::Checked) : int(Qt::PartiallyChecked);
+    }
+    case PreviewStatusRole:
+        return row.previewStatus;
     case TitleRole:
-        return entry.title;
+        return row.direct ? QStringLiteral("抖音直投（视频数量未知）") : entry.title;
     case AuthorRole:
         return entry.author;
     case DurationTextRole:
@@ -287,12 +314,131 @@ bool EntryListModel::isSelectable(const Row &row)
 
 bool EntryListModel::offersSelection(const Row &row) const
 {
-    return m_selectionEnabled && isSelectable(row);
+    return m_selectionEnabled && !row.header && row.previewStatus.isEmpty() && isSelectable(row);
 }
 
 void EntryListModel::setSelectionEnabled(bool enabled)
 {
     m_selectionEnabled = enabled;
+}
+
+void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
+                                 const QList<RoutedEntry> &entries,
+                                 const QHash<QString, ActiveDownload> &active)
+{
+    QHash<QString, int> previous;
+    QSet<int> collapsed;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row &old = m_rows.at(i);
+        if (old.header && old.collapsed)
+            collapsed.insert(old.group);
+        if (!old.header && offersSelection(old))
+            previous.insert(dedupeKey(old.entry), i);
+    }
+
+    QList<Row> rows;
+    auto next = entries.cbegin();
+    for (int i = 0; i < groups.size(); ++i) {
+        const ResolveGroup &group = groups.at(i);
+        const bool hasEntries = next != entries.cend() && next->sourceGroup == i;
+        if (!hasEntries && group.count > group.duplicates)
+            continue; // 该组已全部入队。失败、零条和全重复仍有信息要显示。
+        Row header;
+        header.header = true;
+        header.group = i;
+        header.collapsed = collapsed.contains(i);
+        const QString source = group.url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery
+                                                          | QUrl::RemoveFragment);
+        const QString title = hasEntries && next->entry.collection
+            ? next->entry.collection->title : QString();
+        header.entry.title = QStringLiteral("%1 · %2").arg(i + 1).arg(
+            title.isEmpty() ? source : title + QStringLiteral(" · ") + source);
+        header.failureReason = group.failure;
+        if (!group.failure.isEmpty())
+            header.previewStatus = QStringLiteral("解析失败 · %1").arg(group.failure);
+        else if (group.count < 0) {
+            const bool waiting = i > 0 && groups.at(i - 1).count < 0
+                                 && groups.at(i - 1).failure.isEmpty();
+            header.previewStatus = waiting ? QStringLiteral("等待解析…") : QStringLiteral("解析中…");
+        }
+        else if (hasEntries && next->urlOnly)
+            header.previewStatus = QStringLiteral("抖音直投 · 数量未知");
+        else {
+            header.previewStatus = QStringLiteral("解析出 %1 条").arg(group.count);
+            if (group.duplicates)
+                header.previewStatus += QStringLiteral(" · 重复 %1 条").arg(group.duplicates);
+        }
+        rows.append(std::move(header));
+        while (next != entries.cend() && next->sourceGroup == i) {
+            const RoutedEntry &item = *next++;
+            const QString key = dedupeKey(item.entry);
+            Row row;
+            row.group = i;
+            row.entry = item.entry;
+            row.direct = item.urlOnly;
+            if (item.processed)
+                row.previewStatus = QStringLiteral("已入库");
+            else if (active.contains(key)) {
+                switch (active.value(key)) {
+                case ActiveDownload::Queued: row.previewStatus = QStringLiteral("排队中"); break;
+                case ActiveDownload::Downloading: row.previewStatus = QStringLiteral("下载中"); break;
+                case ActiveDownload::Paused: row.previewStatus = QStringLiteral("已暂停"); break;
+                case ActiveDownload::Processing: row.previewStatus = QStringLiteral("处理中"); break;
+                }
+            } else if (item.routes.isEmpty()) {
+                row.previewStatus = QStringLiteral("无可用后端");
+            } else {
+                row.routes = item.routes;
+                row.selected = true;
+                if (previous.contains(key)) {
+                    const Row &old = m_rows.at(previous.value(key));
+                    row.selected = old.selected;
+                    for (int j = 0; j < row.routes.size(); ++j) {
+                        if (row.routes.at(j).backend == backendChoiceOf(old))
+                            row.routeIndex = j;
+                    }
+                }
+            }
+            rows.append(std::move(row));
+        }
+    }
+    beginResetModel();
+    m_rows = std::move(rows);
+    rebuildVisibleRows();
+    endResetModel();
+    emit selectionChanged();
+}
+
+int EntryListModel::selectedDirectCount() const
+{
+    return std::ranges::count_if(m_rows, [](const Row &row) { return row.direct && row.selected; });
+}
+
+void EntryListModel::toggleGroup(int header)
+{
+    if (header < 0 || header >= rowCount())
+        return;
+    Row &row = m_rows[m_visible.at(header)];
+    if (!row.header)
+        return;
+    row.collapsed = !row.collapsed;
+    applyFilter();
+}
+
+void EntryListModel::setGroupSelected(int header, bool selected)
+{
+    if (header < 0 || header >= rowCount())
+        return;
+    const Row &row = m_rows.at(m_visible.at(header));
+    if (!row.header)
+        return;
+    for (int source : std::as_const(m_filtered)) {
+        Row &child = m_rows[source];
+        if (child.group == row.group && offersSelection(child))
+            child.selected = selected;
+    }
+    emit dataChanged(index(header), index(rowCount() - 1));
+    emit selectionChanged();
 }
 
 void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
@@ -426,7 +572,7 @@ void EntryListModel::sync(const QList<RoutedEntry> &resolvedEntries,
 
     beginResetModel();
     m_rows = std::move(rows);
-    m_visible = visibleSourceRows();
+    rebuildVisibleRows();
     endResetModel();
     // 行的集合换了，「已选 N 条」与全选三态跟着变。
     emit selectionChanged();
@@ -499,10 +645,39 @@ bool EntryListModel::matches(const Row &row) const
 void EntryListModel::applyFilter()
 {
     beginResetModel();
-    m_visible = visibleSourceRows();
+    rebuildVisibleRows();
     endResetModel();
     // 可见的行换了，全选那颗勾选框的三态与「有没有可勾的行」跟着变。
     emit selectionChanged();
+}
+
+void EntryListModel::rebuildVisibleRows()
+{
+    if (m_rows.isEmpty() || !m_rows.first().header) {
+        m_filtered = m_visible = visibleSourceRows();
+        return;
+    }
+    m_filtered.clear();
+    m_visible.clear();
+    int header = -1;
+    bool shown = false;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row &row = m_rows.at(i);
+        if (row.header) {
+            header = i;
+            shown = m_searchText.isEmpty();
+            if (shown)
+                m_visible.append(i);
+        } else if (matches(row)) {
+            m_filtered.append(i);
+            if (!shown) {
+                m_visible.append(header);
+                shown = true;
+            }
+            if (!m_rows.at(header).collapsed)
+                m_visible.append(i);
+        }
+    }
 }
 
 QList<int> EntryListModel::visibleSourceRows() const
@@ -581,13 +756,19 @@ void EntryListModel::setSelected(int row, bool selected)
     target.selected = selected;
     const QModelIndex changed = index(row);
     emit dataChanged(changed, changed);
+    if (target.group >= 0) {
+        int header = row - 1;
+        while (header >= 0 && !m_rows.at(m_visible.at(header)).header)
+            --header;
+        emit dataChanged(index(header), index(header), {GroupCheckStateRole});
+    }
     emit selectionChanged();
 }
 
 void EntryListModel::setAllVisibleSelected(bool selected)
 {
     bool anythingChanged = false;
-    for (const int source : m_visible) {
+    for (const int source : m_filtered) {
         Row &target = m_rows[source];
         if (!offersSelection(target) || target.selected == selected)
             continue;
@@ -607,7 +788,7 @@ void EntryListModel::setAllVisibleSelected(bool selected)
 void EntryListModel::invertVisibleSelection()
 {
     bool anythingChanged = false;
-    for (const int source : m_visible) {
+    for (const int source : m_filtered) {
         Row &target = m_rows[source];
         if (!offersSelection(target))
             continue;
@@ -683,7 +864,7 @@ int EntryListModel::selectableRowCount() const
 bool EntryListModel::allVisibleSelected() const
 {
     int selectable = 0;
-    for (const int source : m_visible) {
+    for (const int source : m_filtered) {
         const Row &row = m_rows.at(source);
         if (!offersSelection(row))
             continue;
@@ -697,7 +878,7 @@ bool EntryListModel::allVisibleSelected() const
 
 bool EntryListModel::someVisibleSelected() const
 {
-    for (const int source : m_visible) {
+    for (const int source : m_filtered) {
         if (m_rows.at(source).selected)
             return true;
     }
@@ -706,7 +887,7 @@ bool EntryListModel::someVisibleSelected() const
 
 bool EntryListModel::hasVisibleSelectableRows() const
 {
-    for (const int source : m_visible) {
+    for (const int source : m_filtered) {
         if (offersSelection(m_rows.at(source)))
             return true;
     }

@@ -66,6 +66,10 @@ public:
         // 从适配器问来注入（setPauseCapableBackends），模型只查表——「哪个后端能做什么」
         // 是适配器的知识，模型不内置后端行为表。
         PauseSupportedRole,
+        GroupHeaderRole,
+        GroupExpandedRole,
+        GroupCheckStateRole,
+        PreviewStatusRole,
     };
 
     // downloadState 的八个取值。字符串而不是枚举：跨到 QML 那边枚举要注册类型，
@@ -122,6 +126,12 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
+    void syncGrouped(const QList<ResolveGroup> &groups, const QList<RoutedEntry> &entries,
+                     const QHash<QString, ActiveDownload> &active);
+    void setGroupSelected(int header, bool selected);
+    void toggleGroup(int header);
+    int selectedDirectCount() const;
+    bool hasRows() const { return !m_rows.isEmpty(); }
 
     // 两份输入一起同步：解析结果与库条目。同一个键在两边都有时以库那边为准——
     // 出处与库路径只有入库后才有值，而「能走哪些后端」也只有入库前才有意义。
@@ -219,6 +229,11 @@ signals:
 
 private:
     struct Row {
+        int group = -1;
+        bool header = false;
+        bool collapsed = false;
+        bool direct = false;
+        QString previewStatus;
         MediaEntry entry;
         // 还没入库时这一条能走哪些后端、各自会报什么出处；入库之后清空，出处从 entry 里读。
         QList<Provenance> routes;
@@ -246,6 +261,7 @@ private:
 
     bool matches(const Row &row) const;
     QList<int> visibleSourceRows() const;
+    void rebuildVisibleRows();
     void applyFilter();
     int sourceRowFor(const QString &platform, const QString &contentId) const;
     // 转换两态共用的落行形状：认行、库行不收、改态、刷可见行与勾选面。
@@ -264,6 +280,8 @@ private:
     // 暴露给界面的行，值是 m_rows 的下标。被过滤掉的行仍然留在 m_rows 里：
     // 它的进度事件还在来，换个分类回来时状态得是对的。
     QList<int> m_visible;
+    // 折叠只影响显示，整组和全选仍作用于搜索命中的项。
+    QList<int> m_filtered;
     Category m_category = Category::All;
     SortOrder m_sortOrder = SortOrder::Default;
     QString m_searchText;

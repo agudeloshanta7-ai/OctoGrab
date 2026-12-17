@@ -16,6 +16,8 @@ Item {
     property bool allSelected: false
     property bool someSelected: false
     property int selectedCount: 0
+    property bool grouped: false
+    property int directCount: 0
     // 「本次 N 条」的 N：全部可勾的行数，与 selectedCount 同域（都不限可见），
     // 所以过滤态下 M 可以等于或小于 N，永远不会大于（票 15，ui.md 批量节）。
     property int batchCount: 0
@@ -68,11 +70,15 @@ Item {
         }
 
         Text {
+            objectName: "selectionSummary"
             Layout.fillWidth: true
             // 0 也照实说：那时「下载所选」是灰的，「已选 0 条」就是它灰着的原因。
             // 前面那个数是这一批有多大——批次可能几百行，屏幕上只看得到开头几行，
             // 而滚动只把视图带到批次首行，说不出"总共有多少条"（票 15）。
-            text: qsTr("本次 %1 条 · 已选 %2 条").arg(bar.batchCount).arg(bar.selectedCount)
+            text: !bar.grouped ? qsTr("本次 %1 条 · 已选 %2 条").arg(bar.batchCount).arg(bar.selectedCount)
+                  : qsTr("预计入队 %1 条").arg(bar.selectedCount - bar.directCount)
+                    + (bar.directCount ? qsTr(" · 直投 %1 个任务（视频数量未知）").arg(bar.directCount) : "")
+            wrapMode: Text.Wrap
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeMeta
             font.weight: Theme.fontWeightRegular
@@ -85,6 +91,7 @@ Item {
         }
 
         Button {
+            objectName: "downloadSelected"
             role: Button.Primary
             text: qsTr("下载所选")
             enabled: bar.selectedCount > 0

@@ -119,24 +119,26 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
             this,
             [this, adapter](const QUrl &requestUrl, const QList<MediaEntry> &entries) {
                 // 解析是异步子进程：过期的一次解析不能覆盖当前请求的结果。
-                if (requestUrl != m_pendingResolveUrl)
+                if (adapter != m_resolver || requestUrl != m_resolveGroups.at(m_sourceIndex).url)
                     return;
-                // 在飞的那一次到此结束（哪怕一条都没解析出来）：不清掉这个标记，
-                // 界面就会一直停在骨架行上。
-                m_pendingResolveUrl.clear();
-                m_resolveFailureReason.clear();
-
-                m_resolvedEntries.clear();
-                m_resolvedEntries.reserve(entries.size());
+                ResolveGroup &group = m_resolveGroups[m_sourceIndex];
+                group.count = entries.size();
                 for (const MediaEntry &entry : entries) {
+                    const QString key = dedupeKey(entry);
+                    if (m_resolvedKeys.contains(key)) {
+                        ++group.duplicates;
+                        continue;
+                    }
+                    m_resolvedKeys.insert(key);
                     RoutedEntry routed{entry,
                                        routesFor(entry.sourceUrl, entry.platform),
                                        // 已处理（GLOSSARY.md）：去重键已在库里。界面上的默认
                                        // 勾选照它走，所以重跑同一个合集不会重复下载（spec 故事 9）。
                                        m_library.contains(entry.platform, entry.contentId)};
                     // 直投的载体行（票 17）：承担解析的适配器自己声明产出的是 URL-only 行。
-                    // 票 18 靠这个标记把它分进主列表而不是解析窗。
                     routed.urlOnly = adapter->resolvesToUrlOnly();
+                    if (m_resolveGroups.size() > 1)
+                        routed.sourceGroup = m_sourceIndex;
                     m_resolvedEntries.append(std::move(routed));
                 }
 
@@ -144,30 +146,26 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 // 条目也抓（重解析升级它的旧图）。coverReady 会把临时封面记到对应已解析行上。
                 m_covers.fetchAll(entries);
 
-                emit resolvedEntriesChanged();
-                emit resolvingChanged();
+                finishSource();
             });
 
     connect(adapter,
             &BackendAdapter::resolveFailed,
             this,
             [this, adapter](const ResolveFailure &failure) {
-                if (failure.requestUrl != m_pendingResolveUrl)
+                if (adapter != m_resolver || failure.requestUrl != m_resolveGroups.at(m_sourceIndex).url)
                     return;
 
                 // 专用后端没解析出来就换通用后端再解析一次。回退是既成事实而不是待办，
                 // 用户不需要做任何事，界面上也不单独标（ui.md 状态与反馈 1）。
                 BackendAdapter *fallback = genericFallback(adapter, failure.requestUrl);
                 if (fallback && fallback->canResolve()) {
+                    m_resolver = fallback;
                     fallback->resolve(failure.requestUrl);
                     return;
                 }
 
-                m_pendingResolveUrl.clear();
-                m_resolvedEntries.clear();
-                m_resolveFailureReason = failure.reason;
-                emit resolvedEntriesChanged();
-                emit resolvingChanged();
+                finishSource(failure.reason.isEmpty() ? QStringLiteral("解析失败") : failure.reason);
             });
 
     connect(adapter,
@@ -282,12 +280,12 @@ const QList<RoutedEntry> &ApplicationService::resolvedEntries() const
 
 bool ApplicationService::isResolving() const
 {
-    return !m_pendingResolveUrl.isEmpty();
+    return m_sourceIndex < m_resolveGroups.size();
 }
 
 QString ApplicationService::resolveFailureReason() const
 {
-    return m_resolveFailureReason;
+    return m_resolveGroups.size() == 1 ? m_resolveGroups.first().failure : QString();
 }
 
 bool ApplicationService::setRouteDefault(const QString &platform, BackendId backend)
@@ -607,6 +605,8 @@ void ApplicationService::finalizeRun(int runId)
         markProcessed();
     if (succeeded || retire)
         emit resolvedEntriesChanged();
+    else
+        emit activeDownloadsChanged();
     if (succeeded)
         emit libraryChanged();
 }
@@ -618,22 +618,60 @@ void ApplicationService::backendsChanged()
 
 bool ApplicationService::resolveUrl(const QUrl &url)
 {
-    // 解析走路由顺序里第一个「能承担解析」的适配器。抖音的默认路由指向 douyin-downloader，
-    // 而它的 resolve() 不发任何请求、只合成一条 URL-only 载体行（票 17 的直投），
-    // 于是 yt-dlp 压根不在解析候选里；把路由默认表改成 yt-dlp 才回到「真去问元数据」那条路。
-    BackendAdapter *adapter = resolveAdapterFor(url);
-    if (!adapter)
+    return resolveUrls({url});
+}
+
+bool ApplicationService::resolveUrls(const QList<QUrl> &urls)
+{
+    QList<ResolveGroup> groups;
+    QSet<QUrl> seen;
+    for (const QUrl &url : urls) {
+        if (!seen.contains(url)) {
+            seen.insert(url);
+            groups.append(ResolveGroup{url});
+        }
+    }
+    if (groups.isEmpty() || (groups.size() == 1 && !resolveAdapterFor(groups.first().url)))
         return false;
 
+    m_resolveGroups = std::move(groups);
+    m_sourceIndex = 0;
+    m_resolver = nullptr;
+    m_resolvedKeys.clear();
     m_resolvedEntries.clear();
-    m_resolveFailureReason.clear();
-    m_pendingResolveUrl = url;
     // 两个通知都必须在 adapter->resolve() 之前发：同步的假适配器会在这一句里就把结果发完。
     emit resolvedEntriesChanged();
     emit resolvingChanged();
 
-    adapter->resolve(url);
+    startNextSource();
     return true;
+}
+
+void ApplicationService::startNextSource()
+{
+    // dtk 只有一个解析槽。按粘贴顺序启动，直投等同步回调也用循环推进，避免递归。
+    if (m_startingSource)
+        return;
+    QScopedValueRollback guard(m_startingSource, true);
+    while (isResolving() && !m_resolver) {
+        const QUrl url = m_resolveGroups.at(m_sourceIndex).url;
+        m_resolver = resolveAdapterFor(url);
+        if (m_resolver)
+            m_resolver->resolve(url);
+        else
+            finishSource(QStringLiteral("没有后端能处理这条链接。"));
+    }
+}
+
+void ApplicationService::finishSource(const QString &failure)
+{
+    m_resolveGroups[m_sourceIndex++].failure = failure;
+    m_resolver = nullptr;
+    emit resolvedEntriesChanged();
+    if (isResolving())
+        startNextSource();
+    else
+        emit resolvingChanged();
 }
 
 bool ApplicationService::resolveIsDirectInjection(const QUrl &url) const
@@ -660,24 +698,33 @@ bool ApplicationService::download(const MediaEntry &entry,
     return !downloadBatch({DownloadRequest{entry, backend}}, tier, format).isEmpty();
 }
 
+QHash<QString, ActiveDownload> ApplicationService::activeDownloads() const
+{
+    QHash<QString, ActiveDownload> busy;
+    for (const Attempt &attempt : m_running)
+        busy.insert(dedupeKey(attempt.entry), ActiveDownload::Downloading);
+    for (const Attempt &attempt : m_queued)
+        busy.insert(dedupeKey(attempt.entry), ActiveDownload::Queued);
+    for (const Attempt &attempt : m_paused)
+        busy.insert(dedupeKey(attempt.entry), ActiveDownload::Paused);
+    for (const PendingRun &run : m_pendingRuns)
+        busy.insert(dedupeKey(run.platform, run.contentId), ActiveDownload::Processing);
+    return busy;
+}
+
 QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadRequest> &requests,
                                                         const TierSelection &tier,
                                                         const FormatSelection &format)
 {
     // 同一平台和内容 ID 共用进度、临时文件和取消句柄。只排除尚未结束的任务，
     // 用户在入库之后仍可选择其它档位或后端重新下载。
-    QSet<QString> busy;
-    for (const auto *attempts : {&m_running, &m_queued, &m_paused}) {
-        for (const Attempt &attempt : std::as_const(*attempts))
-            busy.insert(dedupeKey(attempt.entry));
-    }
-    for (const PendingRun &run : std::as_const(m_pendingRuns))
-        busy.insert(dedupeKey(run.platform, run.contentId));
+    const auto busy = activeDownloads();
+    QSet<QString> added;
 
     QList<DownloadRequest> accepted;
     for (const DownloadRequest &request : requests) {
         const QString key = dedupeKey(request.entry);
-        if (busy.contains(key))
+        if (busy.contains(key) || added.contains(key))
             continue;
         const auto &web = request.entry.web;
         if (web && m_library.contains(request.entry.platform, request.entry.contentId))
@@ -689,11 +736,17 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                                     snapshot ? web->tier : tier,
                                     snapshot ? web->format : format});
             accepted.append(request);
-            busy.insert(key);
+            added.insert(key);
         }
     }
-    if (!accepted.isEmpty())
+    if (!accepted.isEmpty()) {
+        // 先让主列表接手路由和参数，再从分组预览中移除。拒收项仍归解析窗。
         emit downloadsAccepted(accepted);
+        if (m_resolveGroups.size() > 1 && m_resolvedEntries.removeIf([&](const RoutedEntry &row) {
+                return added.contains(dedupeKey(row.entry));
+            }))
+            emit resolvedEntriesChanged();
+    }
     // 排完再泵一次，不是每收一条泵一次：一次用户动作就是一个批次，
     // 谁先起由入队顺序决定，不由「哪一条恰好赶上还有空名额」决定。
     pumpQueue();
@@ -762,6 +815,7 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
     // 没有在飞进程：适配器只删净临时区的半截产物。
     paused->adapter->cancelDownload(platform, contentId, true);
     emit downloadCancelled(platform, contentId);
+    emit activeDownloadsChanged();
     return true;
 }
 
@@ -875,6 +929,7 @@ void ApplicationService::pumpQueue()
         m_running.append(next);
         next.adapter->download(next.entry, next.tier);
     }
+    emit activeDownloadsChanged();
 }
 
 void ApplicationService::recomputeProcessed()

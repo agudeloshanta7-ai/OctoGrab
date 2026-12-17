@@ -12,6 +12,7 @@ private slots:
     void cleanUrlPassesThrough();
     void shareTextYieldsEmbeddedUrl();
     void multipleUrlsTakeFirst();
+    void shareBatchKeepsDistinctLinksInOrder();
     void noUrlReturnsEmpty();
     void asciiWrappersAndTrailingPunctuationDropped();
     void schemeIsCaseInsensitive();
@@ -35,10 +36,21 @@ void TstPastedLink::shareTextYieldsEmbeddedUrl()
 
 void TstPastedLink::multipleUrlsTakeFirst()
 {
-    // v0.1 一次只吃一条 URL：多条链接只取第一条，不批量。
+    // 网页嗅探仍只打开第一条。
     QCOMPARE(extractFirstHttpUrl(QStringLiteral(
                  "https://www.youtube.com/watch?v=first https://www.youtube.com/watch?v=second")),
              QStringLiteral("https://www.youtube.com/watch?v=first"));
+}
+
+void TstPastedLink::shareBatchKeepsDistinctLinksInOrder()
+{
+    const auto urls = extractHttpUrls(QStringLiteral(
+        "【分享】https://v.douyin.com/ABC/，快看！\nHTTP://B23.TV/Clip；"
+        "https://v.douyin.com/ABC/ https://example.org/watch?v=a&list=b,https://b23.tv/Clip."
+        " 再看 http://b23.tv/Clip"));
+    QCOMPARE(urls, QList<QUrl>({QUrl("https://v.douyin.com/ABC/"), QUrl("http://b23.tv/Clip"),
+                               QUrl("https://example.org/watch?v=a&list=b"), QUrl("https://b23.tv/Clip")}));
+    QVERIFY(extractHttpUrls(QStringLiteral("无链接 https://... ftp://example.org")).isEmpty());
 }
 
 void TstPastedLink::noUrlReturnsEmpty()

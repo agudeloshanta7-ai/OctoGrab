@@ -8,8 +8,18 @@
 
 #include <core/backendid.h>
 #include <core/mediaentry.h>
+#include <core/ytdlpoutput.h>
 
 namespace octograb {
+
+enum class ActiveDownload { Queued, Downloading, Paused, Processing };
+
+struct ResolveGroup {
+    QUrl url;
+    int count = -1; // 尚未返回。成功时为去重前条数，零条与失败分开。
+    int duplicates = 0;
+    QString failure;
+};
 
 // 一次解析出来的条目，带上它接下来会怎么走。
 //
@@ -42,8 +52,10 @@ struct RoutedEntry {
 
     // URL-only 载体行（票 17 的直投，票 18 给它定了住所）：承担解析的适配器声明自己的
     // resolve() 只合成载体行时由服务层打上。它是下载的替身、不是可挑选的解析结果，
-    // 住主列表、不进解析窗（ADR-0011）。
+    // 单链接住主列表，多链接与其它来源一起预览（ADR-0017）。
     bool urlOnly = false;
+    // 多链接才分组。来源是粘贴的链接，可能与每一集自己的 sourceUrl 不同。
+    int sourceGroup = -1;
 };
 
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。
@@ -71,7 +83,7 @@ inline QList<DownloadRequest> smartModeRequests(const QList<RoutedEntry> &entrie
 {
     QList<DownloadRequest> requests;
     for (const RoutedEntry &routed : entries) {
-        if (!routed.processed)
+        if (!routed.processed && routed.sourceGroup < 0)
             requests.append(DownloadRequest{routed.entry});
     }
     return requests;
@@ -84,6 +96,8 @@ inline QList<DownloadRequest> smartModeRequests(const QList<RoutedEntry> &entrie
 // 失败原因与「没解析出条目」的空态住窗口里，窗口留着等用户手动关。
 inline bool resolveOpensWindow(const QList<RoutedEntry> &entries, bool smartMode)
 {
+    if (!entries.isEmpty() && entries.first().sourceGroup >= 0)
+        return true;
     if (std::ranges::any_of(entries, [](const RoutedEntry &entry) { return entry.urlOnly; }))
         return false;
     if (!smartMode)
@@ -103,6 +117,16 @@ inline QStringList subtitleRequestsForSelection(const QStringList &selection,
             requests.append(language);
     }
     return requests;
+}
+
+inline QStringList previewSubtitles(const MediaEntry &entry, const TierSelection &tier,
+                                    bool smart, ytdlp::SubtitlePreset preset,
+                                    const QStringList &selection)
+{
+    if (tier.mediaType != MediaType::Video)
+        return {};
+    return smart ? ytdlp::subtitleRequestForPreset(preset, entry)
+                 : subtitleRequestsForSelection(selection, entry);
 }
 
 } // namespace octograb

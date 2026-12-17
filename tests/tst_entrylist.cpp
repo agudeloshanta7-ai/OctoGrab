@@ -114,6 +114,8 @@ class TstEntryList : public QObject
     Q_OBJECT
 
 private slots:
+    void groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately();
+    void groupedPreviewDistinguishesSourcesAndExistingDownloads();
     void synchronousFailureRemainsVisible();
     void resolvedEntryBecomesARowWithDisplayTexts();
     void metadataTheBackendDidNotReportBecomesEmptyText();
@@ -2225,6 +2227,67 @@ void TstEntryList::pauseSupportedFollowsDisplayedBackendAndOverride()
     bareModel.setPauseCapableBackends({BackendId::YtDlp});
     bareModel.sync({candidate}, {});
     QVERIFY(!roleAt(bareModel, 0, EntryListModel::PauseSupportedRole).toBool());
+}
+
+void TstEntryList::groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately()
+{
+    EntryListModel model;
+    const QList<ResolveGroup> groups{{QUrl("https://example.com/list"), 3},
+                                    {QUrl("https://www.douyin.com/user/a"), 1}};
+    auto first = withTwoRoutes(entry("a", "First"));
+    first.sourceGroup = 0;
+    auto second = withOneRoute(entry("b", "Second"));
+    second.sourceGroup = 0;
+    auto known = withOneRoute(entry("c", "In library"));
+    known.sourceGroup = 0;
+    known.processed = true;
+    auto direct = withTwoRoutes(entry("url-hash", "Profile"));
+    direct.sourceGroup = 1;
+    direct.urlOnly = true;
+    model.syncGrouped(groups, {first, second, known, direct}, {});
+    QCOMPARE(model.rowCount(), 6);
+    QVERIFY(roleAt(model, 0, EntryListModel::GroupHeaderRole).toBool());
+    QCOMPARE(model.selectedCount(), 3);
+    QCOMPARE(model.selectedDirectCount(), 1);
+    QVERIFY(!selectableAt(model, 3));
+    QCOMPARE(roleAt(model, 3, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("已入库"));
+    model.setGroupSelected(0, false);
+    QCOMPARE(model.selectedCount(), 1);
+    model.setSelected(1, true);
+    model.setBackendChoice(1, 1);
+    model.toggleGroup(0);
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(model.selectedRequests().size(), 2);
+    QCOMPARE(model.selectedRequests().first().backend, BackendId::YtDlp);
+    model.syncGrouped(groups, {first, second, known}, {});
+    QCOMPARE(model.selectedCount(), 1);
+    QCOMPARE(model.selectedDirectCount(), 0);
+    model.toggleGroup(0);
+    QCOMPARE(model.rowCount(), 4);
+    QVERIFY(!selectedAt(model, 2));
+}
+
+void TstEntryList::groupedPreviewDistinguishesSourcesAndExistingDownloads()
+{
+    EntryListModel model;
+    const QList<ResolveGroup> groups{{QUrl("https://example.org/watch?v=1&token=secret"), 1},
+                                    {QUrl("https://example.org/watch?v=2"), 1},
+                                    {QUrl("https://example.org/empty"), 0},
+                                    {QUrl("https://example.org/broken"), -1, 0, "failed"}};
+    auto first = withOneRoute(entry("a", "One"));
+    auto second = withOneRoute(entry("b", "Two"));
+    first.sourceGroup = 0;
+    second.sourceGroup = 1;
+    model.syncGrouped(groups, {first, second}, {{dedupeKey(first.entry), ActiveDownload::Paused},
+                                                {dedupeKey(second.entry), ActiveDownload::Downloading}});
+    const auto source = roleAt(model, 0, EntryListModel::TitleRole).toString();
+    QVERIFY(!source.contains("secret"));
+    QVERIFY(source != roleAt(model, 2, EntryListModel::TitleRole).toString());
+    QCOMPARE(model.selectedCount(), 0);
+    QCOMPARE(roleAt(model, 1, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("已暂停"));
+    QCOMPARE(roleAt(model, 3, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("下载中"));
+    QCOMPARE(roleAt(model, 4, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("解析出 0 条"));
+    QVERIFY(roleAt(model, 5, EntryListModel::PreviewStatusRole).toString().contains("failed"));
 }
 
 void TstEntryList::synchronousFailureRemainsVisible()

@@ -15,6 +15,87 @@ TestCase {
     visible: true
     when: windowShown
 
+    // 用解析窗公开的会话接口走一次真实 ListView 委托和确认按钮。
+    Component {
+        id: previewFixture
+        ResolveWindow {
+            width: 640
+            height: 480
+            session: QtObject {
+                signal resolveWindowRaiseRequested()
+                property string batchSearchText: ""
+                property bool resolveWindowVisible: true
+                property string resolveWindowTitle: "下载预览"
+                property bool groupedPreview: true
+                property bool smartMode: false
+                property bool resolving: false
+                property bool resolveAllProcessed: false
+                property string resolveFailureReason: ""
+                property var mediaTypeLabels: ["视频"]
+                property var mediaTypeReasons: [""]
+                property int mediaTypeIndex: 0
+                property var qualityTierLabels: ["1080p"]
+                property var qualityReasons: [""]
+                property var qualityTierDetails: [""]
+                property bool qualityTierDetailsEnhanced: false
+                property int qualityTierIndex: 0
+                property var formatContainerLabels: ["MP4"]
+                property var formatCodecLabels: ["AVC"]
+                property var formatAudioLabels: ["MP3"]
+                property int formatContainerIndex: 0
+                property int formatCodecIndex: 0
+                property int formatAudioIndex: 0
+                property bool formatAudioMode: false
+                property string formatSummary: "MP4"
+                property bool formatEnabled: true
+                property bool subtitleSelectVisible: true
+                property var subtitleLanguages: ["en"]
+                property var subtitleMenuLabels: ["英语"]
+                property var subtitleSelection: []
+                property string subtitleSummary: "不下载"
+                property string libraryDirectory: "D:/Video"
+                property bool selectionBarVisible: true
+                property bool allVisibleSelected: true
+                property bool someVisibleSelected: true
+                property int selectedCount: 3
+                property int selectableRowCount: 3
+                property int selectedDirectCount: 1
+                property int submissions: 0
+                function downloadSelected() { ++submissions }
+                function hideResolveWindow() { resolveWindowVisible = false }
+                property ListModel batchEntries: ListModel {
+                    ListElement {
+                        groupHeader: true; groupExpanded: true; groupCheckState: 2
+                        title: "example.org"; previewStatus: "解析出 2 条"; failureReason: ""
+                    }
+                    ListElement {
+                        groupHeader: false; title: "视频"; author: "作者"; durationText: "1:00"
+                        sizeText: ""; resolutionText: ""; fpsText: ""; thumbnailUrl: ""
+                        downloadState: "pending"; downloadProgress: -1; speedText: ""
+                        backendName: "yt-dlp"; watermarkFree: true; backendChoices: []
+                        backendChoiceIndex: 0; selectable: true; selected: true; previewStatus: ""
+                    }
+                }
+            }
+        }
+    }
+
+    function test_groupedPreviewRequiresConfirmation() {
+        const preview = createTemporaryObject(previewFixture, testCase)
+        verify(preview)
+        tryVerify(() => preview.visible)
+        const summary = findChild(preview.contentItem, "selectionSummary")
+        verify(summary)
+        compare(summary.text, "预计入队 2 条 · 直投 1 个任务（视频数量未知）")
+        const submit = findChild(preview.contentItem, "downloadSelected")
+        verify(submit)
+        tryVerify(() => submit.visible && submit.width > 0)
+        compare(preview.session.submissions, 0)
+        mouseClick(submit)
+        compare(preview.session.submissions, 1)
+        preview.close()
+    }
+
     // ---- 被测控件 ----
     Button { id: buttonPrimary; text: "下载"; role: Button.Primary }
     Button { id: buttonGhost; text: "重试"; role: Button.Ghost }

@@ -110,6 +110,8 @@ class AppSession : public QObject
     // 分成两个布尔给界面，让它自己拼 checkState——传一个 0/1/2 的下标过去，
     // 界面上就得再抄一份「哪个数字是哪个态」的对照表。
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedDirectCount READ selectedDirectCount NOTIFY selectionChanged)
+    Q_PROPERTY(bool groupedPreview READ groupedPreview NOTIFY resolveWindowChanged)
     // 「本次 N 条 · 已选 M 条」里的 N（票 15）。两个数同一个作用域——全部可勾的行、
     // 不限可见，所以搭同一个 selectionChanged 通知，不新增信号。
     Q_PROPERTY(int selectableRowCount READ selectableRowCount NOTIFY selectionChanged)
@@ -283,6 +285,10 @@ public:
     QStringList sortLabels() const;
     int sortOrderIndex() const;
     int selectedCount() const;
+    int selectedDirectCount() const { return m_batchModel.selectedDirectCount(); }
+    bool groupedPreview() const { return m_service.resolveGroups().size() > 1; }
+    Q_INVOKABLE void toggleGroup(int row) { m_batchModel.toggleGroup(row); }
+    Q_INVOKABLE void setGroupSelected(int row, bool selected) { m_batchModel.setGroupSelected(row, selected); }
     int selectableRowCount() const;
     bool allVisibleSelected() const;
     bool someVisibleSelected() const;
@@ -349,7 +355,7 @@ public:
     // 档位不再从界面递下标进来：工具条上那两个下拉的选择归会话持有（票 06），
     // 于是"批量与单条用同一个选择"与"选择被可用性改掉"两件事只有一处会发生。
     Q_INVOKABLE bool resolveUrl(const QString &pastedText);
-    // 粘贴入口（v0.2 票 01）：读剪贴板 → 提取第一条 http(s) 链接 → 走 resolveUrl。
+    // 下载粘贴入口按唯一 HTTP(S) 链接数分流，网页嗅探仍只取首条。
     // 不监听剪贴板，不点不读；空 / 提不出链接时 notice 里有一句能直接显示的话。
     Q_INVOKABLE bool pasteAndResolve();
     Q_INVOKABLE bool download(int row);
@@ -534,11 +540,12 @@ signals:
     void proxyStateChanged();
 
 private:
+    bool resolveLinks(const QList<QUrl> &urls);
+    void syncGroupedPreview();
     // 两个模型一起同步（票 18）：主列表收「库 + 被下载领走的行 + 直投载体行」，
     // 解析窗收这一批里还没被领走的条目（不收库行）。入库的领走行由库行接手。
     void syncModels();
-    // 把真收下的那一批记成「被下载领走」：行离开批次、移进主列表。载体行不记——
-    // 它住在 resolvedEntries 里直到 run 结束被服务层收走（票 17 的退役信号）。
+    // 把真收下的那一批记成「被下载领走」。单链接直投载体仍由服务层保留到 run 结束。
     void takeEntries(const QList<DownloadRequest> &accepted);
     // 收下之后的统一收尾：领走行移回主列表、标排队、行全被领走时藏窗。
     void enqueueAccepted(const QList<DownloadRequest> &accepted);

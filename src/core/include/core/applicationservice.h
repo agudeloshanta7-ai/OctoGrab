@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QUrl>
 
 #include <core/backendadapter.h>
@@ -115,6 +116,9 @@ public:
 
     // 用户动作。没有适配器接受该 URL 时返回 false。
     bool resolveUrl(const QUrl &url);
+    bool resolveUrls(const QList<QUrl> &urls);
+    const QList<ResolveGroup> &resolveGroups() const { return m_resolveGroups; }
+    QHash<QString, ActiveDownload> activeDownloads() const;
     // 这一次解析是不是直投（票 18）：承担解析的适配器（路由顺序里第一个 canResolve 的）
     // 声明自己只合成 URL-only 载体行。解析开始之前就要问——直投全程不开窗，开关关时
     // 解析窗在解析一开始就开（ADR-0011），等结果到达再决定就晚了。没有适配器接这条链接时返回 false。
@@ -176,6 +180,7 @@ public:
 
 signals:
     void resolvingChanged();
+    void activeDownloadsChanged();
     // 解析出的条目列表变了：一次新解析开始时清空、解析结果到达时重填。
     // QML 绑不上 const 引用，条目列表要有通知才算能被界面消费。
     void resolvedEntriesChanged();
@@ -242,6 +247,8 @@ private:
     QList<BackendAdapter *> adaptersInRouteOrder(const QUrl &url, const QString &platform) const;
     // 承担解析的适配器：路由顺序里第一个 canResolve 的。没有就 nullptr。
     BackendAdapter *resolveAdapterFor(const QUrl &url) const;
+    void startNextSource();
+    void finishSource(const QString &failure = {});
     BackendAdapter *adapterWithId(BackendId id) const;
     // 这一条该由谁下：给了 backend 就是用户覆盖，否则按路由表。
     // 覆盖指到一个接不了这条链接的后端上、或压根没有后端接它时返回 nullptr。
@@ -324,8 +331,11 @@ private:
     QList<Attempt> m_paused;
     bool m_pumping = false;
     int m_maxConcurrentDownloads = 3;
-    QUrl m_pendingResolveUrl;
-    QString m_resolveFailureReason;
+    QList<ResolveGroup> m_resolveGroups;
+    QSet<QString> m_resolvedKeys;
+    int m_sourceIndex = 0;
+    BackendAdapter *m_resolver = nullptr;
+    bool m_startingSource = false;
     // 首帧抽帧（票 20）：入库时抽一条、ffmpeg 到位 / 换库目录时补齐存量。
     ThumbnailExtractor m_thumbnails;
     // 封面抓取（票 21，ADR-0013）：解析结果到达即抓、住临时区，入库转正 / 在库覆盖。

@@ -31,6 +31,7 @@
 #include <core/thumbnailextractor.h>
 #include <core/tier.h>
 #include <core/wechatadapter.h>
+#include <core/ytdlpoutput.h>
 
 #include "fakebackendadapter.h"
 #include "fakedtkserver.h"
@@ -636,6 +637,9 @@ private slots:
     void sidecarSitsBesideMediaFileWithSameStem();
     void sidecarOmitsFieldsTheBackendDidNotReport();
     void resolvingStateSpansTheRequest();
+    void mixedPastePreviewsEachSourceOnceBeforeConfirmation();
+    void previewKeepsBusyAndRejectedTasks();
+    void groupedConfirmationUsesPresetOrManualChoice();
     void downloadProgressReachesTheMainSeam();
     void tierSelectionIsHandedToTheAdapter();
     void staleResolutionDoesNotReplaceCurrentEntries();
@@ -1073,6 +1077,95 @@ void TstApplicationService::resolvingStateSpansTheRequest()
     QCOMPARE(seam.service.isResolving(), false);
     QCOMPARE(seam.service.resolvedEntries().size(), qsizetype{1});
     QCOMPARE(resolving.size(), 2);
+}
+
+void TstApplicationService::mixedPastePreviewsEachSourceOnceBeforeConfirmation()
+{
+    MainSeam seam;
+    seam.adapter.holdResolution(true);
+    const QUrl empty("https://www.youtube.com/empty");
+    const QUrl failed("https://www.youtube.com/broken");
+    const auto &groups = seam.service.resolveGroups();
+    QVERIFY(seam.service.resolveUrls({kYouTubeUrl, failed, empty, kYouTubeUrl, kOtherYouTubeUrl}));
+    QCOMPARE(groups.size(), 4);
+    emit seam.adapter.resolved(kYouTubeUrl, {candidate()});
+    QVERIFY(seam.service.isResolving());
+    emit seam.adapter.resolveFailed({failed, QStringLiteral("无法访问")});
+    emit seam.adapter.resolved(empty, {});
+    auto other = candidate();
+    other.platform = QStringLiteral("another");
+    emit seam.adapter.resolved(kOtherYouTubeUrl, {candidate(), other});
+    QVERIFY(!seam.service.isResolving());
+    QCOMPARE(seam.adapter.resolveCalls(), 4);
+    QCOMPARE(groups.at(1).failure, QStringLiteral("无法访问"));
+    QCOMPARE(groups.at(2).count, 0);
+    QCOMPARE(groups.at(3).count, 2);
+    QCOMPARE(groups.at(3).duplicates, 1);
+    const auto &entries = seam.service.resolvedEntries();
+    QCOMPARE(entries.size(), 2);
+    QCOMPARE(entries.last().sourceGroup, 3);
+    QVERIFY(smartModeRequests(entries).isEmpty());
+    QVERIFY(resolveOpensWindow(entries, true));
+    QCOMPARE(seam.adapter.startedDownloads(), 0);
+}
+
+void TstApplicationService::previewKeepsBusyAndRejectedTasks()
+{
+    MainSeam seam;
+    seam.adapter.holdDownload(true);
+    seam.adapter.scriptPauseSupport(true);
+    seam.service.setMaxConcurrentDownloads(1);
+    auto first = candidate();
+    auto second = candidate("Second", kAuthor, "second", kOtherYouTubeUrl);
+    auto third = candidate("Third", kAuthor, "third");
+    QVERIFY(seam.service.download(first, {}));
+    seam.adapter.scriptResolution({first, second, third});
+    QVERIFY(seam.service.resolveUrls({kYouTubeUrl, kOtherYouTubeUrl}));
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(first)), ActiveDownload::Downloading);
+    const auto accepted = seam.service.downloadBatch(
+        {DownloadRequest{first}, DownloadRequest{second}, DownloadRequest{third, BackendId::DouyinDownloader}}, {});
+    QCOMPARE(accepted.size(), 1);
+    QCOMPARE(accepted.first().entry.contentId, second.contentId);
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(second)), ActiveDownload::Queued);
+    QCOMPARE(seam.service.resolvedEntries().size(), 2);
+    QCOMPARE(seam.service.resolvedEntries().last().entry.contentId, third.contentId);
+    QVERIFY(seam.service.pauseDownload(first.platform, first.contentId));
+    QCOMPARE(seam.service.activeDownloads().value(dedupeKey(first)), ActiveDownload::Paused);
+    QCOMPARE(seam.adapter.startedDownloads(), 2);
+}
+
+void TstApplicationService::groupedConfirmationUsesPresetOrManualChoice()
+{
+    for (bool smart : {true, false}) {
+        MainSeam seam;
+        DouyinAdapter direct({}, {}, seam.stagingDir.path());
+        seam.service.addAdapter(&direct);
+        auto item = candidate();
+        item.subtitleCandidates = {"de", "en"};
+        seam.adapter.scriptResolution({item});
+        seam.adapter.holdDownload(true);
+        QVERIFY(seam.service.resolveUrls({kDouyinUrl, kYouTubeUrl}));
+        const auto &entries = seam.service.resolvedEntries();
+        QCOMPARE(entries.size(), 2);
+        QVERIFY(entries.first().urlOnly);
+        QVERIFY(entries.first().entry.contentId != kDouyinContentId);
+        QVERIFY(resolveOpensWindow(entries, smart));
+        QVERIFY(smartModeRequests(entries).isEmpty());
+        QCOMPARE(seam.adapter.startedDownloads(), 0);
+        const TierSelection tier{MediaType::Video, smart ? QualityTier::Resolution1080
+                                                        : QualityTier::Resolution720};
+        DownloadRequest request{entries.last().entry, BackendId::YtDlp};
+        request.entry.requestedSubtitles = previewSubtitles(request.entry, tier, smart,
+                                                           ytdlp::SubtitlePreset::ChineseEnglish,
+                                                           {"de", "fr"});
+        QCOMPARE(seam.service.downloadBatch({request}, tier).size(), 1);
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        QCOMPARE(seam.adapter.lastRequestedTier().value(), tier);
+        QCOMPARE(seam.adapter.lastRequestedEntry()->requestedSubtitles,
+                 smart ? QStringList({"zh.*", "en.*"}) : QStringList({"de"}));
+        QCOMPARE(seam.service.resolvedEntries().size(), 1);
+        QVERIFY(seam.service.resolvedEntries().first().urlOnly);
+    }
 }
 
 void TstApplicationService::downloadProgressReachesTheMainSeam()

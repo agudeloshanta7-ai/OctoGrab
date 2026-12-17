@@ -31,6 +31,8 @@ Item {
     // 排队与下载中的行已经在这一次批量里了（理由见 EntryListModel::isSelectable）。
     property bool selectable: false
     property bool selected: false
+    property bool previewOnly: false
+    property string previewStatus: ""
     // 这一行显示的后端支不支持暂停/恢复/取消（v0.3 票 09）：不支持时下载中态的
     // 暂停/取消两钮灰掉 + 原因 tooltip（interactive 机制，票 22 先例），不装作全能。
     property bool pauseSupported: false
@@ -230,7 +232,7 @@ Item {
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
             enabled: !row.queued
-            visible: !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
+            visible: !row.previewOnly && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
             onClicked: row.paused ? row.resumeClicked() : row.downloadClicked()
         }
 
@@ -285,14 +287,14 @@ Item {
             height: Theme.lineHeightMeta
             radius: Theme.radiusSm
             color: Theme.neutralEmphasis
-            visible: row.inLibrary
+            visible: row.inLibrary || row.previewStatus.length > 0
             anchors.verticalCenter: parent.verticalCenter
 
             Text {
                 id: processedLabel
 
                 anchors.centerIn: parent
-                text: qsTr("已处理")
+                text: row.previewStatus || qsTr("已处理")
                 color: Theme.fgOnEmphasis
                 font.pixelSize: Theme.fontSizeMeta
                 font.weight: Theme.fontWeightRegular

@@ -15,6 +15,8 @@ Window {
     id: resolveWindow
 
     property var session
+    readonly property bool grouped: session ? session.groupedPreview : false
+    readonly property bool usePreset: grouped && session.smartMode
     // 主窗口：打开时居中于它。位置不跨次记忆——每次从藏到显都重新居中。
     property var hostWindow
     signal webRequested()
@@ -110,10 +112,23 @@ Window {
                 color: Theme.borderDefault
             }
 
-            RowLayout {
+            Flickable {
+                id: toolbarStrip
                 anchors.fill: parent
                 anchors.leftMargin: Theme.space4
                 anchors.rightMargin: Theme.space4
+                contentWidth: toolbarItems.width
+                contentHeight: height
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                T.ScrollBar.horizontal: ScrollBar {}
+            }
+
+            RowLayout {
+                id: toolbarItems
+                parent: toolbarStrip.contentItem
+                width: Math.max(toolbarStrip.width, Layout.minimumWidth)
+                height: toolbarStrip.height
                 spacing: Theme.space2
 
                 MetaLabel {
@@ -172,11 +187,11 @@ Window {
                 MetaLabel {
                     text: qsTr("字幕")
                     Layout.leftMargin: Theme.space3
-                    visible: session.subtitleSelectVisible
+                    visible: session.subtitleSelectVisible && !resolveWindow.usePreset
                 }
 
                 SubtitleSelect {
-                    visible: session.subtitleSelectVisible
+                    visible: session.subtitleSelectVisible && !resolveWindow.usePreset
                     labels: session.subtitleMenuLabels
                     checkedLanguages: session.subtitleLanguages.map(
                         function (language) {
@@ -227,7 +242,17 @@ Window {
                 anchors.rightMargin: Theme.space4
                 spacing: Theme.space2
 
+                MetaLabel {
+                    visible: resolveWindow.grouped
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                    text: session.resolving ? qsTr("正在解析…")
+                          : resolveWindow.usePreset ? qsTr("智能模式 · 按工具条和字幕预设下载")
+                          : qsTr("按来源选择，确认后入队")
+                }
+
                 Item {
+                    visible: !resolveWindow.grouped
                     Layout.fillWidth: true
                 }
 
@@ -253,6 +278,8 @@ Window {
             allSelected: session.allVisibleSelected
             someSelected: session.someVisibleSelected
             selectedCount: session.selectedCount
+            grouped: resolveWindow.grouped
+            directCount: session.selectedDirectCount
             batchCount: session.selectableRowCount
             onSelectAllToggled: function (selected) {
                 session.setAllSelected(selected)
@@ -272,36 +299,80 @@ Window {
                 anchors.fill: parent
                 clip: true
                 model: session.batchEntries
-                visible: !session.resolving
+                visible: resolveWindow.grouped || !session.resolving
 
-                delegate: EntryRow {
+                delegate: Loader {
+                    id: batchRow
+                    required property var model
+                    required property int index
                     width: batchList.width
-                    title: model.title
-                    author: model.author
-                    durationText: model.durationText
-                    sizeText: model.sizeText
-                    resolutionText: model.resolutionText
-                    fpsText: model.fpsText
-                    thumbnailSource: model.thumbnailUrl
-                    downloadState: model.downloadState
-                    progress: model.downloadProgress
-                    speedText: model.speedText
-                    backendName: model.backendName
-                    watermarkFree: model.watermarkFree
-                    backendChoices: model.backendChoices
-                    backendChoiceIndex: model.backendChoiceIndex
-                    failureReason: model.failureReason
-                    selectable: model.selectable
-                    selected: model.selected
+                    sourceComponent: model.groupHeader ? groupHeading : episode
 
-                    // 入队的行离开窗口、移回主列表（AppSession 的 takeEntries），
-                    // 进度 / 失败 / 重试全走主列表既有状态，不新起一条下载路径。
-                    onDownloadClicked: session.downloadBatchRow(index)
-                    onSelectionToggled: function (checked) {
-                        session.toggleSelected(index, checked)
+                    Component {
+                        id: groupHeading
+                        Rectangle {
+                            implicitHeight: Theme.controlHeight + Theme.space3
+                            color: Theme.canvasSubtle
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.space4
+                                anchors.rightMargin: Theme.space4
+                                spacing: Theme.space2
+                                CheckBox {
+                                    checkable: false
+                                    enabled: batchRow.model.groupCheckState >= 0
+                                    checkState: enabled ? batchRow.model.groupCheckState : Qt.Unchecked
+                                    Accessible.name: qsTr("选择整组")
+                                    onClicked: session.setGroupSelected(batchRow.index, checkState !== Qt.Checked)
+                                }
+                                IconButton {
+                                    glyph: batchRow.model.groupExpanded ? Theme.iconChevronDown : Theme.iconChevronRight
+                                    text: batchRow.model.groupExpanded ? qsTr("折叠来源") : qsTr("展开来源")
+                                    onClicked: session.toggleGroup(batchRow.index)
+                                }
+                                MetaLabel {
+                                    Layout.fillWidth: true
+                                    text: qsTr("来源 %1").arg(batchRow.model.title)
+                                    textFormat: Text.PlainText
+                                    color: Theme.fgDefault
+                                    elide: Text.ElideMiddle
+                                }
+                                MetaLabel {
+                                    Layout.maximumWidth: batchList.width * 0.48
+                                    text: batchRow.model.previewStatus
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: batchRow.model.failureReason ? Theme.dangerFg : Theme.fgMuted
+                                }
+                            }
+                        }
                     }
-                    onBackendChoiceSelected: function (choice) {
-                        session.setBatchBackendChoice(index, choice)
+                    Component {
+                        id: episode
+                        EntryRow {
+                            title: batchRow.model.title
+                            author: batchRow.model.author
+                            durationText: batchRow.model.durationText
+                            sizeText: batchRow.model.sizeText
+                            resolutionText: batchRow.model.resolutionText
+                            fpsText: batchRow.model.fpsText
+                            thumbnailSource: batchRow.model.thumbnailUrl
+                            downloadState: batchRow.model.downloadState
+                            progress: batchRow.model.downloadProgress
+                            speedText: batchRow.model.speedText
+                            backendName: batchRow.model.backendName
+                            watermarkFree: batchRow.model.watermarkFree
+                            backendChoices: resolveWindow.usePreset ? [] : batchRow.model.backendChoices
+                            backendChoiceIndex: batchRow.model.backendChoiceIndex
+                            failureReason: batchRow.model.failureReason
+                            selectable: batchRow.model.selectable
+                            selected: batchRow.model.selected
+                            previewOnly: resolveWindow.grouped
+                            previewStatus: batchRow.model.previewStatus
+                            onDownloadClicked: session.downloadBatchRow(batchRow.index)
+                            onSelectionToggled: checked => session.toggleSelected(batchRow.index, checked)
+                            onBackendChoiceSelected: choice => session.setBatchBackendChoice(batchRow.index, choice)
+                        }
                     }
                 }
 
@@ -330,7 +401,7 @@ Window {
             // 解析出了条目但都已在库时换一句：那时说「没解析出条目」是谎话。
             EmptyState {
                 anchors.fill: parent
-                visible: !session.resolving && session.resolveFailureReason.length === 0
+                visible: !resolveWindow.grouped && !session.resolving && session.resolveFailureReason.length === 0
                          && batchList.count === 0
                 title: session.resolveAllProcessed ? qsTr("没有新条目") : qsTr("没解析出条目")
                 hint: session.resolveAllProcessed
@@ -345,7 +416,7 @@ Window {
                 id: skeleton
 
                 anchors.fill: parent
-                visible: session.resolving
+                visible: session.resolving && !resolveWindow.grouped
                 spacing: 0
 
                 // 与 EntryRow 同一个左边界：勾选框的占位 + 缩略图，两块灰块共用这两个起点。
