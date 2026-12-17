@@ -322,8 +322,8 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         return;
     }
     // 合并多格式时产物名与扩展名都由 yt-dlp 决定，所以让它自己把最终路径写进这个文件。
-    if (!privateMedia)
-        emit stagingReady(entry.platform, entry.contentId, staging.dirName().right(6));
+    // 网页任务也要能找回旧目录，仅供清理，下载时始终另建目录。
+    emit stagingReady(entry.platform, entry.contentId, staging.dirName().right(6));
     const QString resultFilePath = staging.absoluteFilePath(entry.contentId + kResultFileSuffix);
     // 上一次失败留下的结果文件会让这一次读到旧路径。
     QFile::remove(resultFilePath);
@@ -424,14 +424,17 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                     return;
                 }
 
-                if (!report.ok) {
+                // 即使进程以成功退出，明确跳过分片的文件也不能交给媒体库。
+                const bool skipped = privateMedia && report.backendOutput.contains(
+                    QRegularExpression(QStringLiteral(R"((?i)\bskipping (?:video )?fragment \d+)")));
+                if (!report.ok || skipped) {
                     if (!privateMedia)
                         qWarning() << "yt-dlp 下载失败:" << entry.sourceUrl.toString()
                                    << report.backendOutput;
                     const bool missingFragment = privateMedia
                         && report.backendOutput.contains(QRegularExpression(
                             QStringLiteral(R"((?i)(?:fragment \d+ (?:not found|unavailable)|unable to download (?:video )?fragment|giving up after .*fragment))")));
-                    const auto reason = missingFragment
+                    const auto reason = missingFragment || skipped
                         ? QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")
                         : ytdlp::downloadFailureReason(report.backendOutput, entry.platform);
                     emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, reason});
@@ -452,7 +455,8 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                 if (stagedFilePath.isEmpty() || !QFileInfo::exists(stagedFilePath)
                     || (privateMedia && !QFileInfo(stagedFilePath).fileName().startsWith(
                             entry.contentId + QLatin1Char('.')))) {
-                    qWarning() << "yt-dlp 报的产物不在临时区里:" << stagedFilePath;
+                    if (!privateMedia)
+                        qWarning() << "yt-dlp 报的产物不在临时区里:" << stagedFilePath;
                     emit downloadFailed(DownloadFailure{
                         entry.platform,
                         entry.contentId,

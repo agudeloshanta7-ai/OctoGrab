@@ -157,6 +157,8 @@ public:
     // 恢复一条已暂停的下载：同参重新入队等名额（定案 7，尊重并发上限，不立即起进程），
     // 派发承诺（档位/格式/钉死/字幕/音频格式）原样继承。续传失败走既有失败态。
     bool resumeDownload(const QString &platform, const QString &contentId);
+    // 仅在用户确认新候选或新清单后调用。已暂停任务更新地址后仍等用户恢复。
+    bool replaceWebSource(const QString &key, WebMedia media);
     // 调用方先确认进度损失。取消不记为失败。
     bool cancelDownload(const QString &platform, const QString &contentId);
     // 目标是另一个等待任务的键或 first/last。返回实际派发顺序，任一任务已离队则拒绝。
@@ -203,6 +205,7 @@ signals:
     // 暂停/恢复/取消三态（v0.3 票 09）：行上分别是「已暂停」（进度冻结）、回排队态、
     // 回未下载态。取消不是失败（ui.md 状态与反馈 5），所以不走 downloadFailed。
     void downloadPaused(const QString &platform, const QString &contentId);
+    void pausedWebSourceUpdated(const DownloadRequest &request);
     void downloadResumed(const QString &platform, const QString &contentId);
     void downloadCancelled(const QString &platform, const QString &contentId);
     // 一次下载跑完了、一个产物都没有，而后端认为这不是失败（票 17：抖音上游认这条链接已在

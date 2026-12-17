@@ -33,7 +33,8 @@ EntryRow {
     selected: queueMode && (model?.selected ?? false)
     onQueueSelectionToggled: (value, extend) => session.entries.selectQueueRow(index, value, extend)
     restartOnResume: paused && session.restartOnResume(index)
-    recoveryKey: failed ? session.webRecoveryKey(index) : ""
+    recoveryKey: failed || (paused && missingSource) ? session.webRecoveryKey(index) : ""
+    playlist: details.playlist ?? false
     onDownloadClicked: session.download(index)
     onPauseClicked: session.pauseDownload(index)
     onResumeClicked: session.resumeDownload(index)

@@ -72,6 +72,7 @@ private slots:
     void webDownloadUsesOwnKeyAndPrivateOptions();
     void cctvPlayerPlaylistUsesMatchingPage();
     void missingFragmentReportsIncompleteVideo();
+    void renewedPlaylistStartsCleanAndRejectsSkippedFragments();
     void directPlaylistUsesStrictPrivateDownload();
     void dumpJsonFixtureProducesEntryWithRealMetadata();
     void fpsRoundsToWholeFramesAndZeroOrAbsentStaysEmpty();
@@ -1190,6 +1191,64 @@ void TstYtDlpAdapter::cancelDiscardsEveryStagedFileOfTheContent()
     QVERIFY(!QFileInfo::exists(task.filePath(id + ".mp4.part.ytdl")));
     QVERIFY(!QFileInfo::exists(task.filePath(id + ".en.srt")));
     QVERIFY(QFileInfo::exists(task.filePath("neighbor01.mp4.part")));
+}
+
+void TstYtDlpAdapter::renewedPlaylistStartsCleanAndRejectsSkippedFragments()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    const auto library = data.filePath("library");
+    auto item = pauseCandidate("hls-renew");
+    item.sourceUrl = QUrl("https://cdn.test");
+    item.web.emplace();
+    item.web->discovered = false;
+    item.web->url = QUrl("https://cdn.test/index.m3u8?sig=expired");
+    QString part;
+    {
+        YtDlpAdapter adapter(fakeYtdlpPath(), {}, data.path());
+        ApplicationService service{MediaLibrary{library}};
+        service.addAdapter(&adapter);
+        service.restoreQueue(path);
+        qputenv("OCTOGRAB_FAKEYTDLP_MODE", "expired");
+        qputenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL", item.web->url.toEncoded());
+        QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+        QVERIFY(service.download(item, {}));
+        QVERIFY(failed.wait(5000));
+        part = stagedPath(data, item.contentId + ".mp4.part");
+        QCOMPARE(QFileInfo(part).size(), 8192);
+    }
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, data.path());
+    ApplicationService service{MediaLibrary{library}};
+    service.addAdapter(&adapter);
+    const auto tasks = service.restoreQueue(path);
+    QCOMPARE(tasks.size(), 1);
+    QVERIFY(!tasks.first().failure.contains("expired"));
+    QVERIFY(tasks.first().request.entry.missingSource());
+    service.continueRestoredDownloads();
+    QVERIFY(service.activeDownloads().isEmpty());
+    WebMedia fresh;
+    fresh.discovered = false;
+    fresh.url = QUrl("https://cdn.test/index.m3u8?sig=renewed");
+    qputenv("OCTOGRAB_FAKEYTDLP_EXPECT_URL", fresh.url.toEncoded());
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", "skipped-fragment");
+    QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+    QVERIFY(service.replaceWebSource(dedupeKey(item), fresh));
+    QTRY_VERIFY_WITH_TIMEOUT(!failed.isEmpty() || !service.library().entries().isEmpty(), 5000);
+    QVERIFY(service.library().entries().isEmpty());
+    QVERIFY(failed.first().first().value<DownloadFailure>().reason.contains("分片"));
+    QTRY_VERIFY(!QFileInfo::exists(part));
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+    QSignalSpy completed(&service, &ApplicationService::libraryChanged);
+    QVERIFY(service.replaceWebSource(dedupeKey(item), fresh));
+    QVERIFY(completed.wait(5000));
+    QCOMPARE(service.library().entries().size(), 1);
+    const auto product = service.library().entries().first();
+    QCOMPARE(dedupeKey(product), dedupeKey(item));
+    QCOMPARE(product.sourceUrl, item.sourceUrl);
+    QFile file(product.libraryPath);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray(65536, 'x'));
+    QVERIFY(readQueue(path).tasks.isEmpty());
 }
 
 void TstYtDlpAdapter::restartReusesOnlyTheOriginalTaskDirectory()

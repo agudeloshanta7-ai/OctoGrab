@@ -58,8 +58,13 @@ Rectangle {
         }
         if (address)
             visit(address)
-        else if (locationField.visible)
+        else if (locationField.visible) {
+            if (key) {
+                locationField.clear()
+                notice = qsTr("未保存来源页。请粘贴网页地址，重新播放并确认视频。")
+            }
             locationField.forceActiveFocus()
+        }
     }
 
     function visit(address) {
@@ -510,7 +515,7 @@ Rectangle {
                                 MenuItem { text: qsTr("查看详细信息"); onTriggered: root.edit(card.rowIndex, 1) }
                                 MenuItem {
                                     text: qsTr("选择音轨…")
-                                    enabled: root.available(card.row) && !!card.media.audioLanguages?.length
+                                    enabled: !root.replaceKey && root.available(card.row) && !!card.media.audioLanguages?.length
                                     onTriggered: root.edit(card.rowIndex, 3)
                                 }
                                 MenuItem { text: qsTr("复制来源网页"); onTriggered: root.copyLink(card.media.source) }
@@ -546,12 +551,14 @@ Rectangle {
             id: foot
             width: parent.width
             readonly property bool twoPairs: root.compact && panel.width >= 480
-            height: twoPairs ? 136 : 220
+            height: root.replaceKey ? 110 : twoPairs ? 136 : 220
             anchors.bottom: parent.bottom
             color: Theme.canvasSubtle
             GridLayout {
+                visible: !root.replaceKey
                 anchors.fill: parent
                 anchors.margins: 14
+                anchors.bottomMargin: 58
                 columns: foot.twoPairs ? 4 : 2
                 columnSpacing: 14
                 rowSpacing: 6
@@ -564,17 +571,29 @@ Rectangle {
                 ComboBox { id: audio; model: root.session.formatAudioLabels; Layout.fillWidth: true; visible: !!kind.currentIndex }
                 Label { text: qsTr("编码"); visible: !kind.currentIndex }
                 ComboBox { id: codec; model: root.session.formatCodecLabels; Layout.fillWidth: true; visible: !kind.currentIndex }
-                Button {
-                    text: root.replaceKey ? qsTr("取消重新获取，返回普通下载") : qsTr("下载所选 (%1)").arg(root.chosen)
-                    role: root.replaceKey ? Button.Default : Button.Primary
-                    Layout.fillWidth: true
-                    Layout.columnSpan: parent.columns
-                    enabled: !!root.replaceKey || root.chosen > 0
-                    onClicked: {
-                        if (root.replaceKey)
-                            root.replaceKey = ""
-                        else
-                            root.batch()
+            }
+            Label {
+                visible: !!root.replaceKey
+                x: 14
+                y: 12
+                width: parent.width - 28
+                wrapMode: Text.Wrap
+                text: qsTr("请选择原视频。确认后将沿用原任务的下载参数。")
+            }
+            Button {
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 14
+                x: 14
+                width: parent.width - 28
+                text: root.replaceKey ? qsTr("取消重新获取，返回普通下载") : qsTr("下载所选 (%1)").arg(root.chosen)
+                role: root.replaceKey ? Button.Default : Button.Primary
+                enabled: !!root.replaceKey || root.chosen > 0
+                onClicked: {
+                    if (root.replaceKey) {
+                        root.replaceKey = ""
+                        root.notice = ""
+                    } else {
+                        root.batch()
                     }
                 }
             }
@@ -678,9 +697,11 @@ Rectangle {
                 wrapMode: Text.Wrap
                 maximumLineCount: editor.mode === 4 ? 16 : 10
                 text: editor.mode === 2 ? qsTr("链接可能包含临时授权信息，请勿分享给他人。")
-                      : editor.mode === 4 ? qsTr("原任务（%1）\n%2\n\n新视频（%3）\n%4\n\n确认替换原任务并从头下载？")
+                      : editor.mode === 4 ? qsTr("原任务（%1）\n%2\n\n新视频（%3）\n%4\n\n%5")
                         .arg(root.original.domain || "").arg((root.original.title || "").slice(0, 60))
                         .arg(editor.row?.media.domain || "").arg(editor.row ? root.caption(editor.row).slice(0, 60) : "")
+                        .arg(root.original.paused ? qsTr("确认更新地址并保持暂停？恢复时将从头下载。")
+                                                  : qsTr("确认按原任务参数从头下载？"))
                       : editor.row ? root.caption(editor.row) + "\n" + root.summary(editor.row.media)
                         + "\n" + editor.row.media.domain + "\n" + (editor.row.media.restricted || "") : ""
             }
@@ -702,8 +723,10 @@ Rectangle {
                 root.copyLink(row.media.url)
             if (mode === 3)
                 root.change(idx, {language: language.currentIndex > 0 ? language.currentText : ""})
-            if (mode === 4)
-                root.notice = root.submit(idx) || qsTr("已重新加入主窗口下载队列")
+            if (mode === 4) {
+                const paused = root.original.paused
+                root.notice = root.submit(idx) || (paused ? qsTr("地址已更新，任务仍暂停") : qsTr("已重新加入主窗口下载队列"))
+            }
         }
     }
 }

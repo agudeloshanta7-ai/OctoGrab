@@ -158,6 +158,37 @@ private slots:
     void tierEnumsIndicesAndLabelsAgreeWithOneAnother();
     void tierNamesAreThePersistedFormatAndUnknownNamesAreRejected();
     void restoredQueueShowsProgressAndKeepsUnsafeTasksOutOfRetry();
+    void restoredWebTasksExplainHowToProvideANewSource()
+    {
+        EntryListModel model;
+        auto page = entry("page", "嗅探");
+        page.web.emplace();
+        page.web->page = QUrl("https://page.test/watch?v=abc");
+        auto playlist = entry("hls", "清单");
+        playlist.web.emplace();
+        playlist.web->discovered = false;
+        DownloadRequest failed{page, BackendId::YtDlp};
+        failed.options.emplace();
+        DownloadRequest paused{playlist, BackendId::YtDlp};
+        paused.options.emplace();
+        model.sync({{page}, {playlist}}, {});
+        model.restoreTasks({{failed, QueueState::Failed}, {paused, QueueState::Paused}});
+        const auto details = [&](int index) {
+            return roleAt(model, index, EntryListModel::TaskDetailsRole).toMap();
+        };
+        QVERIFY(roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("重新播放"));
+        QVERIFY(roleAt(model, 1, EntryListModel::FailureReasonRole).toString().contains("M3U8"));
+        QCOMPARE(details(0).value("source").toString(), page.web->page.toString());
+        QVERIFY(details(1).value("playlist").toBool());
+        QVERIFY(model.queuePlan("resume").targets.isEmpty());
+        QVERIFY(model.queuePlan("retry").targets.isEmpty());
+        paused.entry.web->url = QUrl("https://cdn.test/stream.m3u8?token=secret");
+        model.applyPausedWebSource(paused);
+        QCOMPARE(roleAt(model, 1, EntryListModel::DownloadStateRole), "paused");
+        QVERIFY(roleAt(model, 1, EntryListModel::FailureReasonRole).toString().isEmpty());
+        QVERIFY(details(1).value("source").toString().isEmpty());
+        QCOMPARE(model.queuePlan("resume").targets.size(), 1);
+    }
     void queueFollowsAllAndCountsOnlyUnfinishedTasks();
     void failedTaskStaysInMainQueueUntilRetryOrIngest();
     void directQueueTitleOmitsCredentialsAndSignatures();

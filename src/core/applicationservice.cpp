@@ -178,8 +178,7 @@ void ApplicationService::continueRestoredDownloads()
 std::optional<QueueRecord> ApplicationService::Attempt::record(QueueState state,
                                                                const QString &failure) const
 {
-    if (options.backend != BackendId::YtDlp || entry.web
-        || entry.sourceUrl.path().endsWith(".m3u8", Qt::CaseInsensitive))
+    if (options.backend != BackendId::YtDlp)
         return std::nullopt;
     DownloadRequest request{entry, options.backend};
     request.options = options;
@@ -321,18 +320,32 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                          !outcome.artifactsIncludeTheRequest(),
                                          outcome.artifacts.size());
                 // 入库成功才移除。尚不能核对转换产物时，重启不得自动重投来源。
-                if (!m_queuePath.isEmpty() && !outcome.artifacts.isEmpty()) {
+                if ((!m_queuePath.isEmpty() || attempt->entry.web) && !outcome.artifacts.isEmpty()) {
                     m_pendingRuns[runId].task = attempt->record(QueueState::Failed,
                         tr("下载完成后处理被中断。请核对文件后再重试。"));
                     saveQueue();
                 }
-                for (const DownloadArtifact &artifact : outcome.artifacts)
-                    beginIngest(artifact.entry,
+                for (const DownloadArtifact &artifact : outcome.artifacts) {
+                    auto product = artifact.entry;
+                    if (attempt->entry.web) {
+                        product.web.reset();
+                        product.thumbnailUrl.clear();
+                        product.title = safeFailureReason(product.title);
+                        product.author = safeFailureReason(product.author);
+                        const auto &source = attempt->entry;
+                        product.sourceUrl = QUrl(safeTaskSource(source));
+                        if (product.sourceUrl.isEmpty()) {
+                            product.sourceUrl = source.sourceUrl.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
+                                                                        | QUrl::RemoveQuery | QUrl::RemoveFragment);
+                        }
+                    }
+                    beginIngest(product,
                                 artifact.stagedFilePath,
                                 outcome.provenance,
                                 runId,
                                 attempt->options,
                                 artifact.subtitleFiles);
+                }
                 if (outcome.artifacts.isEmpty())
                     finalizeRun(runId);
 
@@ -365,7 +378,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
-                if (!m_queuePath.isEmpty()) {
+                if (!m_queuePath.isEmpty() || attempt->entry.web) {
                     if (auto record = attempt->record(QueueState::Failed, failure.reason))
                         m_failed.append(*record);
                     saveQueue();
@@ -957,7 +970,7 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
     QList<DownloadRequest> accepted;
     for (const DownloadRequest &request : requests) {
         const QString key = dedupeKey(request.entry);
-        if (busy.contains(key) || added.contains(key))
+        if (busy.contains(key) || added.contains(key) || request.entry.missingSource())
             continue;
         const auto &web = request.entry.web;
         if (web && !request.options && m_library.contains(request.entry.platform, request.entry.contentId))
@@ -966,6 +979,14 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         if (BackendAdapter *adapter = adapterForEntry(request.entry, backend)) {
             DownloadRequest task = request;
             task.backend = adapter->id();
+            if (!web && adapter->id() == BackendId::YtDlp
+                && task.entry.sourceUrl.path().endsWith(".m3u8", Qt::CaseInsensitive)) {
+                auto &playlist = task.entry.web.emplace();
+                playlist.discovered = false;
+                playlist.url = task.entry.sourceUrl;
+                task.entry.sourceUrl = playlist.url.adjusted(QUrl::RemoveUserInfo | QUrl::RemovePath
+                                                            | QUrl::RemoveQuery | QUrl::RemoveFragment);
+            }
             if (task.options) {
                 if (task.options->backend == adapter->id())
                     ++task.options->retries;
@@ -1095,6 +1116,50 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
     // 暂停让出并发名额（定案 2 选杀+重启的核心理由）：排队的下一条立刻补上。
     pumpQueue();
     return true;
+}
+
+bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
+{
+    const auto valid = [](const QUrl &url) {
+        return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty()
+               && (url.scheme() == "http" || url.scheme() == "https");
+    };
+    if (!valid(media.url) || (media.discovered ? !valid(media.page)
+                                               : !media.url.path().endsWith(".m3u8", Qt::CaseInsensitive)))
+        return false;
+    const auto update = [&](MediaEntry &entry, const TaskOptions &options) {
+        if (!entry.web || entry.web->discovered != media.discovered)
+            return false;
+        media.audioLanguage = entry.web->audioLanguage;
+        media.tier = options.tier;
+        media.format = options.format;
+        entry.web = media;
+        entry.sourceUrl = QUrl(safeTaskSource(entry));
+        if (entry.sourceUrl.isEmpty())
+            entry.sourceUrl = (media.discovered ? media.page : media.url).adjusted(
+                QUrl::RemovePath | QUrl::RemoveQuery | QUrl::RemoveFragment);
+        return true;
+    };
+    for (auto &paused : m_paused) {
+        if (dedupeKey(paused.entry) != key)
+            continue;
+        if (paused.awaitingConsent || !update(paused.entry, paused.options))
+            return false;
+        paused.downloadedBytes = 0;
+        paused.totalBytes.reset();
+        DownloadRequest request{paused.entry, paused.options.backend};
+        request.options = paused.options;
+        saveQueue();
+        emit pausedWebSourceUpdated(request);
+        return true;
+    }
+    const auto failed = std::ranges::find_if(std::as_const(m_failed), [&](const QueueRecord &task) {
+        return dedupeKey(task.request.entry) == key;
+    });
+    if (failed == m_failed.cend())
+        return false;
+    auto request = failed->request;
+    return update(request.entry, *request.options) && !downloadBatch({request}, {}).isEmpty();
 }
 
 bool ApplicationService::resumeDownload(const QString &platform, const QString &contentId)

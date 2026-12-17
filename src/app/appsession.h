@@ -254,7 +254,7 @@ public:
     Q_INVOKABLE QString failedResolveUrl() const;
     Q_INVOKABLE QString webRecoveryKey(int row) const;
     Q_INVOKABLE QVariantMap webRecoveryInfo(const QString &key) const;
-    Q_INVOKABLE QString webRecoveryUrl(const QString &key) const;
+    Q_INVOKABLE QString replacePlaylist(const QString &key, const QString &address);
     Q_INVOKABLE QString downloadWebVideo(const QVariantMap &candidate, int type, int quality,
                                          int container, int codec, int audioFormat,
                                          const QString &audioLanguage, const QString &replaceKey);

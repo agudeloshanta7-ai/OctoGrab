@@ -245,6 +245,7 @@ public:
     // 按去重键认行——批量的那一批里可能有被分类或搜索藏起来的行，那些行号在界面上不存在。
     void markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format = {});
     void restoreTasks(const QList<QueueRecord> &tasks);
+    void applyPausedWebSource(const DownloadRequest &request);
     std::optional<DownloadRequest> retryRequestAt(int row) const;
     Q_INVOKABLE void toggleTaskDetails(int row);
     int selectedCount() const;

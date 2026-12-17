@@ -361,6 +361,11 @@ AppSession::AppSession(QObject *parent)
     connect(&m_service, &ApplicationService::downloadFailed, &m_model, &EntryListModel::applyFailure);
     // 暂停/恢复/取消三态（v0.3 票 09）：只住主列表（在飞与暂停的行都在那边，批次是纯挑选面）。
     connect(&m_service, &ApplicationService::downloadPaused, &m_model, &EntryListModel::applyPaused);
+    connect(&m_service, &ApplicationService::pausedWebSourceUpdated, this,
+            [this](const DownloadRequest &request) {
+                takeEntries({request});
+                m_model.applyPausedWebSource(request);
+            });
     connect(&m_service,
             &ApplicationService::downloadResumed,
             &m_model,
@@ -967,28 +972,31 @@ QString AppSession::failedResolveUrl() const
 QString AppSession::webRecoveryKey(int row) const
 {
     const auto entry = m_model.entryAt(row);
-    return entry && entry->web && entry->web->discovered ? dedupeKey(*entry) : QString();
+    return entry && entry->web ? dedupeKey(*entry) : QString();
 }
 
 QVariantMap AppSession::webRecoveryInfo(const QString &key) const
 {
     for (const auto &row : m_taken) {
         const auto &entry = row.entry;
-        if (entry.web && entry.web->discovered && dedupeKey(entry) == key)
-            return {{"title", entry.title}, {"domain", entry.web->page.host()},
+        if (entry.web && dedupeKey(entry) == key)
+            return {{"title", entry.title}, {"domain", entry.platform},
+                    {"page", safeTaskSource(entry)}, {"playlist", !entry.web->discovered},
+                    {"paused", m_service.activeDownloads().value(key) == ActiveDownload::Paused},
                     {"url", entry.web->url.toString(QUrl::FullyEncoded)}};
     }
     return {};
 }
 
-QString AppSession::webRecoveryUrl(const QString &key) const
+QString AppSession::replacePlaylist(const QString &key, const QString &address)
 {
-    for (const auto &routed : m_taken) {
-        const auto &entry = routed.entry;
-        if (entry.web && entry.web->discovered && dedupeKey(entry) == key)
-            return entry.web->page.toString(QUrl::FullyEncoded);
-    }
-    return {};
+    WebMedia media;
+    media.discovered = false;
+    media.url = QUrl(address.trimmed(), QUrl::StrictMode);
+    if (!media.url.isValid() || !m_adapter.accepts(media.url) || !media.url.userInfo().isEmpty()
+        || !media.url.path().endsWith(".m3u8", Qt::CaseInsensitive))
+        return tr("地址无效。请粘贴一条 HTTP 或 HTTPS 的 M3U8 链接。");
+    return m_service.replaceWebSource(key, media) ? QString() : tr("原任务已变化。请返回队列核对。");
 }
 
 QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int quality,
@@ -1022,6 +1030,13 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
         || (text("protocol") != QStringLiteral("HLS") && text("protocol") != QStringLiteral("MP4")))
         return QStringLiteral("无法使用这个视频地址。请刷新网页。");
 
+    for (const auto &row : std::as_const(m_taken)) {
+        if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
+            return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
+    }
+    if (!replaceKey.isEmpty())
+        return m_service.replaceWebSource(replaceKey, media) ? QString() : tr("原任务已变化。请返回队列核对。");
+
     MediaEntry entry;
     entry.web = media;
     entry.platform = media.page.host();
@@ -1040,19 +1055,6 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
     const auto seconds = candidate.value(QStringLiteral("duration")).toLongLong();
     if (seconds > 0)
         entry.durationSeconds = seconds;
-    if (!replaceKey.isEmpty()) {
-        const auto original = std::ranges::find_if(std::as_const(m_taken), [&](const RoutedEntry &row) {
-            return row.entry.web && row.entry.web->discovered && dedupeKey(row.entry) == replaceKey;
-        });
-        if (original == m_taken.cend())
-            return QStringLiteral("找不到原任务。请重新选择视频。");
-        entry.platform = original->entry.platform;
-        entry.contentId = original->entry.contentId;
-    }
-    for (const auto &row : std::as_const(m_taken)) {
-        if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
-            return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
-    }
     if (!m_service.download(entry, *tier, BackendId::YtDlp, media.format))
         return QStringLiteral("视频已入库、正在下载或后端不可用。请检查下载列表。");
     return {};
@@ -2631,7 +2633,7 @@ void AppSession::syncModels()
 void AppSession::takeEntries(const QList<DownloadRequest> &accepted)
 {
     for (const DownloadRequest &request : accepted) {
-        if (request.entry.web && request.entry.web->discovered) {
+        if (request.entry.web) {
             m_taken.removeIf([&request](const RoutedEntry &old) {
                 return dedupeKey(old.entry) == dedupeKey(request.entry);
             });

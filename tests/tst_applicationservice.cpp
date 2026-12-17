@@ -676,6 +676,158 @@ private slots:
         QCOMPARE(file.absolutePath(), destination.path());
     }
 
+    void restoredDiscoveryRequiresConfirmationEvenWithAPublicPage()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        auto item = candidate();
+        item.web.emplace();
+        item.web->page = QUrl(kYouTubeUrl.toString() + "&session=secret");
+        item.web->url = QUrl("https://cdn.test/movie.m3u8?signature=secret");
+        item.web->cookie = "sid=secret";
+        item.web->userAgent = "secret";
+        item.web->audioLanguage = "zh-CN";
+        item.web->tier.quality = QualityTier::Resolution720;
+        item.web->format = {ContainerFormat::Mkv, VideoCodec::H265};
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.holdDownload(true);
+            QVERIFY(first.service.download(item, {}));
+        }
+        MainSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        const auto &request = tasks.first().request;
+        QVERIFY(request.entry.web && request.entry.web->discovered);
+        QCOMPARE(request.entry.web->page, kYouTubeUrl);
+        QCOMPARE(request.entry.web->audioLanguage, "zh-CN");
+        QVERIFY(request.entry.missingSource());
+        next.service.continueRestoredDownloads();
+        QVERIFY(next.service.downloadBatch({request}, {}).isEmpty());
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto bytes = file.readAll();
+        QVERIFY(!bytes.contains("secret"));
+        QVERIFY(!bytes.contains("cdn.test"));
+        file.close();
+
+        auto fresh = *item.web;
+        fresh.url = QUrl("https://cdn.test/movie.m3u8?signature=renewed");
+        fresh.cookie = "sid=renewed";
+        fresh.page = QUrl(kYouTubeUrl.toString() + "&token=renewed");
+        fresh.tier = {MediaType::Audio};
+        fresh.format = {};
+        fresh.audioLanguage.clear();
+        next.adapter.holdDownload(true);
+        QSignalSpy accepted(&next.service, &ApplicationService::downloadsAccepted);
+        QVERIFY(next.service.replaceWebSource(dedupeKey(item), fresh));
+        QVERIFY(!next.service.replaceWebSource(dedupeKey(item), fresh));
+        QCOMPARE(accepted.size(), 1);
+        const auto updated = accepted.first().first().value<QList<DownloadRequest>>().first();
+        QCOMPARE(updated.options->created, request.options->created);
+        QCOMPARE(updated.options->format.codec, VideoCodec::H265);
+        QCOMPARE(next.adapter.lastRequestedTier()->quality, QualityTier::Resolution720);
+        const auto sent = *next.adapter.lastRequestedEntry();
+        QCOMPARE(dedupeKey(sent), dedupeKey(item));
+        QCOMPARE(sent.web->url, fresh.url);
+        QCOMPARE(sent.web->cookie, fresh.cookie);
+        QCOMPARE(sent.web->audioLanguage, "zh-CN");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("renewed"));
+        file.close();
+        next.adapter.completeNextDownload();
+        QCOMPARE(next.service.library().entries().size(), 1);
+        const auto stored = next.service.library().entries().first();
+        QCOMPARE(stored.sourceUrl, kYouTubeUrl);
+        QVERIFY(!stored.web);
+        QFile sidecar(sidecarPathFor(stored.libraryPath));
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QVERIFY(!sidecar.readAll().contains("renewed"));
+    }
+
+    void directPlaylistRestoresOnlyPublicAddresses()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        auto playlist = [](const QString &id, const QString &path) {
+            auto item = candidate(id, {}, id, QUrl("https://www.youtube.com"));
+            item.web.emplace();
+            item.web->discovered = false;
+            item.web->url = QUrl("https://www.youtube.com/" + path);
+            return item;
+        };
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.holdDownload(true);
+            first.service.downloadBatch({playlist("public", "hls/master.M3U8"),
+                                         playlist("signed", "master.m3u8?sig=secret"),
+                                         playlist("path", "auth/secret/master.m3u8"),
+                                         playlist("paused", "index.m3u8")}, {MediaType::Audio});
+            QVERIFY(first.service.pauseDownload(kPlatform, "paused"));
+        }
+        MainSeam next;
+        next.adapter.holdDownload(true);
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 4);
+        QCOMPARE(tasks.last().state, QueueState::Paused);
+        QVERIFY(tasks.at(1).request.entry.missingSource());
+        QVERIFY(tasks.at(2).request.entry.missingSource());
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        next.service.continueRestoredDownloads();
+        QCOMPARE(next.adapter.startedDownloads(), 1);
+        const auto item = *next.adapter.lastRequestedEntry();
+        QVERIFY(item.web && !item.web->discovered);
+        QCOMPARE(item.web->url, QUrl("https://www.youtube.com/hls/master.M3U8"));
+        QCOMPARE(next.adapter.lastRequestedTier()->mediaType, MediaType::Audio);
+        QVERIFY(safeTaskSource(item).isEmpty());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("secret"));
+    }
+
+    void newPlaylistForPausedTaskWaitsForExplicitResume()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        auto item = candidate("stream", {}, "hls-1", QUrl("https://www.youtube.com"));
+        item.web.emplace();
+        item.web->discovered = false;
+        item.web->url = QUrl("https://www.youtube.com/index.m3u8?sig=expired");
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.holdDownload(true);
+            first.adapter.scriptPauseSupport(true);
+            first.service.setAudioFormat(AudioFormat::Ogg);
+            QVERIFY(first.service.download(item, {MediaType::Audio}));
+            QVERIFY(first.service.pauseDownload(item.platform, item.contentId));
+        }
+        MainSeam next;
+        next.adapter.holdDownload(true);
+        QCOMPARE(next.service.restoreQueue(path).size(), 1);
+        QVERIFY(!next.service.resumeDownload(item.platform, item.contentId));
+        WebMedia fresh;
+        fresh.discovered = false;
+        fresh.url = QUrl("https://www.youtube.com/index.mp4");
+        QVERIFY(!next.service.replaceWebSource(dedupeKey(item), fresh));
+        fresh.url = QUrl("https://www.youtube.com/index.m3u8?sig=fresh");
+        QVERIFY(next.service.replaceWebSource(dedupeKey(item), fresh));
+        next.service.continueRestoredDownloads();
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        QVERIFY(next.service.resumeDownload(item.platform, item.contentId));
+        QCOMPARE(next.adapter.startedDownloads(), 1);
+        const auto sent = *next.adapter.lastRequestedEntry();
+        QCOMPARE(sent.web->url, fresh.url);
+        QCOMPARE(*sent.requestedAudioFormat, AudioFormat::Ogg);
+        QCOMPARE(dedupeKey(sent), dedupeKey(item));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("fresh"));
+    }
+
     void webMediaKeepsSnapshotAndDropsSessionOnIngest()
     {
         QTemporaryDir libraryDir, staging;
@@ -1050,12 +1202,17 @@ void TstApplicationService::storedQueueRejectsSecretsAndRequiresANewSource()
     QVERIFY(!disk.readAll().contains("private123"));
     MainSeam next;
     const auto tasks = next.service.restoreQueue(path);
-    QCOMPARE(tasks.size(), 2);
+    QCOMPARE(tasks.size(), 3);
     next.service.continueRestoredDownloads();
     QCOMPARE(next.adapter.startedDownloads(), 0);
     for (const auto &task : tasks) {
         QCOMPARE(task.state, QueueState::Failed);
-        if (task.request.entry.contentId == "signed") {
+        if (task.request.entry.contentId == "web") {
+            QVERIFY(task.request.entry.web && task.request.entry.missingSource());
+            QVERIFY(task.request.entry.web->cookie.isEmpty());
+            QVERIFY(task.request.entry.web->userAgent.isEmpty());
+            QVERIFY(next.service.downloadBatch({task.request}, {}).isEmpty());
+        } else if (task.request.entry.contentId == "signed") {
             QVERIFY(task.request.entry.sourceUrl.isEmpty());
             QVERIFY(next.service.downloadBatch({task.request}, {}).isEmpty());
         } else {

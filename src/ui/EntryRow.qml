@@ -60,6 +60,7 @@ Item {
 
     property bool restartOnResume: false
     property string recoveryKey
+    property bool playlist: false
     readonly property alias recoveryButton: recover
     signal recoveryClicked(string key)
     signal downloadClicked()
@@ -260,8 +261,8 @@ Item {
 
         Button {
             id: recover
-            visible: row.failed && row.recoveryKey.length > 0
-            text: qsTr("重新获取视频")
+            visible: (row.failed || (row.paused && row.missingSource)) && row.recoveryKey.length > 0
+            text: row.playlist ? qsTr("提供 M3U8 地址") : qsTr("重新获取视频")
             onClicked: row.recoveryClicked(row.recoveryKey)
         }
 
@@ -277,7 +278,7 @@ Item {
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
             enabled: !row.queued && !row.missingSource
-            visible: !row.previewOnly && !(row.queueMode && row.queued)
+            visible: !row.previewOnly && !(row.queueMode && row.queued) && !(recover.visible && row.missingSource)
                      && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
             onClicked: row.paused ? row.resumeClicked() : row.downloadClicked()
         }

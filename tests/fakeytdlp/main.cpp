@@ -87,10 +87,18 @@ int main(int argc, char *argv[])
     const qint64 total = 65536;
     const qint64 chunk = 8192;
     while (downloaded < total) {
-        part.write(QByteArray(chunk, 'x'));
+        part.write(QByteArray(chunk, mode == "expired" ? 'y' : 'x'));
         part.flush();
         downloaded += chunk;
         reportProgress(downloaded, total);
+        if (mode == "expired") {
+            QTextStream(stderr) << "ERROR: HTTP Error 403: Forbidden https://cdn.test/index.m3u8?sig=expired";
+            return 1;
+        }
+        if (mode == "skipped-fragment") {
+            QTextStream(stderr) << "WARNING: Skipping fragment 3 ...";
+            break;
+        }
         if (mode == QLatin1String("fail-after-progress"))
             return 3;
         if (mode == QLatin1String("hang"))

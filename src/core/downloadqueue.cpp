@@ -37,10 +37,10 @@ QString safeTaskSource(const MediaEntry &entry)
 {
     // 嗅探只提供来源页，直贴清单没有独立的来源页。来源与媒体同路径时也不复制。
     const auto pathOnly = QUrl::RemoveQuery | QUrl::RemoveFragment;
+    QUrl url = entry.web && !entry.web->page.isEmpty() ? entry.web->page : entry.sourceUrl;
     if (entry.web && (!entry.web->discovered
-                      || entry.web->page.adjusted(pathOnly) == entry.web->url.adjusted(pathOnly)))
+                      || url.adjusted(pathOnly) == entry.web->url.adjusted(pathOnly)))
         return {};
-    QUrl url = entry.web ? entry.web->page : entry.sourceUrl;
     if (!url.isValid() || url.host().isEmpty()
         || (url.scheme() != "http" && url.scheme() != "https")
         || !url.userInfo().isEmpty() || url.hasFragment())
@@ -87,9 +87,21 @@ bool validIdentity(const MediaEntry &entry)
 
 QString recoverableSource(const MediaEntry &entry)
 {
+    if (entry.web && !entry.web->discovered) {
+        // 不能通过删掉签名来猜测另一个可下载地址。只保留常见的公开清单路径。
+        const auto &url = entry.web->url;
+        static const QRegularExpression playlist(
+            QStringLiteral(R"(\A/(?:hls/|vod/|media/|public/|videos?/)*(?:master|index|playlist|stream|video|main|[0-9]{1,9})\.m3u8\z)"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()
+            || (url.scheme() != "http" && url.scheme() != "https")
+            || url.hasQuery() || url.hasFragment() || !playlist.match(url.path(QUrl::FullyEncoded)).hasMatch())
+            return {};
+        return url.toString(QUrl::FullyEncoded);
+    }
     const QString source = safeTaskSource(entry);
-    if (source.isEmpty())
-        return {};
+    if (entry.web || source.isEmpty())
+        return source;
     const QUrl url(source);
     // 详情允许复制公开页面，跨会话重投还须能定位本条作品，不能把合集或无关标识照搬回来。
     const auto platform = platformForUrl(url);
@@ -114,6 +126,7 @@ QString recoverableSource(const MediaEntry &entry)
 }
 
 const QRegularExpression subtitleCode(QStringLiteral(R"(\A(?:[a-zA-Z0-9_-]{1,35}|zh\.\*|en\.\*)\z)"));
+const QRegularExpression audioLanguage(QStringLiteral(R"(\A[a-zA-Z0-9_-]{1,35}\z)"));
 
 // 每行独立校验，截断或仍是合法 JSON 的误改不应导致误派发。
 QString checksum(const QJsonObject &row)
@@ -141,6 +154,11 @@ QJsonObject encode(const QueueRecord &task)
         {"staging", task.stagingToken},
         {"failure", safeFailureReason(task.failure)}
     };
+    if (entry.web) {
+        row.insert("web", entry.web->discovered ? "discovered" : "playlist");
+        if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
+            row.insert("language", entry.web->audioLanguage);
+    }
     if (entry.requestedAudioFormat)
         row.insert("audio", audioFormatName(*entry.requestedAudioFormat));
     if (task.totalBytes)
@@ -186,6 +204,21 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     entry.platform = row["platform"].toString();
     entry.contentId = row["id"].toString();
     entry.sourceUrl = QUrl(row["source"].toString(), QUrl::StrictMode);
+    if (row.contains("web")) {
+        if (row["web"] != "discovered" && row["web"] != "playlist")
+            return std::nullopt;
+        auto &media = entry.web.emplace();
+        media.discovered = row["web"] == "discovered";
+        if (media.discovered) {
+            media.page = entry.sourceUrl;
+        } else {
+            media.url = entry.sourceUrl;
+            entry.sourceUrl = media.url.adjusted(QUrl::RemovePath);
+        }
+        media.audioLanguage = row["language"].toString();
+        if (!media.audioLanguage.isEmpty() && !audioLanguage.match(media.audioLanguage).hasMatch())
+            return std::nullopt;
+    }
     if (row["version"].toInt() != 1 || row["backend"] != backendName(BackendId::YtDlp)
         || !media || !type || !quality || !container || !codec || !created.isValid()
         || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
@@ -213,6 +246,10 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     DownloadRequest request{entry, BackendId::YtDlp};
     request.options = TaskOptions{{*type, *quality}, {*container, *codec}, row["embed"].toBool(),
                                   created, retries, BackendId::YtDlp};
+    if (request.entry.web) {
+        request.entry.web->tier = request.options->tier;
+        request.entry.web->format = request.options->format;
+    }
     QueueRecord task{request, state.value(), row["bytes"].toInteger()};
     task.failure = safeFailureReason(row["failure"].toString());
     if (entry.missingSource() && task.state != QueueState::Paused)

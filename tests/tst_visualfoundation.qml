@@ -1551,7 +1551,7 @@ TestCase {
         return null
     }
 
-    function test_web_recovery_requires_failed_web_task() {
+    function test_web_recovery_for_failed_and_paused_web_tasks() {
         const row = overlayRowPending
         try {
             row.downloadState = "failed"
@@ -1561,11 +1561,18 @@ TestCase {
             row.recoveryButton.click()
             compare(recoverySpy.count, 1)
             compare(recoverySpy.signalArguments[0][0], "web-1")
+            row.downloadState = "paused"
+            row.missingSource = true
+            verify(row.recoveryButton.visible)
+            row.playlist = true
+            compare(row.recoveryButton.text, "提供 M3U8 地址")
             row.downloadState = "queued"
             verify(!row.recoveryButton.visible)
         } finally {
             row.downloadState = "pending"
             row.recoveryKey = ""
+            row.missingSource = false
+            row.playlist = false
             recoverySpy.clear()
         }
     }

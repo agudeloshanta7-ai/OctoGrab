@@ -300,6 +300,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
                            {"missingSource", task.entry.missingSource()},
+                           {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
                            {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
@@ -1038,7 +1039,8 @@ EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, cons
             ++plan.skipped[tr("已进入转换阶段")];
             break;
         case Eligibility::MissingSource:
-            ++plan.skipped[tr("需要重新粘贴来源链接")];
+            ++plan.skipped[row.task->entry.web && row.task->entry.web->discovered
+                               ? tr("需要重新获取视频") : tr("需要重新粘贴来源链接")];
             break;
         case Eligibility::WrongState:
             if (!global)
@@ -1229,6 +1231,22 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
     emit selectionChanged();
 }
 
+void EntryListModel::applyPausedWebSource(const DownloadRequest &request)
+{
+    const auto source = sourceRowFor(request.entry.platform, request.entry.contentId);
+    if (source < 0 || m_rows.at(source).downloadState != statePaused)
+        return;
+    auto &row = m_rows[source];
+    row.entry = request.entry;
+    row.task = request;
+    row.failureReason.clear();
+    row.progress = -1;
+    const int visible = visibleRowFor(source);
+    if (visible >= 0)
+        emit dataChanged(index(visible), index(visible));
+    queueStateChanged();
+}
+
 void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
 {
     QList<DownloadRequest> accepted;
@@ -1244,7 +1262,11 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         auto &row = m_rows[index];
         row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
-        if (entry.missingSource())
+        if (entry.missingSource() && entry.web) {
+            row.failureReason = (entry.web->discovered
+                ? tr("请打开来源页重新播放并确认视频。")
+                : tr("请重新提供 M3U8 地址。")) + task.failure;
+        } else if (entry.missingSource())
             row.failureReason = tr("请重新粘贴来源链接。") + task.failure;
         if (task.started)
             row.runningBackend = displayedProvenance(row);

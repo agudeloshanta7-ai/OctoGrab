@@ -42,6 +42,72 @@ Window {
         id: app
     }
 
+    function recoverVideo(key) {
+        const info = app.webRecoveryInfo(key)
+        if (info.playlist) {
+            playlistDialog.taskKey = key
+            playlistDialog.paused = info.paused
+            playlistDialog.open()
+        } else {
+            showWeb(info.page || "", key)
+        }
+    }
+
+    Dialog {
+        id: playlistDialog
+        anchors.centerIn: parent
+        title: qsTr("提供 M3U8 地址")
+        property string taskKey
+        property bool paused
+        property string error
+        onOpened: playlistAddress.forceActiveFocus()
+        onClosed: {
+            playlistAddress.clear()
+            error = ""
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.space3
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.fgDefault
+                font.pixelSize: Theme.fontSizeBody
+                text: playlistDialog.paused
+                      ? qsTr("请粘贴原视频的新地址。任务会保持暂停，恢复时按原参数从头下载。")
+                      : qsTr("请粘贴原视频的新地址。确认后将按原参数从头下载。")
+            }
+            TextField {
+                id: playlistAddress
+                Layout.fillWidth: true
+                echoMode: TextInput.Password
+                placeholderText: qsTr("https://…/index.m3u8")
+                onTextEdited: playlistDialog.error = ""
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!text
+                text: playlistDialog.error
+                color: Theme.dangerFg
+                font.pixelSize: Theme.fontSizeMeta
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: qsTr("取消"); onClicked: playlistDialog.reject() }
+                Button {
+                    role: Button.Primary
+                    text: playlistDialog.paused ? qsTr("更新地址") : qsTr("从头下载")
+                    enabled: !!playlistAddress.text.trim()
+                    onClicked: {
+                        playlistDialog.error = app.replacePlaylist(playlistDialog.taskKey, playlistAddress.text)
+                        if (!playlistDialog.error)
+                            playlistDialog.accept()
+                    }
+                }
+            }
+        }
+    }
+
     readonly property bool inQueue: app.categoryIndex === 1
 
     QueueDiscardDialog {
@@ -74,7 +140,7 @@ Window {
     // 主窗这份快捷键不再因设置而禁。
     Shortcut {
         sequence: "Ctrl+V"
-        enabled: !web.showing && !searchField.activeFocus
+        enabled: !web.showing && !searchField.activeFocus && !playlistDialog.visible
         onActivated: {
             if (pasteButton.enabled)
                 app.pasteAndResolve()
@@ -84,7 +150,7 @@ Window {
     // Ctrl+F 聚焦搜索。已经聚焦时再按一次全选，方便直接换一个新词。
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !web.showing
+        enabled: !web.showing && !playlistDialog.visible
         onActivated: {
             searchField.forceActiveFocus()
             searchField.selectAll()
@@ -529,7 +595,7 @@ Window {
                 delegate: MainEntryRow {
                     width: entryList.width
                     session: app
-                    onRecoveryClicked: key => window.showWeb(app.webRecoveryUrl(key), key)
+                    onRecoveryClicked: key => window.recoverVideo(key)
                     onPlayClicked: app.play(index)
                     onOpenFolderClicked: app.openContainingFolder(index)
                     onRemoveClicked: {
@@ -574,8 +640,8 @@ Window {
                 active: window.inQueue
                 sourceComponent: DownloadQueue {
                     session: app
-                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible
-                    onRecoveryRequested: key => window.showWeb(app.webRecoveryUrl(key), key)
+                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible && !playlistDialog.visible
+                    onRecoveryRequested: key => window.recoverVideo(key)
                 }
             }
         }
