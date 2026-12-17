@@ -7,8 +7,8 @@
 - **v0.1 已全部收口**：票 01–11、13–23 done，12 置 `wontfix`；09（Windows 打包）实机人工验收通过，发布包单目录解压即运行（含 Qt 与 app-local MSVC 运行时）。
 - **v0.2 已收口**：票 01（粘贴入口一键按钮）、02（设置改独立分类窗口）done。
 - **v0.3 已收口**（对齐 4K Video Downloader+ 的 UI 与功能面）：票 01–09 全部 done——列表信息、内联工具条、Smart Mode、解析窗质量选择、字幕、音频格式、导出/导入、连接设置（代理/并发/限速）、行内暂停/恢复/取消。总计划与定案住 `.scratch/v0.3/plan.md`。
-- **v0.4**：网页视频嗅探（WebView2、HLS / MP4 点播、跨页选择、主队列下载与重新获取）。验收范围和限制见 `.scratch/v0.4/issues/04-integration.md`。
-- 待办：窄窗工具条溢出降级待独立票（v0.3 票 02 既有缺口）；订阅与合集实体行属 P3 待独立 grilling（见 plan.md「P3 与不做」）。
+- **v0.4 已收口**，票 01–04 已完成。网页视频嗅探已集成到主窗口右侧栏，支持 HLS / MP4 点播、跨页选择、主队列下载与重新获取。Windows 包通过本机与全新 Windows 沙盒验收，范围见 `.scratch/v0.4/issues/04-integration.md`。
+- 待办：订阅与合集实体行属 P3，待独立 grilling（见 `.scratch/v0.3/plan.md`「P3 与不做」）。
 
 技术栈：Qt 6.8 LTS + MSVC（VS 2022 工具集）+ CMake/Ninja + C++20，CTest 接入 Qt Test，应用服务层主接缝与适配器注入点可测。
 
