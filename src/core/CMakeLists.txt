@@ -2,6 +2,7 @@ qt_add_library(octograb_core STATIC
     include/core/backendadapter.h
     include/core/backendid.h
     include/core/coverfetcher.h
+    include/core/downloadqueue.h
     include/core/douyinadapter.h
     include/core/douyinenvironment.h
     include/core/douyinoutput.h
@@ -29,6 +30,7 @@ qt_add_library(octograb_core STATIC
     applicationservice.cpp
     backendid.cpp
     coverfetcher.cpp
+    downloadqueue.cpp
     douyinadapter.cpp
     douyinenvironment.cpp
     douyinoutput.cpp

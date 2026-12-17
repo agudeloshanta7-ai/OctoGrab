@@ -597,6 +597,11 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void startupSkipsPausedFailedAndDiscardedTasks();
+    void storedQueueRejectsSecretsAndRequiresANewSource();
+    void damagedQueuePreservesOriginalAndRecoversOnlyIntactRecords();
+    void interruptedQueueWaitsForConsentAndKeepsDispatchOrder();
+    void progressIsSavedBeforeShutdownAndIngestFailureSurvives();
     void batchRetryKeepsAudioAndBackendAfterRouteChange()
     {
         DouyinSeam seam;
@@ -914,6 +919,235 @@ private slots:
     void movingWaitingTasksChangesDispatchOrder();
     void pausedAttemptSurvivesANewResolveBatch();
 };
+
+void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    auto item = [](const QString &id) {
+        return candidate(id, {}, id, QUrl("https://www.youtube.com/watch?v=" + id));
+    };
+    {
+        MainSeam first;
+        first.service.restoreQueue(path);
+        first.adapter.scriptDownloadFailure("需要登录。");
+        auto accepted = first.service.downloadBatch({item("failed"), item("removed")}, {});
+        first.service.downloadBatch({accepted.first()}, {});
+        first.service.forgetFailedTasks({item("removed")});
+        first.adapter.scriptDownloadFailure({});
+        first.adapter.holdDownload(true);
+        first.adapter.scriptResolution({item("preview")});
+        first.service.resolveUrl(kYouTubeUrl);
+        first.service.setMaxConcurrentDownloads(1);
+        first.service.setAudioFormat(AudioFormat::Ogg);
+        first.service.downloadBatch({item("a"), item("paused"), item("b"), item("cancelled")},
+                                    {MediaType::Audio});
+        QVERIFY(first.service.pauseDownload(kPlatform, "paused"));
+        QVERIFY(first.service.cancelDownload(kPlatform, "cancelled"));
+    }
+    MainSeam next;
+    next.adapter.holdDownload(true);
+    next.adapter.scriptPauseSupport(true);
+    next.service.setMaxConcurrentDownloads(2);
+    const auto tasks = next.service.restoreQueue(path);
+    QCOMPARE(tasks.size(), 4);
+    next.service.continueRestoredDownloads();
+    next.service.continueRestoredDownloads();
+    QCOMPARE(next.adapter.startedDownloads(), 2);
+    QCOMPARE(next.adapter.lastRequestedEntry()->contentId, "b");
+    QCOMPARE(*next.adapter.lastRequestedEntry()->requestedAudioFormat, AudioFormat::Ogg);
+    QCOMPARE(next.service.activeDownloads().value(dedupeKey(item("paused"))), ActiveDownload::Paused);
+    QVERIFY(next.service.cancelDownload(kPlatform, "a"));
+    QVERIFY(next.service.cancelDownload(kPlatform, "b"));
+    MainSeam last;
+    const auto remaining = last.service.restoreQueue(path);
+    QCOMPARE(remaining.size(), 2);
+    QCOMPARE(remaining.last().state, "failed");
+    QCOMPARE(remaining.last().request.options->retries, 1);
+    last.service.continueRestoredDownloads();
+    QCOMPARE(last.adapter.startedDownloads(), 0);
+    QVERIFY(last.service.resumeDownload(kPlatform, "paused"));
+    QCOMPARE(last.adapter.startedDownloads(), 1);
+    last.service.forgetFailedTasks({item("failed")});
+    MainSeam empty;
+    QVERIFY(empty.service.restoreQueue(path).isEmpty());
+}
+
+void TstApplicationService::storedQueueRejectsSecretsAndRequiresANewSource()
+{
+    QTemporaryDir data;
+    const QString path = data.filePath("queue.jsonl");
+    MainSeam first;
+    first.service.restoreQueue(path);
+    auto item = candidate("作品。X-Custom-Header: private123", "Cookie: private123");
+    item.thumbnailUrl = QUrl("https://img.test/poster.jpg?sign=private123");
+    item.localThumbnailPath = "private123.jpg";
+    item.requestedSubtitles = {"en", "Cookie: private123"};
+    first.adapter.scriptDownloadFailure("网络超时。X-Session: private123");
+    QVERIFY(first.service.download(item, {}));
+    first.adapter.scriptDownloadFailure({});
+    first.adapter.holdDownload(true);
+    auto signedItem = candidate("签名来源", {}, "signed",
+        QUrl("https://www.youtube.com/watch?v=signed&signature=private123"));
+    QVERIFY(first.service.download(signedItem, {}));
+    auto web = candidate("嗅探", {}, "web");
+    web.web.emplace();
+    web.web->cookie = "session=private123";
+    web.web->userAgent = "private123";
+    web.web->url = QUrl("https://cdn.test/file?token=private123");
+    QVERIFY(first.service.download(web, {}));
+    QFile disk(path);
+    QVERIFY(disk.open(QIODevice::ReadOnly));
+    QVERIFY(!disk.readAll().contains("private123"));
+    MainSeam next;
+    const auto tasks = next.service.restoreQueue(path);
+    QCOMPARE(tasks.size(), 2);
+    next.service.continueRestoredDownloads();
+    QCOMPARE(next.adapter.startedDownloads(), 0);
+    for (const auto &task : tasks) {
+        QCOMPARE(task.state, "failed");
+        if (task.request.entry.contentId == "signed") {
+            QVERIFY(task.request.entry.sourceUrl.isEmpty());
+            QVERIFY(next.service.downloadBatch({task.request}, {}).isEmpty());
+        } else {
+            QVERIFY(task.failure.contains("网络超时"));
+            QCOMPARE(task.request.entry.requestedSubtitles, QStringList{"en"});
+            QCOMPARE(task.request.entry.sourceUrl, kYouTubeUrl);
+            QVERIFY(task.request.entry.thumbnailUrl.isEmpty());
+        }
+    }
+}
+
+void TstApplicationService::damagedQueuePreservesOriginalAndRecoversOnlyIntactRecords()
+{
+    QTemporaryDir data;
+    const QString path = data.filePath("queue.jsonl");
+    const QString library = data.filePath("library");
+    FakeBackendAdapter yt(BackendId::YtDlp, kYouTubeHost, data.path());
+    {
+        ApplicationService old{MediaLibrary{library}};
+        old.addAdapter(&yt);
+        QVERIFY(ingestThroughService(old, yt, candidate()).has_value());
+    }
+    {
+        ApplicationService first{MediaLibrary{library}};
+        first.addAdapter(&yt);
+        QVERIFY(first.restoreQueue(path).isEmpty());
+        QCOMPARE(first.library().entries().size(), 1);
+        yt.holdDownload(true);
+        for (const QString &id : QStringList{"first", "second", "third"}) {
+            QVERIFY(first.download(candidate(id, {}, id, QUrl("https://www.youtube.com/watch?v=" + id)), {}));
+        }
+    }
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    auto lines = file.readAll().split('\n');
+    file.close();
+    QCOMPARE(lines.size(), 4);
+    lines[1].replace("watch?v=second", "watch?v=other");
+    const auto damaged = lines[0] + "\n{bad\n" + lines[1] + "\n" + lines[2] + "\n" + lines[0] + "\n{";
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(damaged), damaged.size());
+    file.close();
+    ApplicationService next{MediaLibrary{library}};
+    next.addAdapter(&yt);
+    const auto restored = next.restoreQueue(path);
+    QCOMPARE(next.library().entries().size(), 1);
+    QCOMPARE(restored.size(), 2);
+    QCOMPARE(restored.first().request.entry.contentId, "first");
+    QCOMPARE(restored.last().request.entry.contentId, "third");
+    QVERIFY(next.cancelDownload(kPlatform, "first"));
+    const auto backups = QDir(data.path()).entryList({"queue.jsonl.corrupt-*"}, QDir::Files);
+    QCOMPARE(backups.size(), 1);
+    QFile backup(data.filePath(backups.first()));
+    QVERIFY(backup.open(QIODevice::ReadOnly));
+    QCOMPARE(backup.readAll(), damaged);
+    ApplicationService last{MediaLibrary{library}};
+    last.addAdapter(&yt);
+    QCOMPARE(last.restoreQueue(path).size(), 1);
+}
+
+void TstApplicationService::progressIsSavedBeforeShutdownAndIngestFailureSurvives()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    MainSeam first;
+    first.service.restoreQueue(path);
+    first.adapter.holdDownload(true);
+    QVERIFY(first.service.download(candidate(), {}));
+    emit first.adapter.downloadProgressed({kPlatform, kContentId, 10, 100});
+    emit first.adapter.downloadProgressed({kPlatform, kContentId, 70, 100});
+    const auto savedBytes = [&] {
+        MainSeam restart;
+        const auto tasks = restart.service.restoreQueue(path);
+        return tasks.isEmpty() ? -1LL : tasks.first().downloadedBytes;
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(savedBytes(), 70, 5000);
+    QSignalSpy failed(&first.service, &ApplicationService::downloadFailed);
+    emit first.adapter.downloadCompleted({kPlatform, kContentId,
+        {{candidate(), data.filePath("missing.mp4")}}, {BackendId::YtDlp}});
+    QCOMPARE(failed.size(), 1);
+    MainSeam next;
+    const auto tasks = next.service.restoreQueue(path);
+    QCOMPARE(tasks.size(), 1);
+    QVERIFY(tasks.first().failure.contains("入库"));
+    next.service.continueRestoredDownloads();
+    QCOMPARE(next.adapter.startedDownloads(), 0);
+}
+
+void TstApplicationService::interruptedQueueWaitsForConsentAndKeepsDispatchOrder()
+{
+    QTemporaryDir data;
+    const QString path = data.filePath("queue.jsonl");
+    auto video = candidate();
+    video.requestedSubtitles = {"zh.*", "en"};
+    video.pinTierFormats = true;
+    const TierSelection tier{MediaType::Video, QualityTier::Resolution720};
+    const FormatSelection format{ContainerFormat::Mkv, VideoCodec::H265};
+    const auto second = candidate("第二条", {}, "b", QUrl("https://www.youtube.com/watch?v=b"));
+    const auto third = candidate("第三条", {}, "c", QUrl("https://www.youtube.com/watch?v=c"));
+    QDateTime created;
+    {
+        MainSeam first;
+        first.service.restoreQueue(path);
+        first.adapter.holdDownload(true);
+        first.service.setMaxConcurrentDownloads(1);
+        first.service.setEmbedSubtitles(true);
+        auto tasks = first.service.downloadBatch(requestsFor({video, second, third}), tier, format);
+        QCOMPARE(tasks.size(), 3);
+        created = tasks.first().options->created;
+        first.service.moveQueued(dedupeKey(third), "first");
+        emit first.adapter.downloadProgressed({kPlatform, kContentId, 42, 100, 5., 12});
+        QVERIFY(QFileInfo::exists(path));
+    }
+    MainSeam next;
+    next.adapter.holdDownload(true);
+    const auto tasks = next.service.restoreQueue(path);
+    QCOMPARE(tasks.size(), 3);
+    QCOMPARE(tasks.first().downloadedBytes, 42);
+    QCOMPARE(tasks.first().totalBytes.value_or(0), 100);
+    const auto options = *tasks.first().request.options;
+    QCOMPARE(options.created, created);
+    QCOMPARE(options.format, format);
+    QVERIFY(options.embedSubtitles);
+    QCOMPARE(options.retries, 0);
+    next.service.setMaxConcurrentDownloads(1);
+    QCOMPARE(next.adapter.startedDownloads(), 0);
+    QCOMPARE(next.service.activeDownloads().size(), 3);
+    next.service.continueRestoredDownloads();
+    QCOMPARE(next.adapter.startedDownloads(), 1);
+    QCOMPARE(next.adapter.lastRequestedEntry()->contentId, kContentId);
+    QCOMPARE(next.adapter.lastRequestedEntry()->requestedSubtitles, video.requestedSubtitles);
+    QVERIFY(!next.adapter.lastRequestedEntry()->pinTierFormats);
+    QCOMPARE(*next.adapter.lastRequestedTier(), tier);
+    next.adapter.completeNextDownload();
+    QCOMPARE(next.adapter.lastRequestedEntry()->contentId, "c");
+    next.adapter.completeNextDownload();
+    QCOMPARE(next.adapter.lastRequestedEntry()->contentId, "b");
+    next.adapter.completeNextDownload();
+    MainSeam done;
+    QVERIFY(done.service.restoreQueue(path).isEmpty());
+}
 
 // 主接缝端到端：假适配器发出解析与完成事件后，媒体库状态与条目记录符合断言。
 void TstApplicationService::resolvedEntryIsIngestedIntoLibraryWithProvenance()

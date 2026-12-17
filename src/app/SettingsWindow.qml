@@ -384,6 +384,23 @@ Window {
                         }
                     }
 
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        SectionTitle { text: qsTr("下载队列") }
+
+                        Switch {
+                            text: qsTr("启动时自动继续未完成任务")
+                            checked: settingsWindow.session.autoResumeDownloads
+                            onToggled: settingsWindow.session.setAutoResumeDownloads(checked)
+                        }
+
+                        HintText {
+                            text: qsTr("仅继续来源可核实的普通下载。已暂停和失败的任务仍需手动处理。")
+                        }
+                    }
+
                     // ---- 媒体库 ----
                     ColumnLayout {
                         Layout.fillWidth: true

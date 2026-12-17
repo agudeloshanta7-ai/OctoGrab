@@ -43,6 +43,7 @@ Item {
     readonly property bool showQueueChoice: queueMode && failed && backendChoices.length > 1
     // 回退穷尽之后的失败原因。适配器翻译好的两句话，行上原样显示（ui.md 反馈三级：内联）。
     property string failureReason
+    property bool missingSource: false
     // 批量勾选（票 05）。selectable 为假的行不画方块、只留白占位：库条目是既成事实，
     // 排队与下载中的行已经在这一次批量里了（理由见 EntryListModel::isSelectable）。
     property bool selectable: false
@@ -275,7 +276,7 @@ Item {
                                : row.queued ? qsTr("排队中…")
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
-            enabled: !row.queued
+            enabled: !row.queued && !row.missingSource
             visible: !row.previewOnly && !(row.queueMode && row.queued)
                      && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
             onClicked: row.paused ? row.resumeClicked() : row.downloadClicked()

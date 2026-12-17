@@ -1,0 +1,251 @@
+#include <core/downloadqueue.h>
+#include <core/platform.h>
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QUrlQuery>
+#include <QUuid>
+
+namespace octograb {
+
+// 后端通常只给出面向用户的原因。附带请求、凭据或原始日志时，整段丢弃，
+// 防止多值 Cookie 和后续行从复制操作流出。
+QString safeFailureReason(const QString &reason)
+{
+    static const QRegularExpression sensitive(
+        QStringLiteral(R"([a-z][a-z0-9+.-]*://|[\r\n@=]|authorization|bearer|basic\s|token|password|passwd|)"
+                       R"(secret|signature|credential|sessionid|x-auth|密钥|令牌|)"
+                       R"([a-z][a-z0-9_-]*["']?\s*[:：]\s*\S|)"
+                       R"((?:cookie|api[-_ ]?key)(?=["'\s]*[:：]|[ \t]+[a-z0-9_]))"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = sensitive.match(reason);
+    if (!match.hasMatch())
+        return reason;
+    const QString prefix = reason.left(match.capturedStart());
+    return prefix.left(prefix.lastIndexOf(QChar(u'。')) + 1) + QStringLiteral("敏感信息已隐藏。");
+}
+
+QString safeTaskSource(const MediaEntry &entry)
+{
+    // 嗅探只提供来源页，直贴清单没有独立的来源页。来源与媒体同路径时也不复制。
+    const auto pathOnly = QUrl::RemoveQuery | QUrl::RemoveFragment;
+    if (entry.web && (!entry.web->discovered
+                      || entry.web->page.adjusted(pathOnly) == entry.web->url.adjusted(pathOnly)))
+        return {};
+    QUrl url = entry.web ? entry.web->page : entry.sourceUrl;
+    if (!url.isValid() || url.host().isEmpty()
+        || (url.scheme() != "http" && url.scheme() != "https")
+        || !url.userInfo().isEmpty() || url.hasFragment())
+        return {};
+    // 授权信息也可能藏在路径中。仅放行能辨认的作品页、用户页和短链接。
+    static const QRegularExpression publicPath(
+        QStringLiteral(R"(^/(?:(?:watch|play|page|video|shorts|user|channel|playlist|reel|p|note|explore))"
+                       R"((?:/[a-z0-9_-]{1,64})?|@[a-z0-9_.-]+/video/[0-9]+|[a-z0-9_]+/status/[0-9]+|)"
+                       R"([0-9]{4}/[0-9]{2}/[0-9]{2}/[a-z0-9_-]+\.s?html)/?$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QSet<QString> shortHosts{"youtu.be", "v.douyin.com", "b23.tv", "xhslink.com"};
+    static const QRegularExpression shortPath(QStringLiteral("^/[a-zA-Z0-9_-]{1,32}/?$"));
+    if (!publicPath.match(url.path()).hasMatch()
+        && !(shortHosts.contains(url.host()) && shortPath.match(url.path()).hasMatch()))
+        return {};
+    // 仅允许定位公开作品的参数，未知的查询不猜测是否为授权凭据。
+    static const QSet<QString> publicKeys{"v", "list", "id", "p", "bvid", "aid", "t"};
+    static const QRegularExpression identifier(QStringLiteral("^[a-zA-Z0-9_-]{1,64}$"));
+    QUrlQuery query;
+    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    for (const auto &[key, value] : items) {
+        if (publicKeys.contains(key) && identifier.match(value).hasMatch())
+            query.addQueryItem(key, value);
+        else if (!entry.web)
+            return {};
+    }
+    url.setQuery(query);
+    return url.toString(QUrl::FullyEncoded);
+}
+
+namespace {
+
+bool validIdentity(const MediaEntry &entry)
+{
+    static const QRegularExpression platform(QStringLiteral(R"(\A[a-zA-Z0-9_.:-]{1,100}\z)"));
+    static const QRegularExpression id(QStringLiteral(R"(\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}\z)"));
+    return platform.match(entry.platform).hasMatch() && id.match(entry.contentId).hasMatch();
+}
+
+QString recoverableSource(const MediaEntry &entry)
+{
+    const QString source = safeTaskSource(entry);
+    if (source.isEmpty())
+        return {};
+    const QUrl url(source);
+    const auto platform = platformForUrl(url);
+    if (platform == platforms::kYouTube) {
+        const auto ids = QUrlQuery(url).allQueryItemValues("v");
+        if (url.path() == "/watch")
+            return ids == QStringList{entry.contentId} ? source : QString();
+        if ((url.host() != "youtu.be" && !url.path().startsWith("/shorts/"))
+            || url.fileName() != entry.contentId)
+            return {};
+    }
+    return source;
+}
+
+const QRegularExpression subtitleCode(QStringLiteral(R"(\A(?:[a-zA-Z0-9_-]{1,35}|zh\.\*|en\.\*)\z)"));
+
+// 每行独立校验，截断或仍是合法 JSON 的误改不应导致误派发。
+QString checksum(const QJsonObject &row)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument(row).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+}
+
+QJsonObject encode(const QueueRecord &task)
+{
+    const auto &entry = task.request.entry;
+    const auto &options = *task.request.options;
+    QJsonObject row{
+        {"version", 1}, {"state", task.state}, {"platform", entry.platform},
+        {"id", entry.contentId}, {"title", safeFailureReason(entry.title)},
+        {"author", safeFailureReason(entry.author)}, {"source", recoverableSource(entry)},
+        {"media", mediaTypeName(entry.mediaType)}, {"type", mediaTypeName(options.tier.mediaType)},
+        {"quality", qualityTierName(options.tier.quality)},
+        {"container", containerFormatName(options.format.container)},
+        {"codec", videoCodecName(options.format.codec)},
+        {"subtitles", QJsonArray::fromStringList(entry.requestedSubtitles.filter(subtitleCode))},
+        {"embed", options.embedSubtitles}, {"backend", backendName(options.backend)},
+        {"created", options.created.toString(Qt::ISODateWithMs)}, {"retries", options.retries},
+        {"bytes", task.downloadedBytes}, {"started", task.started},
+        {"staging", task.stagingToken},
+        {"failure", safeFailureReason(task.failure)}
+    };
+    if (entry.requestedAudioFormat)
+        row.insert("audio", audioFormatName(*entry.requestedAudioFormat));
+    if (task.totalBytes)
+        row.insert("total", *task.totalBytes);
+    if (entry.durationSeconds)
+        row.insert("duration", *entry.durationSeconds);
+    if (entry.sizeBytes)
+        row.insert("size", *entry.sizeBytes);
+    if (entry.resolutionHeight)
+        row.insert("height", *entry.resolutionHeight);
+    if (entry.fps)
+        row.insert("fps", *entry.fps);
+    if (entry.uploadDate)
+        row.insert("date", entry.uploadDate->toString(Qt::ISODate));
+    if (entry.collection) {
+        row.insert("collection", collectionKindName(entry.collection->kind));
+        row.insert("collectionTitle", safeFailureReason(entry.collection->title));
+    }
+    row.insert("sha256", checksum(row));
+    return row;
+}
+
+std::optional<QueueRecord> decode(const QJsonObject &row)
+{
+    const auto media = mediaTypeForName(row["media"].toString());
+    const auto type = mediaTypeForName(row["type"].toString());
+    const auto quality = qualityTierForName(row["quality"].toString());
+    const auto container = containerFormatForName(row["container"].toString());
+    const auto codec = videoCodecForName(row["codec"].toString());
+    const auto audio = audioFormatForName(row["audio"].toString());
+    const auto created = QDateTime::fromString(row["created"].toString(), Qt::ISODateWithMs);
+    const int retries = row["retries"].toInt(-1);
+    const QString state = row["state"].toString();
+    MediaEntry entry;
+    entry.platform = row["platform"].toString();
+    entry.contentId = row["id"].toString();
+    entry.sourceUrl = QUrl(row["source"].toString(), QUrl::StrictMode);
+    if (row["version"].toInt() != 1 || row["backend"] != backendName(BackendId::YtDlp)
+        || !media || !type || !quality || !container || !codec || !created.isValid()
+        || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
+        || (row.contains("audio") && !audio) || !validIdentity(entry)
+        || (state != "running" && state != "queued" && state != "paused" && state != "failed")
+        || !row["source"].isString() || recoverableSource(entry) != row["source"].toString())
+        return std::nullopt;
+    entry.title = row["title"].toString();
+    entry.author = row["author"].toString();
+    entry.mediaType = *media;
+    entry.requestedAudioFormat = audio;
+    entry.requestedSubtitles = row["subtitles"].toVariant().toStringList().filter(subtitleCode);
+    if (row.contains("duration"))
+        entry.durationSeconds = row["duration"].toInteger();
+    if (row.contains("size"))
+        entry.sizeBytes = row["size"].toInteger();
+    if (row.contains("height"))
+        entry.resolutionHeight = row["height"].toInt();
+    if (row.contains("fps"))
+        entry.fps = row["fps"].toInt();
+    if (row.contains("date"))
+        entry.uploadDate = QDate::fromString(row["date"].toString(), Qt::ISODate);
+    if (auto kind = collectionKindForName(row["collection"].toString()))
+        entry.collection = Collection{*kind, row["collectionTitle"].toString()};
+    DownloadRequest request{entry, BackendId::YtDlp};
+    request.options = TaskOptions{{*type, *quality}, {*container, *codec}, row["embed"].toBool(),
+                                  created, retries, BackendId::YtDlp};
+    QueueRecord task{request, state, row["bytes"].toInteger()};
+    task.failure = safeFailureReason(row["failure"].toString());
+    if (entry.sourceUrl.isEmpty()) {
+        task.state = "failed";
+        task.failure = QStringLiteral("无法核实原下载地址。请重新粘贴来源链接。");
+    }
+    task.started = row["started"].toBool();
+    task.stagingToken = row["staging"].toString();
+    if (row.contains("total"))
+        task.totalBytes = row["total"].toInteger();
+    return task;
+}
+
+} // namespace
+
+QueueLoad readQueue(const QString &path)
+{
+    QFile file(path);
+    QueueLoad result;
+    if (!file.exists())
+        return result;
+    if (!file.open(QIODevice::ReadOnly))
+        return {{}, true, false};
+    QSet<QString> seen;
+    while (!file.atEnd()) {
+        const auto line = file.readLine();
+        if (file.error() != QFile::NoError)
+            return {result.tasks, true, false};
+        auto row = QJsonDocument::fromJson(line).object();
+        const auto expected = row.take("sha256").toString();
+        auto task = expected == checksum(row) ? decode(row) : std::nullopt;
+        if (!task || seen.contains(dedupeKey(task->request.entry))) {
+            result.damaged = true;
+            continue;
+        }
+        seen.insert(dedupeKey(task->request.entry));
+        result.tasks.append(*task);
+    }
+    file.close();
+    if (result.damaged)
+        result.writable = file.copy(path + ".corrupt-" + QUuid::createUuid().toString(QUuid::Id128));
+    return result;
+}
+
+bool writeQueue(const QString &path, const QList<QueueRecord> &tasks)
+{
+    QSaveFile file(path);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file.open(QIODevice::WriteOnly))
+        return false;
+    for (const auto &task : tasks) {
+        if (!validIdentity(task.request.entry))
+            continue;
+        const QByteArray line = QJsonDocument(encode(task)).toJson(QJsonDocument::Compact) + '\n';
+        if (file.write(line) != line.size())
+            return false;
+    }
+    return file.commit();
+}
+
+} // namespace octograb

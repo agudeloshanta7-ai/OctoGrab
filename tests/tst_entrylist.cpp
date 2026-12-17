@@ -157,6 +157,7 @@ private slots:
     // 而名字是 QSettings 里的持久化格式，改动等于让已存的偏好失效。
     void tierEnumsIndicesAndLabelsAgreeWithOneAnother();
     void tierNamesAreThePersistedFormatAndUnknownNamesAreRejected();
+    void restoredQueueShowsProgressAndKeepsUnsafeTasksOutOfRetry();
     void queueFollowsAllAndCountsOnlyUnfinishedTasks();
     void failedTaskStaysInMainQueueUntilRetryOrIngest();
     void directQueueTitleOmitsCredentialsAndSignatures();
@@ -621,6 +622,33 @@ void TstEntryList::tierNamesAreThePersistedFormatAndUnknownNamesAreRejected()
     QVERIFY(!qualityTierForName(QStringLiteral("1080")).has_value());
     QVERIFY(!qualityTierForName(QString()).has_value());
     QVERIFY(!mediaTypeForName(QStringLiteral("Video")).has_value());
+}
+
+void TstEntryList::restoredQueueShowsProgressAndKeepsUnsafeTasksOutOfRetry()
+{
+    EntryListModel model;
+    const auto a = entry("a", "继续");
+    auto b = entry("b", "重新粘贴");
+    b.sourceUrl.clear();
+    DownloadRequest interrupted{a, BackendId::YtDlp};
+    interrupted.options.emplace();
+    DownloadRequest blocked{b, BackendId::YtDlp};
+    blocked.options.emplace();
+    model.sync({{a}, {b}}, {});
+    model.restoreTasks({{interrupted, "running", 25, 100, {}, true},
+                        {blocked, "failed", 0, {}, "请重新粘贴来源链接。"}});
+    model.sync({{a}, {b}}, {ingested(a)}, true, {dedupeKey(a), dedupeKey(b)});
+    QCOMPARE(model.queueCount(), 2);
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(roleAt(model, 0, EntryListModel::ProgressRole).toDouble(), 0.25);
+    QCOMPARE(roleAt(model, 0, EntryListModel::DownloadStateRole), "paused");
+    QCOMPARE(roleAt(model, 1, EntryListModel::FailureReasonRole), "请重新粘贴来源链接。");
+    QCOMPARE(model.queuePlan("resume").targets.size(), 1);
+    QVERIFY(model.queuePlan("retry").targets.isEmpty());
+    QCOMPARE(model.queuePlan("remove", dedupeKey(b)).targets.size(), 1);
+    model.setCategory(EntryListModel::Category::Queue);
+    QCOMPARE(model.queueCount(), 2);
+    QCOMPARE(roleAt(model, 1, EntryListModel::ProgressRole).toDouble(), 0.25);
 }
 
 // 六个分类（spec 故事 19）。播放列表与频道曾被票 03 撤下（那时 sidecar 里没有合集信息，

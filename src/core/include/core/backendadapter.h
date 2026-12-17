@@ -140,6 +140,8 @@ public:
     virtual bool canPauseDownloads() const { return false; }
     // 仅计可确认归属的临时产物。无法安全清理的后端不提供估算。
     virtual qint64 discardableBytes(const QString &, const QString &) const { return 0; }
+    // 只接受本后端能核实归属的临时目录标识，不从队列读取绝对路径。
+    virtual void restoreStaging(const MediaEntry &, const QString &) {}
 
     // 杀掉这一条在飞的下载进程（暂停与取消共用的接缝，v0.3 票 09）。
     // 被杀的进程此后不再发任何事件（进度 / 完成 / 失败全吞掉）——状态迁移由服务层驱动：
@@ -162,6 +164,7 @@ public:
     virtual void download(const MediaEntry &entry, const TierSelection &tier) = 0;
 
 signals:
+    void stagingReady(const QString &platform, const QString &contentId, const QString &token);
     void resolved(const QUrl &requestUrl, const QList<MediaEntry> &entries, quint64 requestId);
     void downloadProgressed(const DownloadProgress &progress);
     void downloadCompleted(const DownloadOutcome &outcome);

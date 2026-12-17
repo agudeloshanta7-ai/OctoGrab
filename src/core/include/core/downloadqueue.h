@@ -1,0 +1,29 @@
+#pragma once
+
+#include <core/routedentry.h>
+
+namespace octograb {
+
+QString safeFailureReason(const QString &reason);
+QString safeTaskSource(const MediaEntry &entry);
+
+struct QueueRecord {
+    DownloadRequest request;
+    QString state;
+    qint64 downloadedBytes = 0;
+    std::optional<qint64> totalBytes;
+    QString failure;
+    bool started = false;
+    QString stagingToken;
+};
+
+struct QueueLoad {
+    QList<QueueRecord> tasks;
+    bool damaged = false;
+    bool writable = true;
+};
+
+QueueLoad readQueue(const QString &path);
+bool writeQueue(const QString &path, const QList<QueueRecord> &tasks);
+
+} // namespace octograb

@@ -27,6 +27,7 @@ EntryRow {
     backendChoices: model?.backendChoices ?? []
     backendChoiceIndex: model?.backendChoiceIndex ?? 0
     failureReason: model?.failureReason ?? ""
+    missingSource: details.missingSource ?? false
     pauseSupported: model?.pauseSupported ?? false
     selectable: queueMode && (model?.selectable ?? false)
     selected: queueMode && (model?.selected ?? false)

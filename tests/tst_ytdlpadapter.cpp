@@ -11,6 +11,7 @@
 
 #include <QtTest>
 
+#include <core/applicationservice.h>
 #include <core/backendadapter.h>
 #include <core/mediaentry.h>
 #include <core/tier.h>
@@ -114,6 +115,7 @@ private slots:
     void cleanup();
     void pauseKillsTheProcessSilentlyAndKeepsThePartFile();
     void cancelDiscardsEveryStagedFileOfTheContent();
+    void restartReusesOnlyTheOriginalTaskDirectory();
     void resumeRerunsTheSameCommandAndCompletes();
     void pauseDuringMergeSelfHealsOnResume();
     void cancellationWithoutOwnershipPreservesFiles();
@@ -1188,6 +1190,41 @@ void TstYtDlpAdapter::cancelDiscardsEveryStagedFileOfTheContent()
     QVERIFY(!QFileInfo::exists(task.filePath(id + ".mp4.part.ytdl")));
     QVERIFY(!QFileInfo::exists(task.filePath(id + ".en.srt")));
     QVERIFY(QFileInfo::exists(task.filePath("neighbor01.mp4.part")));
+}
+
+void TstYtDlpAdapter::restartReusesOnlyTheOriginalTaskDirectory()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    const auto library = data.filePath("library");
+    const auto item = pauseCandidate("restart01");
+    QString part;
+    {
+        YtDlpAdapter adapter(fakeYtdlpPath(), {}, data.path());
+        ApplicationService service{MediaLibrary{library}};
+        service.addAdapter(&adapter);
+        service.restoreQueue(path);
+        qputenv("OCTOGRAB_FAKEYTDLP_MODE", "hang");
+        QSignalSpy progressed(&service, &ApplicationService::downloadProgressed);
+        QVERIFY(service.download(item, {}));
+        QVERIFY(progressed.wait(5000));
+        part = stagedPath(data, item.contentId + ".mp4.part");
+        QVERIFY(QFileInfo(part).size() > 0);
+        QVERIFY(service.pauseDownload(item.platform, item.contentId));
+        QTest::qWait(200);
+    }
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, data.path());
+    ApplicationService service{MediaLibrary{library}};
+    service.addAdapter(&adapter);
+    QCOMPARE(service.restoreQueue(path).size(), 1);
+    QCOMPARE(service.discardableBytes(item), QFileInfo(part).size());
+    QSignalSpy completed(&service, &ApplicationService::libraryChanged);
+    QVERIFY(service.resumeDownload(item.platform, item.contentId));
+    QVERIFY(completed.wait(5000));
+    QVERIFY(!QFileInfo::exists(part));
+    QCOMPARE(service.library().entries().size(), 1);
+    QCOMPARE(QFileInfo(service.library().entries().first().libraryPath).size(), 65536);
 }
 
 // 恢复 = 同参重新起进程（服务层重新入队后走的就是 download()）：命令逐字相同，

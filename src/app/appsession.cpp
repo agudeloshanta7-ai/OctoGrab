@@ -67,6 +67,7 @@ const QLatin1StringView kKeyProxyPort{"download/proxyPort"};
 const QLatin1StringView kKeyProxyUser{"download/proxyUser"};
 const QLatin1StringView kKeyProxyPassword{"download/proxyPassword"};
 const QLatin1StringView kKeyMaxConcurrent{"download/maxConcurrent"};
+const QLatin1StringView kKeyAutoResume{"download/autoResume"};
 const QLatin1StringView kKeyLimitRate{"download/limitRate"};
 // 代理进程的 pid。OctoGrab 自己崩了之后，下一次起来还要能把那个进程收掉：
 // 接过来的代理不是我们的子进程，杀不到，只能按记下来的 pid 找它。
@@ -353,6 +354,8 @@ AppSession::AppSession(QObject *parent)
             &m_model,
             &EntryListModel::applyProgress);
     connect(&m_service, &ApplicationService::downloadsAccepted, this, &AppSession::enqueueAccepted);
+    connect(&m_service, &ApplicationService::queueWarning, this,
+            [this](const QString &warning) { setNotice(warning); });
     connect(&m_service, &ApplicationService::downloadStarted, &m_model, &EntryListModel::applyStarted);
     // 回退穷尽之后才会到这里：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级）。
     connect(&m_service, &ApplicationService::downloadFailed, &m_model, &EntryListModel::applyFailure);
@@ -464,9 +467,20 @@ AppSession::AppSession(QObject *parent)
     refreshBackendCards();
     probeYtdlpVersion();
 
-    // 服务层在构造时已经扫过库目录：把它读出来的条目灌进模型，界面一开就看得见上次的库。
-    // 等信号是不会等的，启动之后没有任何东西会变。
+    // 先接回任务，再合并库中的同键旧版本，最后才允许同步应答的后端启动。
+    const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    const auto restored = m_service.restoreQueue(data.filePath("queue.jsonl"));
+    if (!restored.isEmpty()) {
+        for (const auto &task : restored) {
+            const auto &entry = task.request.entry;
+            m_taken.append(RoutedEntry{entry, {m_adapter.provenanceFor(entry.platform)}});
+        }
+        m_model.sync(m_taken, {});
+        m_model.restoreTasks(restored);
+    }
     syncModels();
+    if (m_autoResumeDownloads)
+        m_service.continueRestoredDownloads();
     // 档位可用性同理：此刻还没有解析出任何条目，所以是全可用，但两份原因列表要先成形，
     // 工具条上那两个下拉一出现就该拿到与 labels 同长的列表。
     refreshTierSupport();
@@ -1236,6 +1250,15 @@ void AppSession::setSettingsWindowVisible(bool visible)
         return;
     m_settingsWindowVisible = visible;
     emit settingsWindowChanged();
+}
+
+void AppSession::setAutoResumeDownloads(bool enabled)
+{
+    if (m_autoResumeDownloads == enabled)
+        return;
+    m_autoResumeDownloads = enabled;
+    QSettings().setValue(QString::fromLatin1(kKeyAutoResume), enabled);
+    emit autoResumeDownloadsChanged();
 }
 
 void AppSession::setSmartMode(bool enabled)
@@ -2416,6 +2439,7 @@ void AppSession::loadPersistedSettings()
     m_proxyEnabled = settings.value(QString::fromLatin1(kKeyProxyEnabled), false).toBool()
                      && proxyConfigured();
     m_maxConcurrent = qBound(1, settings.value(QString::fromLatin1(kKeyMaxConcurrent), 3).toInt(), 8);
+    m_autoResumeDownloads = settings.value(QString::fromLatin1(kKeyAutoResume), false).toBool();
     m_service.setMaxConcurrentDownloads(m_maxConcurrent);
     // 存的是规范化字符串；万一被手改成认不出的写法，按不限速处理，不猜。
     m_limitRate = ytdlp::normalizeLimitRate(storedValue(QString::fromLatin1(kKeyLimitRate)))

@@ -41,6 +41,12 @@ bool directPlaylist(const QUrl &url)
     return url.path().endsWith(QStringLiteral(".m3u8"), Qt::CaseInsensitive);
 }
 
+QString stagingPrefix(const MediaEntry &entry)
+{
+    const auto hash = QCryptographicHash::hash(dedupeKey(entry).toUtf8(), QCryptographicHash::Sha256);
+    return QStringLiteral("yt-") + QString::fromLatin1(hash.toHex().left(24)) + '-';
+}
+
 // 央视播放器专用分片可成功封装却无法正常解码。用网页解析公开流，
 // 并核对清单中的 GUID，避免把同页其他候选下载成主视频。
 QString cctvPlayerId(const MediaEntry &entry)
@@ -267,6 +273,16 @@ void YtDlpAdapter::cancelResolve(quint64 requestId)
     }
 }
 
+void YtDlpAdapter::restoreStaging(const MediaEntry &entry, const QString &token)
+{
+    static const QRegularExpression suffix(QStringLiteral(R"(\A[a-zA-Z0-9]{6}\z)"));
+    if (!suffix.match(token).hasMatch())
+        return;
+    const QFileInfo dir(QDir(m_stagingDirectory), stagingPrefix(entry) + token);
+    if (dir.isDir() && !dir.isSymLink() && !dir.isJunction())
+        m_taskDirectories.insert(dedupeKey(entry), dir.absoluteFilePath());
+}
+
 void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
 {
     QDir staging(m_stagingDirectory);
@@ -290,7 +306,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
     if (privateMedia && m_taskDirectories.contains(key))
         scheduleDiscard(m_taskDirectories.take(key), entry.contentId);
     if (!m_taskDirectories.contains(key)) {
-        QTemporaryDir task(staging.absoluteFilePath(QStringLiteral("yt-XXXXXX")));
+        QTemporaryDir task(staging.absoluteFilePath(stagingPrefix(entry) + "XXXXXX"));
         if (!task.isValid()) {
             emit downloadFailed({entry.platform, entry.contentId, kReasonProductMissing});
             return;
@@ -306,6 +322,8 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
         return;
     }
     // 合并多格式时产物名与扩展名都由 yt-dlp 决定，所以让它自己把最终路径写进这个文件。
+    if (!privateMedia)
+        emit stagingReady(entry.platform, entry.contentId, staging.dirName().right(6));
     const QString resultFilePath = staging.absoluteFilePath(entry.contentId + kResultFileSuffix);
     // 上一次失败留下的结果文件会让这一次读到旧路径。
     QFile::remove(resultFilePath);

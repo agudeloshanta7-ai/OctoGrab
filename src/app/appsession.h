@@ -128,6 +128,7 @@ class AppSession : public QObject
     // 单条照旧，合集解析完去重后全入队、解析窗不开；关掉就完整回到两步流（单条也开窗挑选），
     // 行上「出处」那一格的覆盖入口随之回来。是偏好不是会话状态，所以持久化（QSettings）。
     Q_PROPERTY(bool smartMode READ smartMode NOTIFY smartModeChanged)
+    Q_PROPERTY(bool autoResumeDownloads READ autoResumeDownloads NOTIFY autoResumeDownloadsChanged)
 
     // ---- 字幕（v0.3 票 05）----
     //
@@ -296,6 +297,7 @@ public:
     bool someVisibleSelected() const;
     bool selectionBarVisible() const;
     bool smartMode() const;
+    bool autoResumeDownloads() const { return m_autoResumeDownloads; }
 
     QStringList subtitleLanguages() const;
     QStringList subtitleMenuLabels() const;
@@ -398,6 +400,7 @@ public:
     // 工具条上「智能模式」那颗开关（票 16；v0.3 票 03）。即时生效、不会失败，所以是个简单开关；
     // 改完立刻持久化，重启后记住上次的选择。
     Q_INVOKABLE void setSmartMode(bool enabled);
+    Q_INVOKABLE void setAutoResumeDownloads(bool enabled);
 
     // 解析窗字幕下拉的勾选（v0.3 票 05）：下标是 subtitleLanguages 里的位置。
     Q_INVOKABLE void setSubtitleLanguageChecked(int index, bool checked);
@@ -514,6 +517,7 @@ signals:
     // 转发批次模型的 selectionChanged：QML 绑的是这一层的属性，模型自己不发通知给它。
     void selectionChanged();
     void smartModeChanged();
+    void autoResumeDownloadsChanged();
     // 字幕候选 / 勾选 / 摘要共用一个通知（它们在批次与勾选边界上一起变）；
     // 预设与嵌入开关是设置窗的持久化偏好，各自一个。
     void subtitleSelectionChanged();
@@ -665,6 +669,7 @@ private:
     // 工具条上「智能模式」那颗开关的状态（票 16；v0.3 票 03）。默认开，启动时从 QSettings 读回
     //（旧键 download/autoAfterResolve 一次性迁移）。
     bool m_smartMode = true;
+    bool m_autoResumeDownloads = false;
 
     // ---- 字幕（v0.3 票 05）----
     // 解析窗的勾选：会话态，新批清空（不记勾选历史，照批量勾选政策）。

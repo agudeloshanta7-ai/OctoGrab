@@ -10,7 +10,6 @@
 #include <QSet>
 #include <QStringView>
 #include <QUrl>
-#include <QUrlQuery>
 
 #include <core/backendid.h>
 
@@ -30,60 +29,6 @@ QString rowKey(const MediaEntry &entry)
 QString displaySource(const QUrl &url)
 {
     return url.toDisplayString(QUrl::RemoveUserInfo | QUrl::RemoveQuery | QUrl::RemoveFragment);
-}
-
-// 后端通常只给出面向用户的原因。附带请求、凭据或原始日志时，整段丢弃，
-// 防止多值 Cookie 和后续行从复制操作流出。
-QString safeFailureReason(const QString &reason)
-{
-    static const QRegularExpression sensitive(
-        QStringLiteral(R"([a-z][a-z0-9+.-]*://|[\r\n@=]|authorization|bearer|basic\s|token|password|passwd|)"
-                       R"(secret|signature|credential|sessionid|x-auth|密钥|令牌|)"
-                       R"((?:cookie|api[-_ ]?key)(?=["'\s]*[:：]|[ \t]+[a-z0-9_]))"),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto match = sensitive.match(reason);
-    if (!match.hasMatch())
-        return reason;
-    const QString prefix = reason.left(match.capturedStart());
-    return prefix.left(prefix.lastIndexOf(QChar(u'。')) + 1) + QStringLiteral("敏感信息已隐藏。");
-}
-
-QString safeTaskSource(const MediaEntry &entry)
-{
-    // 嗅探只提供来源页，直贴清单没有独立的来源页。来源与媒体同路径时也不复制。
-    const auto pathOnly = QUrl::RemoveQuery | QUrl::RemoveFragment;
-    if (entry.web && (!entry.web->discovered
-                      || entry.web->page.adjusted(pathOnly) == entry.web->url.adjusted(pathOnly)))
-        return {};
-    QUrl url = entry.web ? entry.web->page : entry.sourceUrl;
-    if (!url.isValid() || url.host().isEmpty()
-        || (url.scheme() != "http" && url.scheme() != "https")
-        || !url.userInfo().isEmpty() || url.hasFragment())
-        return {};
-    // 授权信息也可能藏在路径中。仅放行能辨认的作品页、用户页和短链接。
-    static const QRegularExpression publicPath(
-        QStringLiteral(R"(^/(?:(?:watch|play|page|video|shorts|user|channel|playlist|reel|p|note|explore))"
-                       R"((?:/[a-z0-9_-]{1,64})?|@[a-z0-9_.-]+/video/[0-9]+|[a-z0-9_]+/status/[0-9]+|)"
-                       R"([0-9]{4}/[0-9]{2}/[0-9]{2}/[a-z0-9_-]+\.s?html)/?$)"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QSet<QString> shortHosts{"youtu.be", "v.douyin.com", "b23.tv", "xhslink.com"};
-    static const QRegularExpression shortPath(QStringLiteral("^/[a-zA-Z0-9_-]{1,32}/?$"));
-    if (!publicPath.match(url.path()).hasMatch()
-        && !(shortHosts.contains(url.host()) && shortPath.match(url.path()).hasMatch()))
-        return {};
-    // 仅允许定位公开作品的参数，未知的查询不猜测是否为授权凭据。
-    static const QSet<QString> publicKeys{"v", "list", "id", "p", "bvid", "aid", "t"};
-    static const QRegularExpression identifier(QStringLiteral("^[a-zA-Z0-9_-]{1,64}$"));
-    QUrlQuery query;
-    const auto items = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
-    for (const auto &[key, value] : items) {
-        if (publicKeys.contains(key) && identifier.match(value).hasMatch())
-            query.addQueryItem(key, value);
-        else if (!entry.web)
-            return {};
-    }
-    url.setQuery(query);
-    return url.toString(QUrl::FullyEncoded);
 }
 
 QString taskParameters(const DownloadRequest &task)
@@ -354,6 +299,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &task = *row.task;
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
+                           {"missingSource", task.entry.sourceUrl.isEmpty() && !task.entry.web},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
                            {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
@@ -1060,6 +1006,9 @@ EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAct
         if (state == stateConverting || state == stateWaitingConvert)
             return Eligibility::Converting;
     } else if (action == QueueAction::Resume ? state == statePaused : state == stateFailed) {
+        if (action == QueueAction::Retry && row.task && row.task->entry.sourceUrl.isEmpty()
+            && !row.task->entry.web)
+            return Eligibility::MissingSource;
         return Eligibility::Allowed;
     }
     return Eligibility::WrongState;
@@ -1088,6 +1037,9 @@ EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, cons
             break;
         case Eligibility::Converting:
             ++plan.skipped[tr("已进入转换阶段")];
+            break;
+        case Eligibility::MissingSource:
+            ++plan.skipped[tr("需要重新粘贴来源链接")];
             break;
         case Eligibility::WrongState:
             if (!global)
@@ -1275,6 +1227,32 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
     queueStateChanged();
     if (m_category != Category::Queue && !m_visible.isEmpty())
         emit dataChanged(index(0), index(static_cast<int>(m_visible.size()) - 1));
+    emit selectionChanged();
+}
+
+void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
+{
+    QList<DownloadRequest> accepted;
+    for (const auto &task : tasks)
+        accepted.append(task.request);
+    markQueuedFor(accepted);
+    // 不重放旧进程的启动、速度和剩余时间。一次更新整批，避免逐条重排。
+    for (const auto &task : tasks) {
+        const auto &entry = task.request.entry;
+        const int index = sourceRowFor(entry.platform, entry.contentId);
+        if (index < 0 || !m_rows.at(index).task)
+            continue;
+        auto &row = m_rows[index];
+        row.downloadState = task.state == "failed" ? stateFailed : statePaused;
+        row.failureReason = task.failure;
+        if (task.started)
+            row.runningBackend = Provenance{*task.request.backend};
+        if (task.totalBytes && *task.totalBytes > 0)
+            row.progress = qBound(0., double(task.downloadedBytes) / *task.totalBytes, 1.);
+    }
+    queueStateChanged();
+    if (!m_visible.isEmpty())
+        emit dataChanged(index(0), index(rowCount() - 1));
     emit selectionChanged();
 }
 

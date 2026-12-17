@@ -6,10 +6,12 @@
 #include <QList>
 #include <QObject>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 
 #include <core/backendadapter.h>
 #include <core/coverfetcher.h>
+#include <core/downloadqueue.h>
 #include <core/format.h>
 #include <core/medialibrary.h>
 #include <core/mediatranscoder.h>
@@ -34,6 +36,11 @@ public:
 
     // 适配器注入点。
     void addAdapter(BackendAdapter *adapter);
+    ~ApplicationService() override;
+
+    // 适配器与当前连接设置就绪后调用一次。先让界面接手，再按启动偏好继续。
+    QList<QueueRecord> restoreQueue(const QString &path);
+    void continueRestoredDownloads();
 
     // 代理后端的注入点（ADR-0002 的另一种适配器形状）。
     //
@@ -181,6 +188,7 @@ public:
 signals:
     void resolvingChanged();
     void activeDownloadsChanged();
+    void queueWarning(const QString &message);
     // 解析出的条目列表变了：一次新解析开始时清空、解析结果到达时重填。
     // QML 绑不上 const 引用，条目列表要有通知才算能被界面消费。
     void resolvedEntriesChanged();
@@ -222,6 +230,12 @@ private:
         MediaEntry entry;
         TaskOptions options;
         bool started = false;
+        qint64 downloadedBytes = 0;
+        std::optional<qint64> totalBytes;
+        bool awaitingConsent = false;
+        QString stagingToken;
+
+        std::optional<QueueRecord> record(const QString &state, const QString &failure = {}) const;
     };
 
     // 一次 run 的入库账（票 22）：产物可能先经转换再入库，载体行退役与通知要等
@@ -233,6 +247,7 @@ private:
         int total = 0;
         int pending = 0;
         int ingested = 0;
+        std::optional<QueueRecord> task;
     };
     // 一个在转换队列里的产物：认临时文件路径（唯一），收尾时拿它找回条目与 run。
     struct PendingArtifact {
@@ -274,6 +289,7 @@ private:
     bool dropResolvedEntry(const QString &platform, const QString &contentId);
     // 把队列里的条目补进空出来的名额，直到名额用完或队列空。
     void pumpQueue();
+    void saveQueue();
     void discardProgress(const MediaEntry &entry);
     // 对库索引里所有缺图的库行入队抽首帧（票 20）。顺序跟库索引一致（最近入库在前）；
     // ffmpeg 缺失时队列什么都不收，等于这一步没发生。
@@ -331,8 +347,10 @@ private:
     // 桌面下载器的通行值（对标的 4K Video Downloader+ 同款默认）。
     QList<Attempt> m_queued;
     // 已暂停的尝试：未派发或已停止进程，恢复时原参重新入队。
-    // 会话态：不持久化，重启即散（定案 3）。
     QList<Attempt> m_paused;
+    QList<QueueRecord> m_failed;
+    QString m_queuePath;
+    QTimer m_progressSave;
     bool m_pumping = false;
     int m_maxConcurrentDownloads = 3;
     QList<ResolveGroup> m_resolveGroups;

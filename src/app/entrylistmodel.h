@@ -10,6 +10,7 @@
 #include <QVariant>
 
 #include <core/backendadapter.h>
+#include <core/downloadqueue.h>
 #include <core/mediaentry.h>
 #include <core/routedentry.h>
 
@@ -243,6 +244,7 @@ public:
     // 把没被收下的行也标成排队中，它就会永远停在那一态（僵尸行）。
     // 按去重键认行——批量的那一批里可能有被分类或搜索藏起来的行，那些行号在界面上不存在。
     void markQueuedFor(const QList<DownloadRequest> &accepted, const FormatSelection &format = {});
+    void restoreTasks(const QList<QueueRecord> &tasks);
     std::optional<DownloadRequest> retryRequestAt(int row) const;
     Q_INVOKABLE void toggleTaskDetails(int row);
     int selectedCount() const;
@@ -312,7 +314,7 @@ private:
     // 状态机内部（markQueued / markQueuedFor / 进度与失败的迁移）只问 isSelectable，
     // 对外的勾选查询与操作问它——主列表模型关掉勾选后一行可勾的都没有。
     bool offersSelection(const Row &row) const;
-    enum class Eligibility { Allowed, Unsupported, Converting, WrongState };
+    enum class Eligibility { Allowed, Unsupported, Converting, MissingSource, WrongState };
     Eligibility eligibility(const Row &row, QueueAction action) const;
 
     bool matches(const Row &row) const;

@@ -112,8 +112,113 @@ ApplicationService::ApplicationService(MediaLibrary library,
             });
 }
 
+ApplicationService::~ApplicationService()
+{
+    if (m_progressSave.isActive())
+        saveQueue();
+}
+
+QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
+{
+    if (path.isEmpty() || !m_queuePath.isEmpty())
+        return {};
+    m_queuePath = path;
+    m_progressSave.setSingleShot(true);
+    m_progressSave.setInterval(2000);
+    connect(&m_progressSave, &QTimer::timeout, this, &ApplicationService::saveQueue);
+    QList<QueueRecord> restored;
+    const auto loaded = readQueue(path);
+    if (!loaded.writable) {
+        m_queuePath.clear();
+        emit queueWarning(tr("无法读取或备份下载队列。已保留原件，本次无法保存队列。"));
+    } else if (loaded.damaged) {
+        emit queueWarning(tr("部分队列记录损坏。已备份原件并找回可核实的任务。"));
+    }
+    for (const auto &record : loaded.tasks) {
+        const auto &request = record.request;
+        auto *adapter = adapterWithId(*request.backend);
+        if (!adapter)
+            continue;
+        if (!request.entry.sourceUrl.isEmpty() && !adapter->accepts(request.entry.sourceUrl))
+            continue;
+        adapter->restoreStaging(request.entry, record.stagingToken);
+        if (record.state == "failed")
+            m_failed.append(record);
+        else
+            m_paused.append({adapter, request.entry, *request.options, record.started,
+                             record.downloadedBytes, record.totalBytes, record.state != "paused",
+                             record.stagingToken});
+        restored.append(record);
+    }
+    return restored;
+}
+
+void ApplicationService::continueRestoredDownloads()
+{
+    QList<MediaEntry> resumed;
+    for (auto &task : m_paused) {
+        if (task.awaitingConsent) {
+            resumed.append(task.entry);
+            m_queued.append(task);
+            m_queued.last().awaitingConsent = false;
+        }
+    }
+    if (resumed.isEmpty())
+        return;
+    m_paused.removeIf([](const Attempt &task) { return task.awaitingConsent; });
+    saveQueue();
+    for (const auto &entry : std::as_const(resumed))
+        emit downloadResumed(entry.platform, entry.contentId);
+    pumpQueue();
+}
+
+std::optional<QueueRecord> ApplicationService::Attempt::record(const QString &state,
+                                                               const QString &failure) const
+{
+    if (options.backend != BackendId::YtDlp || entry.web
+        || entry.sourceUrl.path().endsWith(".m3u8", Qt::CaseInsensitive))
+        return std::nullopt;
+    DownloadRequest request{entry, options.backend};
+    request.options = options;
+    return QueueRecord{request, state, downloadedBytes, totalBytes, safeFailureReason(failure),
+                       started, stagingToken};
+}
+
+void ApplicationService::saveQueue()
+{
+    if (m_queuePath.isEmpty())
+        return;
+    m_progressSave.stop();
+    QList<QueueRecord> records;
+    const auto append = [&](const Attempt &task, const QString &state) {
+        if (auto record = task.record(state))
+            records.append(*record);
+    };
+    for (const auto &task : std::as_const(m_running))
+        append(task, "running");
+    for (const auto &task : std::as_const(m_queued))
+        append(task, "queued");
+    for (const auto &task : std::as_const(m_paused))
+        append(task, task.awaitingConsent ? "queued" : "paused");
+    records.append(m_failed);
+    for (const auto &run : std::as_const(m_pendingRuns)) {
+        if (run.task)
+            records.append(*run.task);
+    }
+    if (!writeQueue(m_queuePath, records))
+        emit queueWarning(tr("未能保存下载队列。请检查磁盘空间和写入权限。"));
+}
+
 void ApplicationService::addAdapter(BackendAdapter *adapter)
 {
+    connect(adapter, &BackendAdapter::stagingReady, this,
+            [this, adapter](const QString &platform, const QString &id, const QString &token) {
+                auto task = peekAttempt(m_running, platform, id, adapter);
+                if (task != m_running.end() && task->stagingToken != token) {
+                    task->stagingToken = token;
+                    saveQueue();
+                }
+            });
     connect(adapter,
             &BackendAdapter::resolved,
             this,
@@ -183,8 +288,14 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
             this,
             [this, adapter](const DownloadProgress &progress) {
                 // 与完成、失败一样，只接收仍在执行的尝试，避免已取消的任务被迟到进度复活。
-                if (peekAttempt(m_running, progress.platform, progress.contentId, adapter) != m_running.end())
+                auto task = peekAttempt(m_running, progress.platform, progress.contentId, adapter);
+                if (task != m_running.end()) {
+                    task->downloadedBytes = progress.downloadedBytes;
+                    task->totalBytes = progress.totalBytes;
+                    if (!m_queuePath.isEmpty() && !m_progressSave.isActive())
+                        m_progressSave.start();
                     emit downloadProgressed(progress);
+                }
             });
 
     connect(adapter,
@@ -206,6 +317,12 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                          outcome.contentId,
                                          !outcome.artifactsIncludeTheRequest(),
                                          outcome.artifacts.size());
+                // 入库成功才移除。尚不能核对转换产物时，重启不得自动重投来源。
+                if (!m_queuePath.isEmpty() && !outcome.artifacts.isEmpty()) {
+                    m_pendingRuns[runId].task = attempt->record("failed",
+                        tr("下载完成后处理被中断。请核对文件后再重试。"));
+                    saveQueue();
+                }
                 for (const DownloadArtifact &artifact : outcome.artifacts)
                     beginIngest(artifact.entry,
                                 artifact.stagedFilePath,
@@ -245,6 +362,11 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
+                if (!m_queuePath.isEmpty()) {
+                    if (auto record = attempt->record("failed", failure.reason))
+                        m_failed.append(*record);
+                    saveQueue();
+                }
                 emit downloadFailed(failure);
                 pumpQueue();
             });
@@ -593,17 +715,23 @@ void ApplicationService::ingestArtifact(const MediaEntry &entry,
 
 void ApplicationService::finalizeRun(int runId)
 {
-    const PendingRun run = m_pendingRuns.take(runId);
-
+    PendingRun run = m_pendingRuns.take(runId);
     const bool succeeded = run.ingested > 0;
     if (run.ingested < run.total) {
         const QString reason = succeeded
             ? QStringLiteral("%1 个文件未能入库。重试会重新提交整批，请先核对已入库的文件。")
                   .arg(run.total - run.ingested)
             : QStringLiteral("%1 个文件未能入库。请检查保存目录权限和剩余空间。").arg(run.total);
+        if (run.task) {
+            run.task->failure = reason;
+            m_failed.append(*run.task);
+            saveQueue();
+        }
         emit downloadFailed({run.platform, run.contentId, reason});
         // 微信没有下载行，批量直投也可能仅有部分文件失败。
         emit ingestFailed(reason);
+    } else {
+        saveQueue();
     }
 
     // 直投的载体行在 run 结束时消失（票 17，ADR-0010）：产物各有各的内容 ID，
@@ -850,11 +978,19 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                     task.entry.requestedAudioFormat = m_audioFormat;
             }
             m_queued.append(Attempt{adapter, task.entry, *task.options});
+            for (const auto &failed : std::as_const(m_failed)) {
+                if (dedupeKey(failed.request.entry) == key) {
+                    m_queued.last().stagingToken = failed.stagingToken;
+                    break;
+                }
+            }
             accepted.append(std::move(task));
             added.insert(key);
         }
     }
     if (!accepted.isEmpty()) {
+        m_failed.removeIf([&](const QueueRecord &task) { return added.contains(dedupeKey(task.request.entry)); });
+        saveQueue();
         // 先让主列表接手路由和参数，再从分组预览中移除。拒收项仍归解析窗。
         emit downloadsAccepted(accepted);
         if (m_resolveGroups.size() == 1)
@@ -907,9 +1043,11 @@ void ApplicationService::forgetFailedTasks(const QList<MediaEntry> &entries)
         if (busy.contains(key))
             continue;
         discardProgress(entry);
+        m_failed.removeIf([&](const QueueRecord &task) { return dedupeKey(task.request.entry) == key; });
         if (m_submittedKeys.remove(key))
             changed |= dropResolvedEntry(entry.platform, entry.contentId);
     }
+    saveQueue();
     if (changed)
         emit resolvedEntriesChanged();
 }
@@ -925,6 +1063,7 @@ QStringList ApplicationService::moveQueued(const QString &key, const QString &de
     if (from < 0 || to < 0)
         return {};
     m_queued.move(from, to);
+    saveQueue();
     order.move(from, to);
     return order;
 }
@@ -933,6 +1072,7 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
 {
     if (auto queued = takeAttempt(m_queued, platform, contentId)) {
         m_paused.append(std::move(*queued));
+        saveQueue();
         emit downloadPaused(platform, contentId);
         emit activeDownloadsChanged();
         return true;
@@ -947,6 +1087,7 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
     m_running.erase(attempt);
     taken.adapter->cancelDownload(platform, contentId, false);
     m_paused.append(std::move(taken));
+    saveQueue();
     emit downloadPaused(platform, contentId);
     // 暂停让出并发名额（定案 2 选杀+重启的核心理由）：排队的下一条立刻补上。
     pumpQueue();
@@ -960,7 +1101,9 @@ bool ApplicationService::resumeDownload(const QString &platform, const QString &
         return false;
 
     // 恢复 = 重新入队等名额（定案 7，照下载派发）：不立即起进程，承诺随尝试原样继承。
+    taken->awaitingConsent = false;
     m_queued.append(std::move(*taken));
+    saveQueue();
     emit downloadResumed(platform, contentId);
     pumpQueue();
     return true;
@@ -975,6 +1118,7 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         Attempt taken = std::move(*running);
         m_running.erase(running);
         taken.adapter->cancelDownload(platform, contentId, true);
+        saveQueue();
         emit downloadCancelled(platform, contentId);
         pumpQueue();
         return true;
@@ -988,6 +1132,7 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         stopped->adapter->cancelDownload(platform, contentId, true);
     else
         discardProgress(stopped->entry);
+    saveQueue();
     emit downloadCancelled(platform, contentId);
     emit activeDownloadsChanged();
     return true;
@@ -1109,6 +1254,7 @@ void ApplicationService::pumpQueue()
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。
         m_running.append(next);
+        saveQueue();
         emit downloadStarted(next.entry.platform, next.entry.contentId,
                              next.adapter->provenanceFor(next.entry.platform));
         next.adapter->download(next.entry, next.options.tier);

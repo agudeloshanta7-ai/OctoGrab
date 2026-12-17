@@ -37,6 +37,7 @@ public:
     //（探针 09 实测 Resuming download at byte N），所以机制是杀进程 + 同参重启，
     // 不用挂起（占并发名额、长暂停可能断连、不冻 ffmpeg 合并子进程、Windows 专属）。
     bool canPauseDownloads() const override;
+    void restoreStaging(const MediaEntry &entry, const QString &token) override;
     qint64 discardableBytes(const QString &platform, const QString &contentId) const override;
     void cancelDownload(const QString &platform,
                         const QString &contentId,
