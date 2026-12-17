@@ -56,6 +56,7 @@ public:
     TierSupport supportsQuality(QualityTier quality) const override;
 
     void resolve(const QUrl &url, quint64 requestId = 0) override;
+    void cancelResolve(quint64 requestId) override;
     void download(const MediaEntry &entry, const TierSelection &tier) override;
 
     // 设置窗改了地址 / key 时换掉。在飞的请求用的是发起那一刻的配置快照，不受影响。

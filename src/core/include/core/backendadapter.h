@@ -156,6 +156,8 @@ public:
 
     // 解析成功和失败都原样回传 requestId，区分同一链接清空重贴和重试前后的请求。
     virtual void resolve(const QUrl &url, quint64 requestId = 0) = 0;
+    // 清空预览时停止仍在工作的解析，不影响同一后端的下载。同步适配器无需处理。
+    virtual void cancelResolve(quint64) {}
     virtual void download(const MediaEntry &entry, const TierSelection &tier) = 0;
 
 signals:

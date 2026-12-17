@@ -252,6 +252,7 @@ private:
     QList<BackendAdapter *> adaptersInRouteOrder(const QUrl &url, const QString &platform) const;
     // 承担解析的适配器：路由顺序里第一个 canResolve 的。没有就 nullptr。
     BackendAdapter *resolveAdapterFor(const QUrl &url) const;
+    void queueSources(int first, int end);
     void pumpSources();
     void finishSource(int index, const QString &failure = {});
     int takeSource(quint64 requestId, BackendAdapter *adapter, const QUrl &url);

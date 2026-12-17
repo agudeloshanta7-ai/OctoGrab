@@ -774,7 +774,7 @@ bool AppSession::someVisibleSelected() const
 bool AppSession::selectionBarVisible() const
 {
     // 即使搜索无匹配，也要能看见隐藏项的选择总数并提交。
-    return m_batchModel.hasRows();
+    return selectableRowCount() > 0;
 }
 
 bool AppSession::smartMode() const

@@ -43,6 +43,8 @@ public:
     // 直投的断言靠它（票 17：抖音链接不发任何解析请求，yt-dlp 不在解析候选里）。
     int resolveCalls() const;
     quint64 requestIdAt(int index) const { return m_requestIds.at(index); }
+    void cancelResolve(quint64 id) override { m_cancelledResolutions.append(id); }
+    QList<quint64> cancelledResolutions() const { return m_cancelledResolutions; }
 
     // 到目前为止真被叫到几次 download()（挂住的也算：那正是「起了几个子进程」的对应物）。
     int startedDownloads() const;
@@ -119,6 +121,7 @@ private:
     bool m_holdDownload = false;
     QList<MediaEntry> m_heldDownloads;
     QList<quint64> m_requestIds;
+    QList<quint64> m_cancelledResolutions;
     int m_startedDownloads = 0;
     QString m_resolveFailureReason;
     QString m_downloadFailureReason;

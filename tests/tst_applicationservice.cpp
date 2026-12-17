@@ -1161,6 +1161,7 @@ void TstApplicationService::clearRejectsOldCallbacksEvenAfterRepastingTheSameUrl
     emit seam.adapter.resolved(kYouTubeUrl, {candidate()}, seam.adapter.requestIdAt(0));
     QVERIFY(seam.service.download(candidate(), {}));
     seam.service.clearPreview();
+    QCOMPARE(seam.adapter.cancelledResolutions(), QList<quint64>{seam.adapter.requestIdAt(1)});
     QVERIFY(!seam.service.isResolving());
     QVERIFY(seam.service.resolveGroups().isEmpty());
     QVERIFY(seam.service.resolveUrl(kOtherYouTubeUrl));

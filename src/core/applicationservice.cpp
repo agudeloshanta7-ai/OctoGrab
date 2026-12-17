@@ -657,7 +657,10 @@ void ApplicationService::clearPreview()
     m_resolveGroups.clear();
     m_previewBackends.reset();
     m_waitingSources.clear();
-    m_runningSources.clear();
+    // 先撤销归属再通知适配器，取消时即使同步回调也不会进入新批次。
+    const auto running = std::exchange(m_runningSources, {});
+    for (auto it = running.cbegin(); it != running.cend(); ++it)
+        it->adapter->cancelResolve(it.key());
     m_resolvedKeys.clear();
     m_submittedKeys.clear();
     m_resolvedEntries.clear();
@@ -670,7 +673,6 @@ bool ApplicationService::appendUrls(const QList<QUrl> &urls)
 {
     if (urls.isEmpty())
         return false;
-    const bool resolving = isResolving();
     QSet<QUrl> seen;
     for (const auto &group : std::as_const(m_resolveGroups))
         seen.insert(group.url);
@@ -679,7 +681,6 @@ bool ApplicationService::appendUrls(const QList<QUrl> &urls)
         if (seen.contains(url))
             continue;
         seen.insert(url);
-        m_waitingSources.append(m_resolveGroups.size());
         m_resolveGroups.append(ResolveGroup{url});
     }
     if (oldCount == m_resolveGroups.size())
@@ -691,10 +692,7 @@ bool ApplicationService::appendUrls(const QList<QUrl> &urls)
         for (auto &entry : m_resolvedEntries)
             entry.sourceGroup = 0;
     }
-    emit resolvedEntriesChanged();
-    if (!resolving)
-        emit resolvingChanged();
-    pumpSources();
+    queueSources(oldCount, m_resolveGroups.size());
     return true;
 }
 
@@ -702,13 +700,20 @@ bool ApplicationService::retrySource(int index)
 {
     if (index < 0 || index >= m_resolveGroups.size() || m_resolveGroups.at(index).failure.isEmpty())
         return false;
-    const bool resolving = isResolving();
     m_resolveGroups[index].failure.clear();
-    m_waitingSources.append(index);
+    queueSources(index, index + 1);
+    return true;
+}
+
+void ApplicationService::queueSources(int first, int end)
+{
+    const bool resolving = isResolving();
+    for (int i = first; i < end; ++i)
+        m_waitingSources.append(i);
+    emit resolvedEntriesChanged();
     if (!resolving)
         emit resolvingChanged();
     pumpSources();
-    return true;
 }
 
 void ApplicationService::pumpSources()
@@ -716,7 +721,7 @@ void ApplicationService::pumpSources()
     // 限制同时启动的解析进程。dtk 只有一个解析槽，等待它时允许其它来源先行。
     if (m_startingSource)
         return;
-    QScopedValueRollback guard(m_startingSource, true);
+    m_startingSource = true;
     constexpr int maxResolving = 3;
     for (int i = 0; i < m_waitingSources.size() && m_runningSources.size() < maxResolving;) {
         const int index = m_waitingSources.at(i);
@@ -739,8 +744,11 @@ void ApplicationService::pumpSources()
         m_resolveGroups[index].running = true;
         adapter->resolve(url, id);
     }
-    if (isResolving())
-        emit resolvedEntriesChanged();
+    m_startingSource = false;
+    // 同步返回的多组结果一起通知，避免每个直投链接都重建整个列表。
+    emit resolvedEntriesChanged();
+    if (!isResolving())
+        emit resolvingChanged();
 }
 
 int ApplicationService::takeSource(quint64 requestId, BackendAdapter *adapter, const QUrl &url)
@@ -758,11 +766,7 @@ void ApplicationService::finishSource(int index, const QString &failure)
 {
     m_resolveGroups[index].failure = failure;
     m_resolveGroups[index].running = false;
-    emit resolvedEntriesChanged();
-    if (isResolving())
-        pumpSources();
-    else
-        emit resolvingChanged();
+    pumpSources();
 }
 
 bool ApplicationService::resolveIsDirectInjection(const QUrl &url) const

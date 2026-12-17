@@ -64,7 +64,8 @@ TestCase {
                 property int pastes: 0
                 property int retried: -1
                 property bool cleared: false
-                function pasteAndResolve() { ++pastes }
+                property string notice: ""
+                function pasteAndResolve() { ++pastes; return notice.length === 0 }
                 function setBatchSearchText(text) { batchSearchText = text }
                 function retrySource(group) { retried = group }
                 function clearPreview() { cleared = true }
@@ -104,6 +105,20 @@ TestCase {
         compare(preview.session.submissions, 0)
         mouseClick(submit)
         compare(preview.session.submissions, 1)
+        preview.close()
+    }
+
+    function test_previewShowsPasteFailureInPlace() {
+        const preview = createTemporaryObject(previewFixture, testCase)
+        const paste = findChild(preview.contentItem, "appendLinks")
+        preview.session.notice = "剪贴板里没有链接。先复制一条视频链接再点。"
+        mouseClick(paste)
+        const hint = findChild(preview.contentItem, "pasteFailure")
+        verify(hint && hint.visible)
+        compare(hint.text, preview.session.notice)
+        preview.session.notice = ""
+        mouseClick(paste)
+        verify(!hint.visible)
         preview.close()
     }
 

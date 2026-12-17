@@ -30,6 +30,7 @@ public:
     Provenance provenanceFor(const QString &platform) const override;
 
     void resolve(const QUrl &url, quint64 requestId = 0) override;
+    void cancelResolve(quint64 requestId) override;
     void download(const MediaEntry &entry, const TierSelection &tier) override;
 
     // 暂停/恢复/取消（v0.3 票 09）：yt-dlp 的 .part 断点续传是上游默认 --continue 行为
@@ -69,6 +70,7 @@ private:
     QString m_stagingDirectory;
     QString m_proxyUrl;
     QString m_limitRate;
+    QHash<quint64, QProcess *> m_resolveProcesses;
     // 在飞的下载进程（键 = 平台 + 内容 ID）：cancelDownload 靠它找到该杀谁。
     // finished / FailedToStart 时摘账；被杀的进程打标记，事件全吞（票 09）。
     QHash<QString, QProcess *> m_downloadProcesses;

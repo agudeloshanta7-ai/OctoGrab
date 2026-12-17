@@ -20,6 +20,11 @@ Window {
     // 主窗口：打开时居中于它。位置不跨次记忆——每次从藏到显都重新居中。
     property var hostWindow
     signal webRequested()
+    property string pasteFailure: ""
+
+    function appendLinks() {
+        pasteFailure = session.pasteAndResolve() ? "" : session.notice
+    }
 
     width: 900
     height: 640
@@ -40,6 +45,8 @@ Window {
     }
 
     onVisibleChanged: {
+        if (!visible)
+            pasteFailure = ""
         if (visible && hostWindow) {
             x = hostWindow.x + (hostWindow.width - width) / 2
             y = hostWindow.y + (hostWindow.height - height) / 2
@@ -65,7 +72,7 @@ Window {
     Shortcut {
         sequence: "Ctrl+V"
         enabled: !batchSearchField.activeFocus
-        onActivated: session.pasteAndResolve()
+        onActivated: resolveWindow.appendLinks()
     }
 
     // 与主窗口同一条加速键：Ctrl+F 聚焦搜索，再按一次全选方便换新词。
@@ -251,7 +258,7 @@ Window {
                 Button {
                     objectName: "appendLinks"
                     text: qsTr("粘贴链接")
-                    onClicked: session.pasteAndResolve()
+                    onClicked: resolveWindow.appendLinks()
                 }
 
                 Button {
@@ -288,6 +295,21 @@ Window {
                     onTextChanged: session.setBatchSearchText(text)
                 }
             }
+        }
+
+        MetaLabel {
+            objectName: "pasteFailure"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space4
+            Layout.rightMargin: Theme.space4
+            Layout.topMargin: Theme.space2
+            text: resolveWindow.pasteFailure
+            visible: text.length > 0 && text === session.notice
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: Theme.dangerFg
+            font.pixelSize: Theme.fontSizeMeta
+            lineHeight: Theme.lineHeightMeta
         }
 
         // ---- 批量操作条（票 05 建，票 18 移进解析窗）----

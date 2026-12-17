@@ -159,6 +159,8 @@ void DtkAdapter::send(const Config &config,
         reply = m_manager->get(request);
     }
 
+    // 解析窗清空时 job 可能早于网络响应销毁，届时 finished 的接收者也已消失。
+    connect(context, &QObject::destroyed, reply, &QObject::deleteLater);
     connect(reply, &QNetworkReply::finished, context, [reply, callback] {
         HttpResponse response;
         response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -174,13 +176,18 @@ void DtkAdapter::send(const Config &config,
 
 // ---- 解析 ----
 
-void DtkAdapter::resolve(const QUrl &url, quint64 requestId)
+void DtkAdapter::cancelResolve(quint64 requestId)
 {
-    // 新解析换旧解析：删掉旧 job 即断开它整条链的连接，迟到响应不再触发任何动作。
-    if (m_resolveJob) {
+    if (m_resolveJob && m_resolveJob->requestId == requestId) {
         m_resolveJob->deleteLater();
         m_resolveJob = nullptr;
     }
+}
+
+void DtkAdapter::resolve(const QUrl &url, quint64 requestId)
+{
+    if (m_resolveJob)
+        cancelResolve(m_resolveJob->requestId);
     if (m_config.baseUrl.isEmpty()) {
         emit resolveFailed(ResolveFailure{url, dtk::notConfiguredReason()}, requestId);
         return;

@@ -214,12 +214,14 @@ void YtDlpAdapter::resolve(const QUrl &url, quint64 requestId)
         return;
     }
     QProcess *process = prepareProcess(ytdlp::resolveArguments(url, m_proxyUrl));
+    m_resolveProcesses.insert(requestId, process);
 
     // 解析结果要回带请求 URL：真实子进程是异步的，迟到的结果不能覆盖更新的一次请求。
     connect(process,
             &QProcess::finished,
             this,
             [this, url, process, requestId](int exitCode, QProcess::ExitStatus exitStatus) {
+                m_resolveProcesses.remove(requestId);
                 const QByteArray output = process->readAllStandardOutput();
                 const FinishedReport report = takeFinished(process, exitCode, exitStatus);
                 const QList<MediaEntry> entries = ytdlp::parseDumpJson(output, url);
@@ -248,11 +250,22 @@ void YtDlpAdapter::resolve(const QUrl &url, quint64 requestId)
             [this, url, process, requestId](QProcess::ProcessError error) {
                 if (error != QProcess::FailedToStart)
                     return;
+                m_resolveProcesses.remove(requestId);
                 process->deleteLater();
                 emit resolveFailed(ResolveFailure{url, kReasonNotStarted}, requestId);
             });
 
     process->start();
+}
+
+void YtDlpAdapter::cancelResolve(quint64 requestId)
+{
+    if (auto *process = m_resolveProcesses.take(requestId)) {
+        // 不把主动终止解释成解析失败或启动回退。
+        process->disconnect(this);
+        connect(process, &QProcess::finished, process, &QObject::deleteLater);
+        process->kill();
+    }
 }
 
 void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
