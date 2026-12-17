@@ -163,6 +163,7 @@ scripts\devenv.bat scripts\package.bat
 
 ## 项目文档
 
+- [产品路线图](ROADMAP.md) — v0.5 至 v1.0 的版本目标、优先级与验收场景
 - [领域词汇表](GLOSSARY.md) — 后端、适配器、路由、直投、解析窗等核心概念的准确定义
 - [界面契约](docs/design/ui.md) — 色彩 token、字体、间距、动效与组件边界约定
 - [架构决策记录](docs/adr/) — 技术选型与关键设计取舍（ADR-0001 ~ ADR-0015）
