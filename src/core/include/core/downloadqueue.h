@@ -7,9 +7,11 @@ namespace octograb {
 QString safeFailureReason(const QString &reason);
 QString safeTaskSource(const MediaEntry &entry);
 
+enum class QueueState { Queued, Running, Paused, Failed };
+
 struct QueueRecord {
     DownloadRequest request;
-    QString state;
+    QueueState state;
     qint64 downloadedBytes = 0;
     std::optional<qint64> totalBytes;
     QString failure;

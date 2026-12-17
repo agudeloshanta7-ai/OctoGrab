@@ -486,7 +486,7 @@ Item {
             id: failureLabel
 
             width: textColumn.width
-            visible: row.failed && row.failureReason.length > 0
+            visible: (row.failed || row.missingSource) && row.failureReason.length > 0
             text: row.failureReason
             textFormat: Text.PlainText
             color: Theme.dangerFg

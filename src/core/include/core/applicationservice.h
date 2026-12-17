@@ -34,9 +34,10 @@ public:
                                 MediaTranscoder *transcoder = nullptr,
                                 QObject *parent = nullptr);
 
+    ~ApplicationService() override;
+
     // 适配器注入点。
     void addAdapter(BackendAdapter *adapter);
-    ~ApplicationService() override;
 
     // 适配器与当前连接设置就绪后调用一次。先让界面接手，再按启动偏好继续。
     QList<QueueRecord> restoreQueue(const QString &path);
@@ -235,7 +236,7 @@ private:
         bool awaitingConsent = false;
         QString stagingToken;
 
-        std::optional<QueueRecord> record(const QString &state, const QString &failure = {}) const;
+        std::optional<QueueRecord> record(QueueState state, const QString &failure = {}) const;
     };
 
     // 一次 run 的入库账（票 22）：产物可能先经转换再入库，载体行退役与通知要等

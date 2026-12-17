@@ -299,7 +299,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &task = *row.task;
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
-                           {"missingSource", task.entry.sourceUrl.isEmpty() && !task.entry.web},
+                           {"missingSource", task.entry.missingSource()},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
                            {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
@@ -1006,8 +1006,7 @@ EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAct
         if (state == stateConverting || state == stateWaitingConvert)
             return Eligibility::Converting;
     } else if (action == QueueAction::Resume ? state == statePaused : state == stateFailed) {
-        if (action == QueueAction::Retry && row.task && row.task->entry.sourceUrl.isEmpty()
-            && !row.task->entry.web)
+        if (action != QueueAction::Remove && row.task && row.task->entry.missingSource())
             return Eligibility::MissingSource;
         return Eligibility::Allowed;
     }
@@ -1243,10 +1242,12 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         if (index < 0 || !m_rows.at(index).task)
             continue;
         auto &row = m_rows[index];
-        row.downloadState = task.state == "failed" ? stateFailed : statePaused;
+        row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
+        if (entry.missingSource())
+            row.failureReason = tr("请重新粘贴来源链接。") + task.failure;
         if (task.started)
-            row.runningBackend = Provenance{*task.request.backend};
+            row.runningBackend = displayedProvenance(row);
         if (task.totalBytes && *task.totalBytes > 0)
             row.progress = qBound(0., double(task.downloadedBytes) / *task.totalBytes, 1.);
     }

@@ -128,6 +128,8 @@ struct MediaEntry {
     QStringList subtitleLanguages;
     // 仅排队、暂停、失败重试使用。入库前移除。
     std::optional<WebMedia> web;
+
+    bool missingSource() const { return sourceUrl.isEmpty() && !web; }
 };
 
 // 去重键：平台 + 内容 ID（GLOSSARY.md）。分隔符取换行：两者都不含它，拼起来才不会被

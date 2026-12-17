@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QScopedValueRollback>
+#include <QSignalBlocker>
 #include <utility>
 
 #include <core/platform.h>
@@ -114,6 +115,8 @@ ApplicationService::ApplicationService(MediaLibrary library,
 
 ApplicationService::~ApplicationService()
 {
+    // AppSession 的通知字段可能已析构，最后一次补写不能再回调界面。
+    const QSignalBlocker blocker(this);
     if (m_progressSave.isActive())
         saveQueue();
 }
@@ -130,9 +133,9 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
     const auto loaded = readQueue(path);
     if (!loaded.writable) {
         m_queuePath.clear();
-        emit queueWarning(tr("无法读取或备份下载队列。已保留原件，本次无法保存队列。"));
+        emit queueWarning(tr("下载队列无法读写，已保留原件。请检查应用数据目录权限后重启。"));
     } else if (loaded.damaged) {
-        emit queueWarning(tr("部分队列记录损坏。已备份原件并找回可核实的任务。"));
+        emit queueWarning(tr("部分队列记录损坏，已备份原件。请核对找回的任务并重新添加缺失项。"));
     }
     for (const auto &record : loaded.tasks) {
         const auto &request = record.request;
@@ -142,11 +145,11 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
         if (!request.entry.sourceUrl.isEmpty() && !adapter->accepts(request.entry.sourceUrl))
             continue;
         adapter->restoreStaging(request.entry, record.stagingToken);
-        if (record.state == "failed")
+        if (record.state == QueueState::Failed)
             m_failed.append(record);
         else
             m_paused.append({adapter, request.entry, *request.options, record.started,
-                             record.downloadedBytes, record.totalBytes, record.state != "paused",
+                             record.downloadedBytes, record.totalBytes, record.state != QueueState::Paused,
                              record.stagingToken});
         restored.append(record);
     }
@@ -172,7 +175,7 @@ void ApplicationService::continueRestoredDownloads()
     pumpQueue();
 }
 
-std::optional<QueueRecord> ApplicationService::Attempt::record(const QString &state,
+std::optional<QueueRecord> ApplicationService::Attempt::record(QueueState state,
                                                                const QString &failure) const
 {
     if (options.backend != BackendId::YtDlp || entry.web
@@ -190,16 +193,16 @@ void ApplicationService::saveQueue()
         return;
     m_progressSave.stop();
     QList<QueueRecord> records;
-    const auto append = [&](const Attempt &task, const QString &state) {
+    const auto append = [&](const Attempt &task, QueueState state) {
         if (auto record = task.record(state))
             records.append(*record);
     };
     for (const auto &task : std::as_const(m_running))
-        append(task, "running");
+        append(task, QueueState::Running);
     for (const auto &task : std::as_const(m_queued))
-        append(task, "queued");
+        append(task, QueueState::Queued);
     for (const auto &task : std::as_const(m_paused))
-        append(task, task.awaitingConsent ? "queued" : "paused");
+        append(task, task.awaitingConsent ? QueueState::Queued : QueueState::Paused);
     records.append(m_failed);
     for (const auto &run : std::as_const(m_pendingRuns)) {
         if (run.task)
@@ -319,7 +322,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                          outcome.artifacts.size());
                 // 入库成功才移除。尚不能核对转换产物时，重启不得自动重投来源。
                 if (!m_queuePath.isEmpty() && !outcome.artifacts.isEmpty()) {
-                    m_pendingRuns[runId].task = attempt->record("failed",
+                    m_pendingRuns[runId].task = attempt->record(QueueState::Failed,
                         tr("下载完成后处理被中断。请核对文件后再重试。"));
                     saveQueue();
                 }
@@ -363,7 +366,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 }
 
                 if (!m_queuePath.isEmpty()) {
-                    if (auto record = attempt->record("failed", failure.reason))
+                    if (auto record = attempt->record(QueueState::Failed, failure.reason))
                         m_failed.append(*record);
                     saveQueue();
                 }
@@ -1096,13 +1099,14 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
 
 bool ApplicationService::resumeDownload(const QString &platform, const QString &contentId)
 {
-    auto taken = takeAttempt(m_paused, platform, contentId);
-    if (!taken)
+    const auto task = peekAttempt(m_paused, platform, contentId);
+    if (task == m_paused.end() || task->entry.missingSource())
         return false;
 
     // 恢复 = 重新入队等名额（定案 7，照下载派发）：不立即起进程，承诺随尝试原样继承。
-    taken->awaitingConsent = false;
-    m_queued.append(std::move(*taken));
+    task->awaitingConsent = false;
+    m_queued.append(std::move(*task));
+    m_paused.erase(task);
     saveQueue();
     emit downloadResumed(platform, contentId);
     pumpQueue();

@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -72,10 +73,15 @@ QString safeTaskSource(const MediaEntry &entry)
 
 namespace {
 
+const QMap<QString, QueueState> states{
+    {"running", QueueState::Running}, {"queued", QueueState::Queued},
+    {"paused", QueueState::Paused}, {"failed", QueueState::Failed}
+};
+
 bool validIdentity(const MediaEntry &entry)
 {
     static const QRegularExpression platform(QStringLiteral(R"(\A[a-zA-Z0-9_.:-]{1,100}\z)"));
-    static const QRegularExpression id(QStringLiteral(R"(\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,199}\z)"));
+    static const QRegularExpression id(QStringLiteral(R"(\A[\p{L}\p{N}_-][\p{L}\p{N}\p{M} _.-]*\z)"));
     return platform.match(entry.platform).hasMatch() && id.match(entry.contentId).hasMatch();
 }
 
@@ -85,16 +91,26 @@ QString recoverableSource(const MediaEntry &entry)
     if (source.isEmpty())
         return {};
     const QUrl url(source);
+    // 详情允许复制公开页面，跨会话重投还须能定位本条作品，不能把合集或无关标识照搬回来。
     const auto platform = platformForUrl(url);
-    if (platform == platforms::kYouTube) {
-        const auto ids = QUrlQuery(url).allQueryItemValues("v");
-        if (url.path() == "/watch")
-            return ids == QStringList{entry.contentId} ? source : QString();
-        if ((url.host() != "youtu.be" && !url.path().startsWith("/shorts/"))
-            || url.fileName() != entry.contentId)
+    if (!platform.isEmpty() && platform != entry.platform)
+        return {};
+    const auto query = QUrlQuery(url).queryItems(QUrl::FullyDecoded);
+    if (platform == platforms::kYouTube && url.path() == "/watch") {
+        if (QUrlQuery(url).allQueryItemValues("v") != QStringList{entry.contentId})
             return {};
+        return url.adjusted(QUrl::RemoveQuery).toString(QUrl::FullyEncoded) + "?v=" + entry.contentId;
     }
-    return source;
+    if (!query.isEmpty()) {
+        static const QSet<QString> keys{"id", "v", "bvid", "aid"};
+        static const QSet<QString> paths{"/watch", "/video", "/play", "/page"};
+        return query.size() == 1 && paths.contains(url.path()) && keys.contains(query.first().first)
+                && query.first().second == entry.contentId ? source : QString();
+    }
+    const auto path = url.adjusted(QUrl::StripTrailingSlash).path();
+    if (path.startsWith("/playlist/") || path.startsWith("/channel/") || path.startsWith("/user/"))
+        return {};
+    return path.section('/', -1) == entry.contentId ? source : QString();
 }
 
 const QRegularExpression subtitleCode(QStringLiteral(R"(\A(?:[a-zA-Z0-9_-]{1,35}|zh\.\*|en\.\*)\z)"));
@@ -111,7 +127,7 @@ QJsonObject encode(const QueueRecord &task)
     const auto &entry = task.request.entry;
     const auto &options = *task.request.options;
     QJsonObject row{
-        {"version", 1}, {"state", task.state}, {"platform", entry.platform},
+        {"version", 1}, {"state", states.key(task.state)}, {"platform", entry.platform},
         {"id", entry.contentId}, {"title", safeFailureReason(entry.title)},
         {"author", safeFailureReason(entry.author)}, {"source", recoverableSource(entry)},
         {"media", mediaTypeName(entry.mediaType)}, {"type", mediaTypeName(options.tier.mediaType)},
@@ -143,6 +159,14 @@ QJsonObject encode(const QueueRecord &task)
         row.insert("collection", collectionKindName(entry.collection->kind));
         row.insert("collectionTitle", safeFailureReason(entry.collection->title));
     }
+    // 标识也可能来自不可信元数据。保留可见的占位任务，不保存原标识或认领其目录。
+    if (!validIdentity(entry)) {
+        const auto hash = QCryptographicHash::hash(dedupeKey(entry).toUtf8(), QCryptographicHash::Sha256);
+        row.insert("platform", "generic");
+        row.insert("id", "unverified-" + QString::fromLatin1(hash.toHex()));
+        row.insert("source", "");
+        row.insert("staging", "");
+    }
     row.insert("sha256", checksum(row));
     return row;
 }
@@ -157,7 +181,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     const auto audio = audioFormatForName(row["audio"].toString());
     const auto created = QDateTime::fromString(row["created"].toString(), Qt::ISODateWithMs);
     const int retries = row["retries"].toInt(-1);
-    const QString state = row["state"].toString();
+    const auto state = states.constFind(row["state"].toString());
     MediaEntry entry;
     entry.platform = row["platform"].toString();
     entry.contentId = row["id"].toString();
@@ -166,7 +190,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
         || !media || !type || !quality || !container || !codec || !created.isValid()
         || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
         || (row.contains("audio") && !audio) || !validIdentity(entry)
-        || (state != "running" && state != "queued" && state != "paused" && state != "failed")
+        || state == states.cend()
         || !row["source"].isString() || recoverableSource(entry) != row["source"].toString())
         return std::nullopt;
     entry.title = row["title"].toString();
@@ -189,12 +213,10 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     DownloadRequest request{entry, BackendId::YtDlp};
     request.options = TaskOptions{{*type, *quality}, {*container, *codec}, row["embed"].toBool(),
                                   created, retries, BackendId::YtDlp};
-    QueueRecord task{request, state, row["bytes"].toInteger()};
+    QueueRecord task{request, state.value(), row["bytes"].toInteger()};
     task.failure = safeFailureReason(row["failure"].toString());
-    if (entry.sourceUrl.isEmpty()) {
-        task.state = "failed";
-        task.failure = QStringLiteral("无法核实原下载地址。请重新粘贴来源链接。");
-    }
+    if (entry.missingSource() && task.state != QueueState::Paused)
+        task.state = QueueState::Failed;
     task.started = row["started"].toBool();
     task.stagingToken = row["staging"].toString();
     if (row.contains("total"))
@@ -239,8 +261,6 @@ bool writeQueue(const QString &path, const QList<QueueRecord> &tasks)
     if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !file.open(QIODevice::WriteOnly))
         return false;
     for (const auto &task : tasks) {
-        if (!validIdentity(task.request.entry))
-            continue;
         const QByteArray line = QJsonDocument(encode(task)).toJson(QJsonDocument::Compact) + '\n';
         if (file.write(line) != line.size())
             return false;

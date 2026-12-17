@@ -634,21 +634,30 @@ void TstEntryList::restoredQueueShowsProgressAndKeepsUnsafeTasksOutOfRetry()
     interrupted.options.emplace();
     DownloadRequest blocked{b, BackendId::YtDlp};
     blocked.options.emplace();
-    model.sync({{a}, {b}}, {});
-    model.restoreTasks({{interrupted, "running", 25, 100, {}, true},
-                        {blocked, "failed", 0, {}, "请重新粘贴来源链接。"}});
-    model.sync({{a}, {b}}, {ingested(a)}, true, {dedupeKey(a), dedupeKey(b)});
+    const QList<RoutedEntry> entries{{a, {{BackendId::YtDlp, true}}}, {b}};
+    model.sync(entries, {});
+    model.restoreTasks({{interrupted, QueueState::Running, 25, 100, {}, true},
+                        {blocked, QueueState::Failed, 0, {}, "网络超时。"}});
+    model.sync(entries, {ingested(a)}, true, {dedupeKey(a), dedupeKey(b)});
+    QCOMPARE(roleAt(model, 0, EntryListModel::WatermarkFreeRole), true);
     QCOMPARE(model.queueCount(), 2);
     QCOMPARE(model.rowCount(), 3);
     QCOMPARE(roleAt(model, 0, EntryListModel::ProgressRole).toDouble(), 0.25);
     QCOMPARE(roleAt(model, 0, EntryListModel::DownloadStateRole), "paused");
-    QCOMPARE(roleAt(model, 1, EntryListModel::FailureReasonRole), "请重新粘贴来源链接。");
+    QCOMPARE(roleAt(model, 1, EntryListModel::FailureReasonRole), "请重新粘贴来源链接。网络超时。");
     QCOMPARE(model.queuePlan("resume").targets.size(), 1);
     QVERIFY(model.queuePlan("retry").targets.isEmpty());
     QCOMPARE(model.queuePlan("remove", dedupeKey(b)).targets.size(), 1);
     model.setCategory(EntryListModel::Category::Queue);
     QCOMPARE(model.queueCount(), 2);
     QCOMPARE(roleAt(model, 1, EntryListModel::ProgressRole).toDouble(), 0.25);
+    EntryListModel paused;
+    paused.sync({{b}}, {});
+    paused.restoreTasks({{blocked, QueueState::Paused}});
+    QCOMPARE(roleAt(paused, 0, EntryListModel::DownloadStateRole), "paused");
+    QVERIFY(roleAt(paused, 0, EntryListModel::FailureReasonRole).toString().contains("重新粘贴"));
+    QVERIFY(paused.queuePlan("resume").targets.isEmpty());
+    QCOMPARE(paused.queuePlan("cancel", dedupeKey(b)).targets.size(), 1);
 }
 
 // 六个分类（spec 故事 19）。播放列表与频道曾被票 03 撤下（那时 sidecar 里没有合集信息，

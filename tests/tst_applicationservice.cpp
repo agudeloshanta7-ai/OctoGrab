@@ -599,9 +599,11 @@ class TstApplicationService : public QObject
 private slots:
     void startupSkipsPausedFailedAndDiscardedTasks();
     void storedQueueRejectsSecretsAndRequiresANewSource();
+    void unverifiedSourceKeepsUserIntentWithoutSavingUnrelatedIdentifiers();
     void damagedQueuePreservesOriginalAndRecoversOnlyIntactRecords();
     void interruptedQueueWaitsForConsentAndKeepsDispatchOrder();
     void progressIsSavedBeforeShutdownAndIngestFailureSurvives();
+    void failedFinalSaveDoesNotNotifyADestroyingWindow();
     void batchRetryKeepsAudioAndBackendAfterRouteChange()
     {
         DouyinSeam seam;
@@ -962,7 +964,7 @@ void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
     MainSeam last;
     const auto remaining = last.service.restoreQueue(path);
     QCOMPARE(remaining.size(), 2);
-    QCOMPARE(remaining.last().state, "failed");
+    QCOMPARE(remaining.last().state, QueueState::Failed);
     QCOMPARE(remaining.last().request.options->retries, 1);
     last.service.continueRestoredDownloads();
     QCOMPARE(last.adapter.startedDownloads(), 0);
@@ -971,6 +973,53 @@ void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
     last.service.forgetFailedTasks({item("failed")});
     MainSeam empty;
     QVERIFY(empty.service.restoreQueue(path).isEmpty());
+}
+
+void TstApplicationService::unverifiedSourceKeepsUserIntentWithoutSavingUnrelatedIdentifiers()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    const auto library = data.filePath("library");
+    auto item = [](const QString &id) {
+        auto entry = candidate(id, {}, id, QUrl("https://example.test/video/private123?id=opaque"));
+        entry.platform = "generic";
+        return entry;
+    };
+    {
+        FakeBackendAdapter adapter(BackendId::YtDlp, "example.test", data.path());
+        ApplicationService first{MediaLibrary{library}};
+        first.addAdapter(&adapter);
+        first.restoreQueue(path);
+        adapter.scriptDownloadFailure("网络超时。Cookie: private123");
+        QVERIFY(first.download(item("failed"), {}));
+        adapter.scriptDownloadFailure({});
+        adapter.holdDownload(true);
+        first.setMaxConcurrentDownloads(1);
+        first.downloadBatch({item("running"), item("第 1 集")}, {});
+        QVERIFY(first.pauseDownload("generic", "第 1 集"));
+        auto unusual = item("file (2)+1");
+        unusual.title = "特殊标识";
+        QVERIFY(first.download(unusual, {}));
+    }
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    QVERIFY(!bytes.contains("private123"));
+    QVERIFY(!bytes.contains("opaque"));
+    FakeBackendAdapter adapter(BackendId::YtDlp, "example.test", data.path());
+    ApplicationService next{MediaLibrary{library}};
+    next.addAdapter(&adapter);
+    const auto tasks = next.restoreQueue(path);
+    QCOMPARE(tasks.size(), 4);
+    QCOMPARE(tasks.at(1).request.entry.title, "特殊标识");
+    QVERIFY(tasks.at(1).request.entry.sourceUrl.isEmpty());
+    QCOMPARE(tasks.at(2).request.entry.contentId, "第 1 集");
+    QCOMPARE(tasks.at(2).state, QueueState::Paused);
+    QVERIFY(tasks.last().failure.contains("网络超时"));
+    next.continueRestoredDownloads();
+    QVERIFY(!next.resumeDownload("generic", "第 1 集"));
+    QCOMPARE(adapter.startedDownloads(), 0);
+    QVERIFY(next.cancelDownload("generic", "第 1 集"));
 }
 
 void TstApplicationService::storedQueueRejectsSecretsAndRequiresANewSource()
@@ -1005,7 +1054,7 @@ void TstApplicationService::storedQueueRejectsSecretsAndRequiresANewSource()
     next.service.continueRestoredDownloads();
     QCOMPARE(next.adapter.startedDownloads(), 0);
     for (const auto &task : tasks) {
-        QCOMPARE(task.state, "failed");
+        QCOMPARE(task.state, QueueState::Failed);
         if (task.request.entry.contentId == "signed") {
             QVERIFY(task.request.entry.sourceUrl.isEmpty());
             QVERIFY(next.service.downloadBatch({task.request}, {}).isEmpty());
@@ -1065,6 +1114,23 @@ void TstApplicationService::damagedQueuePreservesOriginalAndRecoversOnlyIntactRe
     ApplicationService last{MediaLibrary{library}};
     last.addAdapter(&yt);
     QCOMPARE(last.restoreQueue(path).size(), 1);
+}
+
+void TstApplicationService::failedFinalSaveDoesNotNotifyADestroyingWindow()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    auto seam = std::make_unique<MainSeam>();
+    QSignalSpy warnings(&seam->service, &ApplicationService::queueWarning);
+    seam->service.restoreQueue(path);
+    QVERIFY(QDir().mkdir(path));
+    seam->adapter.holdDownload(true);
+    QVERIFY(seam->service.download(candidate(), {}));
+    QVERIFY(!warnings.isEmpty());
+    warnings.clear();
+    emit seam->adapter.downloadProgressed({kPlatform, kContentId, 1, 10});
+    seam.reset();
+    QVERIFY(warnings.isEmpty());
 }
 
 void TstApplicationService::progressIsSavedBeforeShutdownAndIngestFailureSurvives()
