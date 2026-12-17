@@ -314,7 +314,7 @@ bool EntryListModel::isSelectable(const Row &row)
 
 bool EntryListModel::offersSelection(const Row &row) const
 {
-    return m_selectionEnabled && !row.header && row.previewStatus.isEmpty() && isSelectable(row);
+    return m_selectionEnabled && !row.header && !row.blocked && isSelectable(row);
 }
 
 void EntryListModel::setSelectionEnabled(bool enabled)
@@ -324,7 +324,7 @@ void EntryListModel::setSelectionEnabled(bool enabled)
 
 void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
                                  const QList<RoutedEntry> &entries,
-                                 const QHash<QString, ActiveDownload> &active)
+                                 const QHash<QString, ActiveDownload> &active, bool smart)
 {
     QHash<QString, int> previous;
     QSet<int> collapsed;
@@ -376,6 +376,7 @@ void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
             row.group = i;
             row.entry = item.entry;
             row.direct = item.urlOnly;
+            row.blocked = item.processed || active.contains(key) || item.routes.isEmpty();
             if (item.processed)
                 row.previewStatus = QStringLiteral("已入库");
             else if (active.contains(key)) {
@@ -393,7 +394,7 @@ void EntryListModel::syncGrouped(const QList<ResolveGroup> &groups,
                 if (previous.contains(key)) {
                     const Row &old = m_rows.at(previous.value(key));
                     row.selected = old.selected;
-                    for (int j = 0; j < row.routes.size(); ++j) {
+                    for (int j = 0; !smart && j < row.routes.size(); ++j) {
                         if (row.routes.at(j).backend == backendChoiceOf(old))
                             row.routeIndex = j;
                     }
@@ -802,6 +803,18 @@ void EntryListModel::invertVisibleSelection()
     emit selectionChanged();
 }
 
+QList<BackendId> EntryListModel::selectedBackends() const
+{
+    QList<BackendId> backends;
+    for (const Row &row : m_rows) {
+        if (row.selected && offersSelection(row)) {
+            if (auto id = backendChoiceOf(row); id && !backends.contains(*id))
+                backends.append(*id);
+        }
+    }
+    return backends;
+}
+
 QList<DownloadRequest> EntryListModel::selectedRequests() const
 {
     QList<DownloadRequest> requests;
@@ -821,15 +834,19 @@ QList<DownloadRequest> EntryListModel::selectedRequests() const
 // 主列表模型不提供勾选（票 18），自动下载与直投领走的行同样从这里转排队态。
 void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted)
 {
-    QSet<QString> keys;
-    keys.reserve(accepted.size());
+    QHash<QString, std::optional<BackendId>> choices;
     for (const DownloadRequest &request : accepted)
-        keys.insert(dedupeKey(request.entry));
+        choices.insert(dedupeKey(request.entry), request.backend);
 
     bool anythingChanged = false;
     for (Row &row : m_rows) {
-        if (!isSelectable(row) || !keys.contains(dedupeKey(row.entry)))
+        const auto choice = choices.constFind(dedupeKey(row.entry));
+        if (!isSelectable(row) || choice == choices.cend())
             continue;
+        for (int i = 0; i < row.routes.size(); ++i) {
+            if (row.routes.at(i).backend == choice.value())
+                row.routeIndex = i;
+        }
         putOnItsWay(row.selected,
                     row.downloadState,
                     row.progress,
@@ -1120,6 +1137,8 @@ void EntryListModel::setBackendChoice(int row, int choice)
 
     const QModelIndex changed = index(row);
     emit dataChanged(changed, changed);
+    if (target.group >= 0)
+        emit selectionChanged();
 }
 
 std::optional<BackendId> EntryListModel::backendChoiceAt(int row) const

@@ -311,7 +311,8 @@ Window {
                     Component {
                         id: groupHeading
                         Rectangle {
-                            implicitHeight: Theme.controlHeight + Theme.space3
+                            implicitHeight: Math.max(Theme.controlHeight, statusText.implicitHeight)
+                                            + Theme.space3
                             color: Theme.canvasSubtle
                             RowLayout {
                                 anchors.fill: parent
@@ -335,13 +336,17 @@ Window {
                                     text: qsTr("来源 %1").arg(batchRow.model.title)
                                     textFormat: Text.PlainText
                                     color: Theme.fgDefault
+                                    font.pixelSize: Theme.fontSizeSection
+                                    font.weight: Theme.fontWeightSemibold
+                                    lineHeight: Theme.lineHeightSection
                                     elide: Text.ElideMiddle
                                 }
                                 MetaLabel {
-                                    Layout.maximumWidth: batchList.width * 0.48
+                                    id: statusText
+                                    Layout.preferredWidth: Math.min(implicitWidth, batchList.width * 0.48)
                                     text: batchRow.model.previewStatus
                                     textFormat: Text.PlainText
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                     color: batchRow.model.failureReason ? Theme.dangerFg : Theme.fgMuted
                                 }
                             }

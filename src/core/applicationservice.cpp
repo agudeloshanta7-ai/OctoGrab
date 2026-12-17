@@ -130,13 +130,15 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                         continue;
                     }
                     m_resolvedKeys.insert(key);
+                    const bool urlOnly = adapter->resolvesToUrlOnly();
                     RoutedEntry routed{entry,
-                                       routesFor(entry.sourceUrl, entry.platform),
+                                       routesFor(entry.sourceUrl, entry.platform,
+                                                 urlOnly && m_resolveGroups.size() > 1),
                                        // 已处理（GLOSSARY.md）：去重键已在库里。界面上的默认
                                        // 勾选照它走，所以重跑同一个合集不会重复下载（spec 故事 9）。
                                        m_library.contains(entry.platform, entry.contentId)};
                     // 直投的载体行（票 17）：承担解析的适配器自己声明产出的是 URL-only 行。
-                    routed.urlOnly = adapter->resolvesToUrlOnly();
+                    routed.urlOnly = urlOnly;
                     if (m_resolveGroups.size() > 1)
                         routed.sourceGroup = m_sourceIndex;
                     m_resolvedEntries.append(std::move(routed));
@@ -165,7 +167,8 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
-                finishSource(failure.reason.isEmpty() ? QStringLiteral("解析失败") : failure.reason);
+                finishSource(failure.reason.isEmpty()
+                    ? QStringLiteral("后端未返回原因。请检查链接是否可访问。") : failure.reason);
             });
 
     connect(adapter,
@@ -318,6 +321,13 @@ QList<BackendId> ApplicationService::candidateBackends(const QUrl &sampleUrl) co
 QList<BackendAdapter *> ApplicationService::routedAdapters() const
 {
     QList<BackendAdapter *> routed;
+    if (m_previewBackends) {
+        for (BackendId id : *m_previewBackends) {
+            if (auto *adapter = adapterWithId(id))
+                routed.append(adapter);
+        }
+        return routed;
+    }
     for (const RoutedEntry &entry : m_resolvedEntries) {
         // routes 为空 = 没有后端接这一条，它对可用性没有意见（那条下载本来也起不来）。
         if (entry.routes.isEmpty())
@@ -635,6 +645,7 @@ bool ApplicationService::resolveUrls(const QList<QUrl> &urls)
         return false;
 
     m_resolveGroups = std::move(groups);
+    m_previewBackends.reset();
     m_sourceIndex = 0;
     m_resolver = nullptr;
     m_resolvedKeys.clear();
@@ -659,7 +670,7 @@ void ApplicationService::startNextSource()
         if (m_resolver)
             m_resolver->resolve(url);
         else
-            finishSource(QStringLiteral("没有后端能处理这条链接。"));
+            finishSource(QStringLiteral("没有后端能处理这条链接。请检查平台是否受支持。"));
     }
 }
 
@@ -904,6 +915,13 @@ BackendAdapter *ApplicationService::adapterForEntry(const MediaEntry &entry,
     // 覆盖指到一个接不了这条链接的后端上不生效：界面只列候选，但服务层不能假设界面列对了。
     if (!adapter || !adapter->accepts(entry.sourceUrl))
         return nullptr;
+    // dtk 会直接提交 content_id。直投的链接摘要只供本地判重，不能当成作品 ID。
+    if (adapter->id() == BackendId::Dtk
+        && std::ranges::any_of(m_resolvedEntries, [&](const RoutedEntry &row) {
+            return row.sourceGroup >= 0 && row.urlOnly && row.entry.sourceUrl == entry.sourceUrl
+                   && row.entry.contentId == entry.contentId;
+        }))
+        return nullptr;
     return adapter;
 }
 
@@ -1005,13 +1023,17 @@ BackendAdapter *ApplicationService::genericFallback(BackendAdapter *failed, cons
     return generic;
 }
 
-QList<Provenance> ApplicationService::routesFor(const QUrl &url, const QString &platform) const
+QList<Provenance> ApplicationService::routesFor(const QUrl &url, const QString &platform,
+                                                bool groupedDirect) const
 {
     QList<Provenance> routes;
     const auto ordered = adaptersInRouteOrder(url, platform);
     routes.reserve(ordered.size());
-    for (BackendAdapter *adapter : ordered)
+    for (BackendAdapter *adapter : ordered) {
+        if (groupedDirect && adapter->id() == BackendId::Dtk)
+            continue;
         routes.append(adapter->provenanceFor(platform));
+    }
     return routes;
 }
 
@@ -1021,7 +1043,8 @@ void ApplicationService::recomputeRoutes()
         return;
 
     for (RoutedEntry &routed : m_resolvedEntries)
-        routed.routes = routesFor(routed.entry.sourceUrl, routed.entry.platform);
+        routed.routes = routesFor(routed.entry.sourceUrl, routed.entry.platform,
+                                  routed.urlOnly && routed.sourceGroup >= 0);
     emit resolvedEntriesChanged();
 }
 

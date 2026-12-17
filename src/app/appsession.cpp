@@ -269,7 +269,8 @@ AppSession::AppSession(QObject *parent)
     connect(&m_service, &ApplicationService::resolvedEntriesChanged, this, [this] {
         syncModels();
         // 换了一批条目就换了一个路由上下文，档位的可用性跟着变（票 06）。
-        refreshTierSupport();
+        if (!groupedPreview())
+            refreshTierSupport();
     });
     connect(&m_service, &ApplicationService::activeDownloadsChanged, this, [this] {
         if (groupedPreview() && m_batchModel.hasRows())
@@ -283,7 +284,10 @@ AppSession::AppSession(QObject *parent)
         m_wasResolving = resolving;
         emit resolvingChanged();
         emit resolveWindowChanged();
-        if (finished && !groupedPreview()) {
+        if (finished && groupedPreview()) {
+            if (m_batchModel.hasRows())
+                reopenResolveWindow();
+        } else if (finished) {
             // 新批里又出现的键：上一次领走的那一行（多是失败态）让位给新批的行。
             // 重解析同一合集就是要重新挑一遍；不让位的话新批会被 takenKeys 整个剔空，
             // 窗口对着三条解析结果说「没解析出条目」。只在这一刻让位：下载途中的
@@ -329,6 +333,10 @@ AppSession::AppSession(QObject *parent)
     connect(&m_model, &EntryListModel::selectionChanged, this, &AppSession::selectionChanged);
     // 批次模型的勾选变动既要喂操作条的读数，也要喂芯片的 N（「待挑选 N 条」同一口径）。
     connect(&m_batchModel, &EntryListModel::selectionChanged, this, [this] {
+        if (groupedPreview()) {
+            m_service.setPreviewBackends(m_batchModel.selectedBackends());
+            refreshTierSupport();
+        }
         emit selectionChanged();
         emit resolveWindowChanged();
     });
@@ -815,12 +823,21 @@ bool AppSession::resolveChipVisible() const
            || (groupedPreview() && m_batchModel.hasRows());
 }
 
+bool AppSession::hasResolveFailure() const
+{
+    return std::ranges::any_of(m_service.resolveGroups(), [](const ResolveGroup &group) {
+        return !group.failure.isEmpty();
+    });
+}
+
 QString AppSession::resolveChipLabel() const
 {
     if (resolving())
         return QStringLiteral("正在解析…");
-    if (!resolveFailureReason().isEmpty())
-        return QStringLiteral("解析失败");
+    if (hasResolveFailure())
+        return groupedPreview() && selectableRowCount() > 0
+            ? QStringLiteral("解析失败 · 待挑选 %1 条").arg(selectableRowCount())
+            : QStringLiteral("解析失败");
     if (groupedPreview() && !selectableRowCount())
         return QStringLiteral("查看解析结果");
     return QStringLiteral("待挑选 %1 条").arg(selectableRowCount());
@@ -830,7 +847,7 @@ QString AppSession::resolveChipTone() const
 {
     if (resolving())
         return QStringLiteral("accent");
-    if (!resolveFailureReason().isEmpty())
+    if (hasResolveFailure())
         return QStringLiteral("danger");
     return QStringLiteral("neutral");
 }
@@ -890,6 +907,8 @@ bool AppSession::resolveLinks(const QList<QUrl> &urls)
         m_subtitleSelection.clear();
         emit subtitleSelectionChanged();
     }
+    if (grouped && !resolving())
+        return true; // 同步直投已在收尾时置前。
     if (m_windowResolve) {
         if (m_smartMode && !grouped) {
             // 开关开时不先开窗：直下要求窗口全程不出现（v0.3 票 03 起合集也一样）。
@@ -1216,6 +1235,8 @@ void AppSession::setSmartMode(bool enabled)
         return;
 
     m_smartMode = enabled;
+    if (groupedPreview())
+        syncGroupedPreview();
     QSettings().setValue(QString::fromLatin1(kKeySmartMode), enabled);
     emit smartModeChanged();
 }
@@ -2522,7 +2543,7 @@ void AppSession::maybeSmartModeDownload()
 void AppSession::syncGroupedPreview()
 {
     m_batchModel.syncGrouped(m_service.resolveGroups(), m_service.resolvedEntries(),
-                             m_service.activeDownloads());
+                             m_service.activeDownloads(), m_smartMode);
     emit subtitleSelectionChanged();
     emit qualityDetailsChanged();
     if (!m_batchModel.hasRows() && !resolving())

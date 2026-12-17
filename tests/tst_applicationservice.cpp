@@ -640,6 +640,7 @@ private slots:
     void mixedPastePreviewsEachSourceOnceBeforeConfirmation();
     void previewKeepsBusyAndRejectedTasks();
     void groupedConfirmationUsesPresetOrManualChoice();
+    void groupedDirectTaskNeverOffersDtkForUrlHash();
     void downloadProgressReachesTheMainSeam();
     void tierSelectionIsHandedToTheAdapter();
     void staleResolutionDoesNotReplaceCurrentEntries();
@@ -3636,6 +3637,24 @@ void TstApplicationService::douyinRouteStillDirectInjectsWithDtkRegistered()
     QCOMPARE(seam.service.resolvedEntries().size(), qsizetype{1});
     QVERIFY(seam.service.resolvedEntries().first().urlOnly);
     QCOMPARE(seam.generic.resolveCalls(), 0);
+}
+
+void TstApplicationService::groupedDirectTaskNeverOffersDtkForUrlHash()
+{
+    DtkSeam seam;
+    QVERIFY(seam.service.resolveUrls({kDouyinUrl, QUrl("https://www.douyin.com/user/abc")}));
+    const auto &entries = seam.service.resolvedEntries();
+    QCOMPARE(entries.size(), 2);
+    auto hasDtk = [&] {
+        return std::ranges::any_of(entries.first().routes, [](const Provenance &route) {
+            return route.backend == BackendId::Dtk;
+        });
+    };
+    QVERIFY(!hasDtk());
+    QVERIFY(seam.service.setRouteDefault(kDouyinPlatform, BackendId::Dtk));
+    QVERIFY(!hasDtk());
+    QVERIFY(!seam.service.download(entries.first().entry, {}, BackendId::Dtk));
+    QCOMPARE(entries.size(), 2);
 }
 
 void TstApplicationService::dtkIsADouyinRouteCandidate()

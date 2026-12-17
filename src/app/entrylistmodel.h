@@ -127,7 +127,7 @@ public:
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
     void syncGrouped(const QList<ResolveGroup> &groups, const QList<RoutedEntry> &entries,
-                     const QHash<QString, ActiveDownload> &active);
+                     const QHash<QString, ActiveDownload> &active, bool smart = false);
     void setGroupSelected(int header, bool selected);
     void toggleGroup(int header);
     int selectedDirectCount() const;
@@ -196,6 +196,7 @@ public:
     void invertVisibleSelection();
     // 勾选的那些条目，各自带上用户为它换选过的后端（覆盖）。服务层的 downloadBatch 就吃这个。
     QList<DownloadRequest> selectedRequests() const;
+    QList<BackendId> selectedBackends() const;
     // 服务层真收下的那一批已经上路：对应的行转排队态并退出勾选。
     // 收请求列表而不是「全部勾选行」：downloadBatch 会丢掉没有后端接的条目，
     // 把没被收下的行也标成排队中，它就会永远停在那一态（僵尸行）。
@@ -233,6 +234,7 @@ private:
         bool header = false;
         bool collapsed = false;
         bool direct = false;
+        bool blocked = false;
         QString previewStatus;
         MediaEntry entry;
         // 还没入库时这一条能走哪些后端、各自会报什么出处；入库之后清空，出处从 entry 里读。

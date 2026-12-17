@@ -77,6 +77,8 @@ public:
     // 而工具条上的档位是用在整批上的，让一行去改整个下拉会让它随着勾选与覆盖闪。
     // 代价是把某一行覆盖成通用后端，也不会让工具条上灰掉的那一档亮回来。
     TierSupport mediaTypeSupport(MediaType mediaType) const;
+    // 分组预览按已勾选条目的实际后端限制档位，空选择不限制。
+    void setPreviewBackends(const QList<BackendId> &backends) { m_previewBackends = backends; }
     TierSupport qualitySupport(QualityTier quality) const;
 
     // 换库目录。文件不跟着搬——库目录是唯一事实来源，搬文件等于替用户做一次他没要求的迁移。
@@ -257,7 +259,8 @@ private:
     // 发信号那个适配器之外的通用后端，且它得接得了这条链接。
     // 它自己就是通用后端、或压根没注册时返回 nullptr：回退只有专用 → 通用这一个方向。
     BackendAdapter *genericFallback(BackendAdapter *failed, const QUrl &url) const;
-    QList<Provenance> routesFor(const QUrl &url, const QString &platform) const;
+    QList<Provenance> routesFor(const QUrl &url, const QString &platform,
+                                bool groupedDirect = false) const;
     // 已解析的这批条目按路由表会走的后端，去重、按注册顺序。档位可用性照它算。
     QList<BackendAdapter *> routedAdapters() const;
     void recomputeRoutes();
@@ -332,6 +335,7 @@ private:
     bool m_pumping = false;
     int m_maxConcurrentDownloads = 3;
     QList<ResolveGroup> m_resolveGroups;
+    std::optional<QList<BackendId>> m_previewBackends;
     QSet<QString> m_resolvedKeys;
     int m_sourceIndex = 0;
     BackendAdapter *m_resolver = nullptr;

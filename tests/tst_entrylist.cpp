@@ -116,6 +116,7 @@ class TstEntryList : public QObject
 private slots:
     void groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately();
     void groupedPreviewDistinguishesSourcesAndExistingDownloads();
+    void groupedBackendChoiceControlsTiersAndFollowsAcceptedRow();
     void synchronousFailureRemainsVisible();
     void resolvedEntryBecomesARowWithDisplayTexts();
     void metadataTheBackendDidNotReportBecomesEmptyText();
@@ -2288,6 +2289,36 @@ void TstEntryList::groupedPreviewDistinguishesSourcesAndExistingDownloads()
     QCOMPARE(roleAt(model, 3, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("下载中"));
     QCOMPARE(roleAt(model, 4, EntryListModel::PreviewStatusRole).toString(), QStringLiteral("解析出 0 条"));
     QVERIFY(roleAt(model, 5, EntryListModel::PreviewStatusRole).toString().contains("failed"));
+}
+
+void TstEntryList::groupedBackendChoiceControlsTiersAndFollowsAcceptedRow()
+{
+    QTemporaryDir dir;
+    ApplicationService service(MediaLibrary{dir.path()});
+    DouyinAdapter direct({}, {}, dir.path());
+    service.addAdapter(&direct);
+    QVERIFY(service.resolveUrls({QUrl("https://www.douyin.com/video/111"),
+                                 QUrl("https://www.douyin.com/video/222")}));
+    EntryListModel preview;
+    auto one = withTwoRoutes(entry("a", "One"));
+    one.sourceGroup = 0;
+    auto two = withOneRoute(entry("b", "Two"));
+    two.sourceGroup = 1;
+    preview.syncGrouped(service.resolveGroups(), {one, two}, {});
+    service.setPreviewBackends(preview.selectedBackends());
+    QVERIFY(!service.mediaTypeSupport(MediaType::Audio).supported);
+    preview.setGroupSelected(0, false);
+    service.setPreviewBackends(preview.selectedBackends());
+    QVERIFY(service.mediaTypeSupport(MediaType::Audio).supported);
+    preview.setGroupSelected(0, true);
+    preview.setBackendChoice(1, 1);
+    QCOMPARE(preview.selectedBackends(), QList<BackendId>{BackendId::YtDlp});
+    EntryListModel main;
+    main.sync({one, two}, {});
+    main.markQueuedFor(preview.selectedRequests());
+    QCOMPARE(main.backendChoiceAt(0), BackendId::YtDlp);
+    preview.syncGrouped(service.resolveGroups(), {one, two}, {}, true);
+    QCOMPARE(preview.selectedRequests().first().backend, BackendId::DouyinDownloader);
 }
 
 void TstEntryList::synchronousFailureRemainsVisible()

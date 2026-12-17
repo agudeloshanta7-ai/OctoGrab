@@ -541,6 +541,7 @@ signals:
 
 private:
     bool resolveLinks(const QList<QUrl> &urls);
+    bool hasResolveFailure() const;
     void syncGroupedPreview();
     // 两个模型一起同步（票 18）：主列表收「库 + 被下载领走的行 + 直投载体行」，
     // 解析窗收这一批里还没被领走的条目（不收库行）。入库的领走行由库行接手。
