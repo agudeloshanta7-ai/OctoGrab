@@ -56,3 +56,11 @@ Windows 11 x64、MSVC 19.44、Qt 6.8.3、Ninja RelWithDebInfo、WebView2 SDK 1.0
 - 修正 README 常见问题和后端表，区分派发前和启动后的暂停与取消能力。补充解析窗追加链接的快捷键。
 
 规范复查 1 处说明偏差、1 处操作顺序待核对，均涉及折叠选择范围。规格复查 2 处文档不一致，主要问题是已验收功能仍列为备选。均已处理。
+
+### 2026-12-19 · v0.5 正式便携包复验
+
+从 `a1f578b` 重新配置并执行 `--clean-first` 全量构建，包含验收后更新的抖音下载提示。CTest 18/18 通过，用时 147.48 秒。打包脚本副本仅调整输出目录和同名目标保护，保留上次验收包。
+
+[正式附件](https://github.com/agudeloshanta7-ai/OctoGrab/releases/download/v0.5/OctoGrab-win64.zip)为 `out/release-v0.5/OctoGrab-win64.zip`，42,791,651 字节，SHA-256 为 `e5e2247d5f864e02357a70c44471c6a13d0b7b452ddaccff3d957dbe2e3d271b`。压缩包内 1,364 个文件逐个与部署目录核对 SHA-256，唯一的 EXE 与本次编译结果一致。
+
+在全新断网 Windows 沙盒中复核压缩包摘要，解压后正常启动，显示首次下载后端提示，Qt 和 MSVC 运行库均从解压目录加载，退出码为 0。本次复验未重复上面的完整队列场景或联网下载。
