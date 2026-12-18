@@ -83,10 +83,10 @@ ApplicationService::ApplicationService(MediaLibrary library,
                 emit conversionProgressed(platform, contentId, percent);
                 for (auto it = m_pendingConversions.cbegin(); it != m_pendingConversions.cend();
                      ++it) {
-                    if (it.value().entry.platform != platform
-                        || it.value().entry.contentId != contentId)
+                    const auto &run = m_pendingRuns.constFind(it->runId).value();
+                    const auto &entry = run.task->products.at(it->index).entry;
+                    if (entry.platform != platform || entry.contentId != contentId)
                         continue;
-                    const PendingRun run = m_pendingRuns.value(it.value().runId);
                     if (run.carrierRow
                         && (run.platform != platform || run.contentId != contentId))
                         emit conversionProgressed(run.platform, run.contentId, percent);
@@ -106,11 +106,7 @@ ApplicationService::ApplicationService(MediaLibrary library,
                 m_pendingConversions.erase(it);
                 if (!succeeded)
                     emit conversionFailed(false);
-                ingestArtifact(artifact.entry,
-                               outputPath,
-                               artifact.provenance,
-                               artifact.runId,
-                               artifact.subtitleFiles);
+                ingestArtifact(artifact, succeeded ? outputPath : inputPath);
             });
 }
 
@@ -122,7 +118,7 @@ ApplicationService::~ApplicationService()
         saveQueue();
 }
 
-QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
+QList<QueueRecord> ApplicationService::restoreQueue(const QString &path, const QString &stagingRoot)
 {
     if (path.isEmpty() || !m_queuePath.isEmpty())
         return {};
@@ -131,7 +127,7 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
     m_progressSave.setInterval(2000);
     connect(&m_progressSave, &QTimer::timeout, this, &ApplicationService::saveQueue);
     QList<QueueRecord> restored;
-    const auto loaded = readQueue(path);
+    const auto loaded = readQueue(path, stagingRoot);
     if (!loaded.writable) {
         m_queueWritable = false;
         emit queueWarning(tr("下载队列无法读写，已保留原件。请检查应用数据目录权限后重启。"));
@@ -141,18 +137,18 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path)
     for (const auto &record : loaded.tasks) {
         const auto &request = record.request;
         auto *adapter = adapterWithId(*request.backend);
-        if (!adapter)
-            continue;
-        if (!request.entry.sourceUrl.isEmpty() && !adapter->accepts(request.entry.sourceUrl))
-            continue;
-        adapter->restoreStaging(request.entry, record.stagingToken);
+        if (record.products.isEmpty()) {
+            if (!adapter || (!request.entry.sourceUrl.isEmpty() && !adapter->accepts(request.entry.sourceUrl)))
+                continue;
+            adapter->restoreStaging(request.entry, record.stagingToken);
+        }
         if (record.state == QueueState::Failed)
             m_failed.append(record);
         else
             m_paused.append({adapter, request.entry, *request.options, record.started,
                              record.downloadedBytes, record.totalBytes,
                              record.state != QueueState::Paused && !request.options->confirmDirect,
-                             record.stagingToken, record.remote});
+                             record.stagingToken, record.remote, record.products});
         restored.append(record);
     }
     return restored;
@@ -163,6 +159,8 @@ RoutedEntry ApplicationService::restoredEntry(const DownloadRequest &request) co
     const auto &entry = request.entry;
     if (!request.backend || !request.options)
         return RoutedEntry{entry};
+    if (request.options->localProcessing)
+        return RoutedEntry{entry, {{*request.backend}}};
     auto *adapter = adapterWithId(*request.backend);
     if (!adapter)
         return RoutedEntry{entry};
@@ -203,7 +201,7 @@ QueueRecord ApplicationService::Attempt::record(QueueState state, const QString 
     DownloadRequest request{entry, options.backend};
     request.options = options;
     return QueueRecord{request, state, downloadedBytes, totalBytes, safeFailureReason(failure),
-                       started, stagingToken, remote};
+                       started, stagingToken, remote, products};
 }
 
 bool ApplicationService::saveQueue()
@@ -348,16 +346,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 //
                 // 票 22（ADR-0014）：产物可能先经转换再入库，所以载体行退役与通知不在这里发，
                 // 记一笔 run 账，最后一条产物落定时由 finalizeRun 收尾（时序与票 17 原样一致）。
-                const int runId = newRun(outcome.platform,
-                                         outcome.contentId,
-                                         !outcome.artifactsIncludeTheRequest(),
-                                         outcome.artifacts.size());
-                // 入库成功才移除。尚不能核对转换产物时，重启不得自动重投来源。
-                if ((!m_queuePath.isEmpty() || attempt->entry.web) && !outcome.artifacts.isEmpty()) {
-                    m_pendingRuns[runId].task = attempt->record(QueueState::Failed,
-                        tr("下载完成后处理被中断。请核对文件后再重试。"));
-                    saveQueue();
-                }
+                auto task = attempt->record(QueueState::Running);
                 for (const DownloadArtifact &artifact : outcome.artifacts) {
                     auto product = artifact.entry;
                     if (attempt->entry.web) {
@@ -372,15 +361,15 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                                                         | QUrl::RemoveQuery | QUrl::RemoveFragment);
                         }
                     }
-                    beginIngest(product,
-                                artifact.stagedFilePath,
-                                outcome.provenance,
-                                runId,
-                                attempt->options,
-                                artifact.subtitleFiles);
+                    IngestProduct local{product, outcome.provenance, IngestFile::capture(artifact.stagedFilePath)};
+                    for (const auto &subtitle : artifact.subtitleFiles)
+                        local.subtitles.append(IngestFile::capture(subtitle));
+                    task.products.append(local);
                 }
-                if (outcome.artifacts.isEmpty())
-                    finalizeRun(runId);
+                if (task.products.isEmpty())
+                    finalizeRun(newRun(outcome.platform, outcome.contentId, true, 0));
+                else
+                    processProducts(std::move(task));
 
                 // 一个产物都没有、后端却说这不是失败：那句话由适配器翻译好，
                 // 界面上是 info 级（票 17，ui.md 状态与反馈 9）——它不需要用户修复任何东西。
@@ -436,6 +425,12 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
             &WeChatAdapter::artifactReady,
             this,
             [this](const ProxyArtifact &artifact) {
+                // 启动补扫也能看到尚在等待用户继续的原件，不能按当前预设再次提交。
+                const auto key = dedupeKey(artifact.entry);
+                if (activeDownloads().contains(key) || std::ranges::any_of(m_failed, [&](const auto &task) {
+                        return dedupeKey(task.request.entry) == key;
+                    }))
+                    return;
                 // 去重键命中就跳过入库（票 08 留给本票的决定）。视频号产物没有 URL 与内容 ID，
                 // 它的键是文件内容的哈希，所以命中就是「库里已经有一份字节完全相同的」——
                 // 那不是同一条内容的另一个版本，就是同一条内容的第二次下载。
@@ -453,12 +448,15 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
                 // 条目候选是适配器从产物本身认出来的（没有解析那一步），所以这里不再去
                 // 已解析的列表里找它。入库走与 URL 下载同一条接缝（票 22）：要转换的先进
                 // 转换队列，格式取当前全局选择（微信路没有「收下」那一刻，产物到达即快照）。
-                const int runId = newRun(artifact.entry.platform, artifact.entry.contentId, false, 1);
-                beginIngest(artifact.entry,
-                            artifact.stagedFilePath,
-                            artifact.provenance,
-                            runId,
-                            TaskOptions{{}, m_format, m_embedSubtitles});
+                auto entry = artifact.entry;
+                if (entry.mediaType == MediaType::Audio)
+                    entry.requestedAudioFormat = m_audioFormat;
+                DownloadRequest request{entry, artifact.provenance.backend};
+                request.options = TaskOptions{{}, m_format, m_embedSubtitles, QDateTime::currentDateTime(),
+                                              0, artifact.provenance.backend};
+                QueueRecord task{request, QueueState::Running};
+                task.products.append({entry, artifact.provenance, IngestFile::capture(artifact.stagedFilePath)});
+                processProducts(std::move(task));
             });
 }
 
@@ -585,11 +583,7 @@ void ApplicationService::setFfmpegPath(const QString &path)
         m_pendingConversions.clear();
         for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
             emit conversionFailed(true);
-            ingestArtifact(it.value().entry,
-                           it.key(),
-                           it.value().provenance,
-                           it.value().runId,
-                           it.value().subtitleFiles);
+            ingestArtifact(it.value(), it.key());
         }
     }
     m_transcoder->setFfmpegPath(path);
@@ -668,13 +662,41 @@ int ApplicationService::newRun(const QString &platform,
     return runId;
 }
 
-void ApplicationService::beginIngest(const MediaEntry &entry,
-                                     const QString &stagedFilePath,
-                                     const Provenance &provenance,
-                                     int runId,
-                                     const TaskOptions &options,
-                                     const QStringList &subtitleFiles)
+void ApplicationService::processProducts(QueueRecord task, bool restoring)
 {
+    task.request.options->localProcessing = true;
+    const auto &entry = task.request.entry;
+    const bool carrier = std::ranges::none_of(task.products, [&](const auto &product) {
+        return dedupeKey(product.entry) == dedupeKey(entry);
+    });
+    const int runId = newRun(entry.platform, entry.contentId, carrier, task.products.size());
+    m_pendingRuns[runId].task = task;
+    const bool saved = saveQueue();
+    for (qsizetype i = 0; i < task.products.size(); ++i) {
+        const auto &product = task.products.at(i);
+        if (!saved) {
+            finishArtifact(runId);
+        } else if (product.ready) {
+            ingestArtifact({runId, i}, product.ready->path);
+        } else if (product.original.sha256.isEmpty()
+                   || (restoring && !product.original.matches(product.original.path))
+                   || !std::ranges::all_of(product.subtitles, [](const auto &s) { return s.matches(s.path); })
+                   || m_pendingConversions.contains(product.original.path)) {
+            finishArtifact(runId);
+        } else {
+            beginIngest({runId, i});
+        }
+    }
+}
+
+void ApplicationService::beginIngest(PendingArtifact artifact)
+{
+    const auto &task = *m_pendingRuns.constFind(artifact.runId)->task;
+    const auto &options = *task.request.options;
+    const auto &product = task.products.at(artifact.index);
+    const auto &entry = product.entry;
+    const auto stagedFilePath = product.original.path;
+    const auto subtitleFiles = product.subtitlePaths();
     // 音频产物（v0.3 票 06）：派发承诺 engaged（类型=音频下载，或条目本身是音频）即音频路，
     // 视频格式选择对它不生效。格式取承诺、承诺缺席退全局（微信路没有派发那一刻）。
     // 保持原样直接入库；选了目标格式走票 22 队列（缺 ffmpeg / 失败保留原文件 + notice）。
@@ -690,15 +712,12 @@ void ApplicationService::beginIngest(const MediaEntry &entry,
                                               FormatSelection{},
                                               QStringList{},
                                               audioFormat},
-                                entry,
-                                provenance,
-                                runId,
-                                subtitleFiles);
+                                artifact);
                 return;
             }
             emit conversionFailed(true);
         }
-        ingestArtifact(entry, stagedFilePath, provenance, runId, subtitleFiles);
+        ingestArtifact(artifact, stagedFilePath);
         return;
     }
 
@@ -723,48 +742,47 @@ void ApplicationService::beginIngest(const MediaEntry &entry,
                                           entry.contentId,
                                           format,
                                           embedThisTime ? subtitleFiles : QStringList{}},
-                            entry,
-                            provenance,
-                            runId,
-                            subtitleFiles);
+                            artifact);
             return;
         }
         emit conversionFailed(true);
     }
-    ingestArtifact(entry, stagedFilePath, provenance, runId, subtitleFiles);
+    ingestArtifact(artifact, stagedFilePath);
 }
 
-void ApplicationService::queueConversion(const ConversionJob &job,
-                                         const MediaEntry &entry,
-                                         const Provenance &provenance,
-                                         int runId,
-                                         const QStringList &subtitleFiles)
+void ApplicationService::queueConversion(ConversionJob job, PendingArtifact artifact)
 {
-    m_pendingConversions.insert(job.inputPath, PendingArtifact{entry, provenance, runId, subtitleFiles});
-    emit conversionQueued(entry.platform, entry.contentId);
-    // 直投载体行镜像（与进度同一条理由）：排队态也要落在唯一可见的那行上。
-    const PendingRun run = m_pendingRuns.value(runId);
-    if (run.carrierRow && (run.platform != entry.platform || run.contentId != entry.contentId))
+    job.keepInputUntilIngest = true;
+    m_pendingConversions.insert(job.inputPath, artifact);
+    const PendingRun run = m_pendingRuns.value(artifact.runId);
+    emit conversionQueued(job.platform, job.contentId);
+    if (run.carrierRow && (run.platform != job.platform || run.contentId != job.contentId))
         emit conversionQueued(run.platform, run.contentId);
     m_transcoder->enqueue(job);
 }
 
-void ApplicationService::ingestArtifact(const MediaEntry &entry,
-                                        const QString &stagedFilePath,
-                                        const Provenance &provenance,
-                                        int runId,
-                                        const QStringList &subtitleFiles)
+void ApplicationService::ingestArtifact(PendingArtifact artifact, const QString &path)
 {
-    // 入库不挡预览图（票 20/21）：条目先登记、行先出现（骨架），
-    // 临时区有封面就转正、没有就抽首帧，落盘后再刷新那一行。
-    MediaEntry product = entry;
-    product.web.reset();
-    if (const auto ingested = m_library.ingest(product, stagedFilePath, provenance, subtitleFiles)) {
-        queueThumbnailFor(*ingested);
-        ++m_pendingRuns[runId].ingested;
-    } else {
-        qWarning() << "产物没能入库:" << stagedFilePath;
+    auto &run = m_pendingRuns[artifact.runId];
+    auto &product = run.task->products[artifact.index];
+    if (!product.ready)
+        product.ready = path == product.original.path ? product.original : IngestFile::capture(path);
+
+    // 成品与入库落点必须先落盘，之后才允许移动文件。库不可写时仍记住已完成转换。
+    const bool prepared = m_library.prepareIngest(product);
+    if (saveQueue() && prepared) {
+        if (const auto ingested = m_library.ingest(product)) {
+            if (path != product.original.path && product.original.matches(product.original.path))
+                QFile::remove(product.original.path);
+            ++run.ingested;
+            queueThumbnailFor(*ingested);
+        }
     }
+    finishArtifact(artifact.runId);
+}
+
+void ApplicationService::finishArtifact(int runId)
+{
     if (--m_pendingRuns[runId].pending == 0)
         finalizeRun(runId);
 }
@@ -774,11 +792,10 @@ void ApplicationService::finalizeRun(int runId)
     PendingRun run = m_pendingRuns.take(runId);
     const bool succeeded = run.ingested > 0;
     if (run.ingested < run.total) {
-        const QString reason = succeeded
-            ? QStringLiteral("%1 个文件未能入库。重试会重新提交整批，请先核对已入库的文件。")
-                  .arg(run.total - run.ingested)
-            : QStringLiteral("%1 个文件未能入库。请检查保存目录权限和剩余空间。").arg(run.total);
+        const QString reason = tr("%1 个文件未能入库。请核对原件、成品、字幕和库目录权限，再重试本地处理。")
+                                   .arg(run.total - run.ingested);
         if (run.task) {
+            run.task->state = QueueState::Failed;
             run.task->failure = reason;
             m_failed.append(*run.task);
             saveQueue();
@@ -1010,13 +1027,24 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
     QList<DownloadRequest> accepted;
     for (const DownloadRequest &request : requests) {
         const QString key = dedupeKey(request.entry);
-        if (busy.contains(key) || added.contains(key) || request.entry.missingSource())
+        if (busy.contains(key) || added.contains(key))
             continue;
         const auto failed = std::ranges::find_if(std::as_const(m_failed), [&](const QueueRecord &record) {
             return dedupeKey(record.request.entry) == key;
         });
         if (failed != m_failed.cend() && (failed->request.options->confirmDirect
                                          || failed->request.options->submissionUncertain))
+            continue;
+        if (failed != m_failed.cend() && !failed->products.isEmpty()) {
+            auto retry = failed->request;
+            ++retry.options->retries;
+            m_queued.append({adapterWithId(*retry.backend), retry.entry, *retry.options, true,
+                             failed->downloadedBytes, failed->totalBytes, false, {}, {}, failed->products});
+            accepted.append(retry);
+            added.insert(key);
+            continue;
+        }
+        if (request.entry.missingSource() || (request.options && request.options->localProcessing))
             continue;
         const auto &web = request.entry.web;
         if (web && !request.options && m_library.contains(request.entry.platform, request.entry.contentId))
@@ -1110,7 +1138,10 @@ void ApplicationService::forgetFailedTasks(const QList<MediaEntry> &entries)
         const auto key = dedupeKey(entry);
         if (busy.contains(key))
             continue;
-        discardProgress(entry);
+        if (std::ranges::none_of(m_failed, [&](const auto &task) {
+                return !task.products.isEmpty() && dedupeKey(task.request.entry) == key;
+            }))
+            discardProgress(entry);
         m_failed.removeIf([&](const QueueRecord &task) { return dedupeKey(task.request.entry) == key; });
         if (m_submittedKeys.remove(key))
             changed |= dropResolvedEntry(entry.platform, entry.contentId);
@@ -1167,7 +1198,7 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
     if (!media.validSource())
         return false;
     const auto update = [&](MediaEntry &entry, const TaskOptions &options) {
-        if (!entry.web || entry.web->discovered != media.discovered)
+        if (options.localProcessing || !entry.web || entry.web->discovered != media.discovered)
             return false;
         media.audioLanguage = entry.web->audioLanguage;
         media.tier = options.tier;
@@ -1248,7 +1279,8 @@ bool ApplicationService::confirmDirectDownload(const QString &key, BackendId bac
 bool ApplicationService::resumeDownload(const QString &platform, const QString &contentId)
 {
     const auto task = peekAttempt(m_paused, platform, contentId);
-    if (task == m_paused.end() || task->options.confirmDirect || task->entry.missingSource())
+    if (task == m_paused.end() || task->options.confirmDirect
+        || (task->products.isEmpty() && task->entry.missingSource()))
         return false;
 
     // 恢复 = 重新入队等名额（定案 7，照下载派发）：不立即起进程，承诺随尝试原样继承。
@@ -1280,10 +1312,13 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         stopped = takeAttempt(m_paused, platform, contentId);
     if (!stopped)
         return false;
-    if (stopped->started)
-        stopped->adapter->cancelDownload(platform, contentId, true);
-    else
-        discardProgress(stopped->entry);
+    // 本地处理任务可能只剩唯一副本，不调用后端清理。
+    if (stopped->products.isEmpty()) {
+        if (stopped->started)
+            stopped->adapter->cancelDownload(platform, contentId, true);
+        else
+            discardProgress(stopped->entry);
+    }
     saveQueue();
     emit downloadCancelled(platform, contentId);
     emit activeDownloadsChanged();
@@ -1402,6 +1437,10 @@ void ApplicationService::pumpQueue()
     QScopedValueRollback<bool> pumping(m_pumping, true);
     while (m_running.size() < m_maxConcurrentDownloads && !m_queued.isEmpty()) {
         Attempt next = m_queued.takeFirst();
+        if (!next.products.isEmpty()) {
+            processProducts(next.record(QueueState::Running), true);
+            continue;
+        }
         next.started = true;
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。

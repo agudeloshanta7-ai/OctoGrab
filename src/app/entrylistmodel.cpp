@@ -299,10 +299,10 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
         const auto &task = *row.task;
         const auto &options = *task.options;
         return QVariantMap{{"parameters", taskParameters(task)},
-                           {"missingSource", task.entry.missingSource()},
+                           {"missingSource", task.missingSource()},
                            {"confirmDirect", options.confirmDirect},
                            {"submissionUncertain", options.submissionUncertain},
-                           {"web", task.entry.web.has_value()},
+                           {"web", !options.localProcessing && task.entry.web.has_value()},
                            {"failure", row.failureReason},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
@@ -405,7 +405,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case BackendChoiceIndexRole:
         return row.routeIndex;
     case FailureReasonRole:
-        if (row.task && row.task->entry.web && row.task->entry.missingSource())
+        if (row.task && row.task->entry.web && row.task->missingSource())
             return row.task->entry.web->discovered
                 ? tr("网页会话已结束。请回到来源页重新播放并确认视频。")
                 : tr("未保留临时地址。请重新提供 M3U8 地址。");
@@ -1017,7 +1017,7 @@ EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAct
         if (state == stateConverting || state == stateWaitingConvert)
             return Eligibility::Converting;
     } else if (action == QueueAction::Resume ? state == statePaused : state == stateFailed) {
-        if (action != QueueAction::Remove && row.task && row.task->entry.missingSource())
+        if (action != QueueAction::Remove && row.task && row.task->missingSource())
             return Eligibility::MissingSource;
         if (action != QueueAction::Remove && row.task && row.task->options
             && row.task->options->submissionUncertain)
@@ -1256,7 +1256,8 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
 QVariantMap EntryListModel::webRecoveryInfo(const QString &key) const
 {
     for (const auto &row : m_rows) {
-        if (!row.task || !row.task->entry.web || dedupeKey(row.task->entry) != key)
+        if (!row.task || !row.task->entry.web || (row.task->options && row.task->options->localProcessing)
+            || dedupeKey(row.task->entry) != key)
             continue;
         const auto &entry = row.task->entry;
         return {{"title", entry.title}, {"domain", entry.platform},
@@ -1299,9 +1300,9 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         auto &row = m_rows[index];
         row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
-        if (entry.missingSource() && task.request.options && task.request.options->confirmDirect)
+        if (task.request.missingSource() && task.request.options && task.request.options->confirmDirect)
             row.failureReason = tr("未保留临时地址。请重新粘贴原直投链接，或放弃此项后重新添加。");
-        else if (entry.missingSource() && !entry.web)
+        else if (task.request.missingSource() && !entry.web)
             row.failureReason = tr("请重新粘贴来源链接。") + task.failure;
         if (task.started)
             row.runningBackend = displayedProvenance(row);

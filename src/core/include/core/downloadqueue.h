@@ -1,6 +1,7 @@
 #pragma once
 
 #include <core/routedentry.h>
+#include <core/medialibrary.h>
 #include <core/dtkoutput.h>
 
 namespace octograb {
@@ -19,6 +20,7 @@ struct QueueRecord {
     bool started = false;
     QString stagingToken;
     std::optional<dtk::RemoteDownload> remote;
+    QList<IngestProduct> products;
 };
 
 struct QueueLoad {
@@ -27,7 +29,7 @@ struct QueueLoad {
     bool writable = true;
 };
 
-QueueLoad readQueue(const QString &path);
+QueueLoad readQueue(const QString &path, const QString &stagingRoot = {});
 bool writeQueue(const QString &path, const QList<QueueRecord> &tasks);
 
 } // namespace octograb

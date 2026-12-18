@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include <QDir>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -14,6 +15,31 @@
 #include <core/backendid.h>
 
 namespace octograb {
+
+IngestFile IngestFile::capture(const QString &path)
+{
+    QFile file(path);
+    const QFileInfo info(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!info.isFile() || info.isSymLink() || info.size() <= 0
+        || !file.open(QIODevice::ReadOnly) || !hash.addData(&file)
+        || file.error() != QFile::NoError || file.pos() != info.size())
+        return {path, {}};
+    return {path, hash.result()};
+}
+
+bool IngestFile::matches(const QString &location) const
+{
+    return !sha256.isEmpty() && capture(location).sha256 == sha256;
+}
+
+QStringList IngestProduct::subtitlePaths() const
+{
+    QStringList paths;
+    for (const auto &subtitle : subtitles)
+        paths.append(subtitle.path);
+    return paths;
+}
 
 QString libraryThumbnailPath(const QString &libraryPath)
 {
@@ -149,6 +175,8 @@ bool moveFile(const QString &from, const QString &to)
     return QFile::remove(from);
 }
 
+} // namespace
+
 // sidecar 的键形状（v0.3 票 07 起写 sidecar 与导出清单共用）：缺的字段整段省略，
 // 不写 null——读回来的时候「没有这个键」就是「后端没报」。
 QJsonObject sidecarObjectFor(const MediaEntry &entry,
@@ -199,6 +227,8 @@ QJsonObject sidecarObjectFor(const MediaEntry &entry,
 
     return sidecar;
 }
+
+namespace {
 
 bool writeSidecar(const QString &sidecarPath,
                   const MediaEntry &entry,
@@ -385,75 +415,138 @@ void MediaLibrary::rebuild()
     m_entries = std::move(rebuilt);
 }
 
+namespace {
+
+QString destinationFor(const QDir &library, const IngestProduct &product)
+{
+    const QString tail = product.copyNumber == 1 ? QString() : QStringLiteral(" (%1)").arg(product.copyNumber);
+    const QString stem = libraryBaseName(product.entry, tail.size()) + tail;
+    return library.absoluteFilePath(fileNameFor(stem, QFileInfo(product.ready->path).suffix()));
+}
+
+QByteArray pathHash(const QString &path)
+{
+    return QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256);
+}
+
+QString metadataPath(const QString &destination)
+{
+    const QFileInfo file(destination);
+    return file.dir().filePath(fileNameFor(file.completeBaseName(), kSidecarSuffix));
+}
+
+QString languageOf(const IngestFile &subtitle)
+{
+    return subtitleLanguageFromFileName(QFileInfo(subtitle.path).fileName());
+}
+
+} // namespace
+
+bool MediaLibrary::prepareIngest(IngestProduct &product) const
+{
+    if (m_libraryDirectory.isEmpty() || !product.ready || product.ready->sha256.isEmpty())
+        return false;
+    const QDir library(m_libraryDirectory);
+    if (!product.destinationHash.isEmpty())
+        return pathHash(destinationFor(library, product)) == product.destinationHash;
+    if (!library.mkpath("."))
+        return false;
+    // 不占用无主附件，也不把同一个内容 ID 的另一个版本认作本次结果。
+    for (;; ++product.copyNumber) {
+        const auto path = destinationFor(library, product);
+        if (QFileInfo::exists(path) || QFileInfo::exists(metadataPath(path))
+            || QFileInfo::exists(libraryThumbnailPath(path)))
+            continue;
+        if (std::ranges::any_of(product.subtitles, [&](const auto &s) {
+                return QFileInfo::exists(librarySubtitlePath(path, languageOf(s)));
+            }))
+            continue;
+        product.destinationHash = pathHash(path);
+        return true;
+    }
+}
+
 std::optional<MediaEntry> MediaLibrary::ingest(const MediaEntry &candidate,
                                                const QString &stagedFilePath,
                                                const Provenance &provenance,
                                                const QStringList &subtitleFiles)
 {
-    if (m_libraryDirectory.isEmpty() || !QFileInfo(stagedFilePath).isFile())
+    IngestProduct product{candidate, provenance, IngestFile::capture(stagedFilePath)};
+    product.ready = product.original;
+    for (const auto &path : subtitleFiles)
+        product.subtitles.append(IngestFile::capture(path));
+    return prepareIngest(product) ? ingest(product) : std::nullopt;
+}
+
+std::optional<MediaEntry> MediaLibrary::ingest(const IngestProduct &product)
+{
+    if (!product.ready)
         return std::nullopt;
-    QDir libraryDirectory(m_libraryDirectory);
-    if (!libraryDirectory.mkpath(QStringLiteral(".")))
+    const auto destination = destinationFor(QDir(m_libraryDirectory), product);
+    if (pathHash(destination) != product.destinationHash)
+        return std::nullopt;
+    const auto &media = *product.ready;
+    const auto sidecarPath = metadataPath(destination);
+    const auto fileName = QFileInfo(destination).fileName();
+    const bool moved = QFileInfo::exists(destination);
+    const bool committed = QFileInfo::exists(sidecarPath);
+    if (!media.matches(moved ? destination : media.path))
         return std::nullopt;
 
-    const QString suffix = QFileInfo(stagedFilePath).suffix();
-
-    // 同一条内容的无水印与带水印版本共存为两条条目，所以撞名是正常情况而不是错误：
-    // 顺延到第一个没被占用的主名。媒体文件与 sidecar 任一存在都算占用，否则会静默覆盖元数据。
-    const auto isOccupied = [&](const QString &stem) {
-        return libraryDirectory.exists(fileNameFor(stem, suffix))
-               || libraryDirectory.exists(fileNameFor(stem, kSidecarSuffix));
-    };
-    QString stem = libraryBaseName(candidate);
-    for (int counter = 2; isOccupied(stem); ++counter) {
-        const QString tail = QStringLiteral(" (%1)").arg(counter);
-        stem = libraryBaseName(candidate, tail.size()) + tail;
+    // 移动前核对全部文件。上次已复制的附件只校验，不覆盖。缺失时必须还有可核验的原件。
+    MediaEntry entry = product.entry;
+    entry.web.reset();
+    entry.subtitleLanguages.clear();
+    entry.libraryPath = destination;
+    entry.provenance = product.provenance;
+    for (const auto &subtitle : product.subtitles) {
+        const QString language = languageOf(subtitle);
+        const auto path = librarySubtitlePath(destination, language);
+        if (language.isEmpty() || entry.subtitleLanguages.contains(language, Qt::CaseInsensitive)
+            || !subtitle.matches(QFileInfo::exists(path) ? path : subtitle.path))
+            return std::nullopt;
+        entry.subtitleLanguages.append(language);
     }
 
-    const QString mediaFileName = fileNameFor(stem, suffix);
-    const QString destination = libraryDirectory.absoluteFilePath(mediaFileName);
-    if (!moveFile(stagedFilePath, destination))
-        return std::nullopt;
-
-    // 字幕附件（票 05）：临时区名是 <contentId>.<lang>.srt，语言取中段。搬不动只丢那一件
-    // ——字幕是附属品，不连坐媒体入库（照首帧图「尽力」先例）。
-    MediaEntry withSubtitles = candidate;
-    withSubtitles.subtitleLanguages.clear();
-    QStringList copiedSubtitles;
-    for (const QString &stagedSrt : subtitleFiles) {
-        const QString language = subtitleLanguageFromFileName(QFileInfo(stagedSrt).fileName());
-        if (language.isEmpty())
-            continue;
-        const QString srtDestination = libraryDirectory.absoluteFilePath(
-            fileNameFor(stem, language + QStringLiteral(".srt")));
-        if (QFile::copy(stagedSrt, srtDestination)) {
-            copiedSubtitles.append(stagedSrt);
-            withSubtitles.subtitleLanguages.append(language);
-        }
+    if (committed) {
+        QFile file(sidecarPath);
+        if (!moved || QFileInfo(file).isSymLink() || !file.open(QIODevice::ReadOnly))
+            return std::nullopt;
+        const auto metadata = QJsonDocument::fromJson(file.readAll()).object();
+        const auto existing = entryFromSidecarObject(metadata);
+        if (!existing || metadata[kKeyFileName] != fileName || dedupeKey(*existing) != dedupeKey(entry)
+            || existing->provenance != entry.provenance || existing->mediaType != entry.mediaType
+            || existing->subtitleLanguages != entry.subtitleLanguages)
+            return std::nullopt;
+        entry = *existing;
+        entry.libraryPath = destination;
     }
 
-    const QString sidecarPath =
-        libraryDirectory.absoluteFilePath(fileNameFor(stem, kSidecarSuffix));
-    if (!writeSidecar(sidecarPath, withSubtitles, provenance, mediaFileName)) {
-        // 尽量还原临时区。即使原路径已被占用，也保留目标位置的唯一副本。
-        if (!moveFile(destination, stagedFilePath))
-            qWarning() << "入库回滚失败，保留媒体文件:" << destination;
-        for (const QString &language : withSubtitles.subtitleLanguages)
-            QFile::remove(librarySubtitlePath(destination, language));
+    if (!moved && !moveFile(media.path, destination))
+        return std::nullopt;
+    for (const auto &subtitle : product.subtitles) {
+        const auto path = librarySubtitlePath(destination, languageOf(subtitle));
+        if (!QFileInfo::exists(path) && !QFile::copy(subtitle.path, path))
+            return std::nullopt;
+    }
+    if (!committed && !writeSidecar(sidecarPath, entry, product.provenance, fileName)) {
+        // 只回滚本次移动的媒体。不动已存在的文件，重试会再次核对两端。
+        if (!moved && !QFileInfo::exists(media.path))
+            moveFile(destination, media.path);
         return std::nullopt;
     }
-    for (const QString &source : copiedSubtitles)
-        QFile::remove(source);
 
-    MediaEntry ingested = withSubtitles;
-    ingested.provenance = provenance;
-    ingested.libraryPath = destination;
-    // 此刻通常还没有首帧图（抽帧在入库之后异步跑），但同主名 jpg 若在就照填。
-    discoverLocalThumbnail(ingested);
-    // 插在最前面：entries() 的顺序是最近入库在前，与 rebuild 扫描出来的顺序一致，
-    // 否则同一个库在重启前后会翻个个儿。
-    m_entries.prepend(ingested);
-    return ingested;
+    for (const auto &subtitle : product.subtitles) {
+        if (subtitle.matches(subtitle.path))
+            QFile::remove(subtitle.path);
+    }
+    discoverLocalThumbnail(entry);
+    const auto known = std::ranges::find(m_entries, destination, &MediaEntry::libraryPath);
+    if (known == m_entries.end())
+        m_entries.prepend(entry);
+    else
+        *known = entry;
+    return entry;
 }
 
 bool MediaLibrary::remove(const QString &libraryPath)

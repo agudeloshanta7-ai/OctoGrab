@@ -1,6 +1,8 @@
 #include <core/mediatranscoder.h>
 
 #include <QFile>
+#include <QDir>
+#include <QUuid>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -568,6 +570,12 @@ void MediaTranscoder::startProbe()
 
 void MediaTranscoder::startConvert()
 {
+    // ffmpeg 使用 -y。重启时另取新名，避免覆盖上次遗留的文件，同时保留微信补扫的排除约定。
+    if (m_current.keepInputUntilIngest) {
+        const QFileInfo input(m_current.inputPath);
+        m_outputPath = input.dir().filePath(QUuid::createUuid().toString(QUuid::Id128)
+            + "." + input.suffix() + ".conv." + QFileInfo(m_outputPath).suffix());
+    }
     emit progressed(m_current.platform, m_current.contentId, -1);
     m_process->setProgram(m_ffmpegPath);
     if (m_current.audioFormat) {
@@ -648,8 +656,9 @@ void MediaTranscoder::finishJob(bool succeeded)
     if (succeeded && mode == ConversionMode::Untouched) {
         emit finished(job.inputPath, job.inputPath, true);
     } else if (succeeded) {
-        // 转换成功：原产物删掉，临时区不留两份（产物已被转换产物取代）。
-        QFile::remove(job.inputPath);
+        // 可恢复任务由服务在入库提交后清理，避免发信号前退出丢失原件。
+        if (!job.keepInputUntilIngest)
+            QFile::remove(job.inputPath);
         emit finished(job.inputPath, output, true);
     } else {
         // 失败 / 超时 / 被杀：半成品不留，原文件还在，服务层拿它照常入库。

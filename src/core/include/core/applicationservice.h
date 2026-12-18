@@ -40,7 +40,7 @@ public:
     void addAdapter(BackendAdapter *adapter);
 
     // 适配器与当前连接设置就绪后调用一次。先让界面接手，再按启动偏好继续。
-    QList<QueueRecord> restoreQueue(const QString &path);
+    QList<QueueRecord> restoreQueue(const QString &path, const QString &stagingRoot = {});
     RoutedEntry restoredEntry(const DownloadRequest &request) const;
     void continueRestoredDownloads();
 
@@ -242,6 +242,7 @@ private:
         bool awaitingConsent = false;
         QString stagingToken;
         std::optional<dtk::RemoteDownload> remote;
+        QList<IngestProduct> products;
 
         QueueRecord record(QueueState state, const QString &failure = {}) const;
     };
@@ -259,11 +260,8 @@ private:
     };
     // 一个在转换队列里的产物：认临时文件路径（唯一），收尾时拿它找回条目与 run。
     struct PendingArtifact {
-        MediaEntry entry;
-        Provenance provenance;
         int runId = 0;
-        // 字幕附件（v0.3 票 05）：转换期间住临时区，入库时随媒体搬走。
-        QStringList subtitleFiles;
+        qsizetype index = 0;
     };
 
     // 路由顺序：路由表选定的那个在前，其余能接这条链接的按注册顺序跟在后面。
@@ -312,23 +310,12 @@ private:
     // 入库接缝（票 22，ADR-0014）：三条后端路的产物都从这里进库。要转换的先进转换队列
     // （行显等待转换），转换收尾再入库；不要转换的（保持原样/音频/ffmpeg 缺失）直接入库。
     int newRun(const QString &platform, const QString &contentId, bool carrierRow, int total);
-    void beginIngest(const MediaEntry &entry,
-                     const QString &stagedFilePath,
-                     const Provenance &provenance,
-                     int runId,
-                     const TaskOptions &options,
-                     const QStringList &subtitleFiles = {});
+    void processProducts(QueueRecord task, bool restoring = false);
+    void beginIngest(PendingArtifact artifact);
     // 进转换队列的统一接缝（票 22/06）：记账 + 排队通知（含直投载体行镜像）+ 入队。
-    void queueConversion(const ConversionJob &job,
-                         const MediaEntry &entry,
-                         const Provenance &provenance,
-                         int runId,
-                         const QStringList &subtitleFiles);
-    void ingestArtifact(const MediaEntry &entry,
-                        const QString &stagedFilePath,
-                        const Provenance &provenance,
-                        int runId,
-                        const QStringList &subtitleFiles = {});
+    void queueConversion(ConversionJob job, PendingArtifact artifact);
+    void ingestArtifact(PendingArtifact artifact, const QString &path);
+    void finishArtifact(int runId);
     // 最后一条产物落定：载体行退役 + 已处理标记 + 通知，一次收尾只发一次（票 17 的时序原样继承）。
     void finalizeRun(int runId);
 

@@ -29,6 +29,30 @@ QString subtitleLanguageFromFileName(const QString &fileName);
 // 只认对象形状，不查媒体文件存在、不填 libraryPath / localThumbnailPath——那两件事归
 // 库重建的按文件外壳做，导入清单免查文件存在（它产出的是待下载行，不是库记录）。
 std::optional<MediaEntry> entryFromSidecarObject(const QJsonObject &sidecar);
+QJsonObject sidecarObjectFor(const MediaEntry &entry, const Provenance &provenance,
+                             const QString &mediaFileName);
+
+struct IngestFile {
+    QString path;
+    QByteArray sha256;
+
+    static IngestFile capture(const QString &path);
+    bool matches(const QString &location) const;
+};
+
+struct IngestProduct {
+    MediaEntry entry;
+    Provenance provenance;
+    IngestFile original;
+    QList<IngestFile> subtitles;
+    // 只有转换器已明确收尾（包括按原件入库）才有值。磁盘上同名文件不代表完成。
+    std::optional<IngestFile> ready;
+    // 先保存实际选定的撞名序号和路径摘要，再移动。换库或改名时不猜新落点。
+    int copyNumber = 1;
+    QByteArray destinationHash;
+
+    QStringList subtitlePaths() const;
+};
 
 // 媒体库。库目录是唯一物理事实来源，后端自己的输出目录一律视为临时区。
 // entries() 一律按最近入库在前。
@@ -58,10 +82,11 @@ public:
     // 三种情况都不报错、不猜测，库目录里的文件一律原样不动——重建只读不写。
     void rebuild();
 
-    // 把临时区里的产物移入库目录、按统一模板重命名、写同主名 sidecar，然后登记为条目。
-    // 移动或写 sidecar 失败时不登记，返回 std::nullopt（库目录里不留索引不到的孤儿文件）。
-    // subtitleFiles（v0.3 票 05）：临时区里的字幕附件，随媒体搬成同主名 .<lang>.srt，
-    // 语言清单写进 sidecar。单个附件搬不动只丢那一件（字幕是附属品，不连坐媒体入库）。
+    // 持久队列在这两步之间保存落点。重复执行时只认同一落点、媒体和整组字幕。
+    bool prepareIngest(IngestProduct &product) const;
+    std::optional<MediaEntry> ingest(const IngestProduct &product);
+
+    // 不带持久队列的单文件入口。
     std::optional<MediaEntry> ingest(const MediaEntry &candidate,
                                      const QString &stagedFilePath,
                                      const Provenance &provenance,

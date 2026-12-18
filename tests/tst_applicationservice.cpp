@@ -598,6 +598,283 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void localRecoveryRejectsFilesOutsideConfiguredStaging()
+    {
+        QTemporaryDir data;
+        const auto queue = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.filePath("old"));
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(queue);
+            QVERIFY(first.download(candidate(), {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+        }
+        ApplicationService next{MediaLibrary(library)};
+        next.addAdapter(&adapter);
+        QSignalSpy failed(&next, &ApplicationService::ingestFailed);
+        QCOMPARE(next.restoreQueue(queue, data.path() + "/current").size(), 1);
+        next.continueRestoredDownloads();
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(adapter.startedDownloads(), 1);
+        QVERIFY(next.library().entries().isEmpty());
+        QVERIFY(QFileInfo::exists(data.filePath("old/" + kContentId + ".mp4")));
+    }
+
+    void replacedProductAndConflictingMetadataArePreserved()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::DouyinDownloader, kDouyinHost, data.path());
+        const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
+        adapter.scriptProducts({douyinProduct("1001", "已入库"), douyinProduct("1002", "转换中")});
+        QString moved;
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            QVERIFY(first.download(carrier, {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+            QCOMPARE(converter.jobs.size(), 2);
+            converter.finishNext(false);
+            QCOMPARE(first.library().entries().size(), 1);
+            moved = first.library().entries().first().libraryPath;
+            patchSidecar(moved, [](auto &metadata) { metadata["contentId"] = "other"; });
+            QFile replacement(converter.jobs.first().inputPath);
+            QVERIFY(replacement.open(QIODevice::WriteOnly));
+            replacement.write("FAKE MEDIA BYTES");
+        }
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+        next.addAdapter(&adapter);
+        next.setFfmpegPath("fake");
+        QCOMPARE(next.restoreQueue(path).size(), 1);
+        QSignalSpy notice(&next, &ApplicationService::ingestFailed);
+        next.continueRestoredDownloads();
+        QCOMPARE(notice.size(), 1);
+        QVERIFY(notice.first().first().toString().startsWith("2 "));
+        QVERIFY(converter.jobs.isEmpty());
+        QCOMPARE(adapter.startedDownloads(), 1);
+        QVERIFY(next.library().contains(kDouyinPlatform, "other"));
+        QVERIFY(QFileInfo::exists(moved));
+        QFile replacement(data.filePath("1002.mp4"));
+        QVERIFY(replacement.open(QIODevice::ReadOnly));
+        QCOMPARE(replacement.readAll(), "FAKE MEDIA BYTES");
+        replacement.close();
+        next.forgetFailedTasks({carrier});
+        QVERIFY(replacement.exists());
+    }
+
+    void wechatRescanLeavesRestoredConversionForUserConsent()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        const auto staging = data.filePath("wechat");
+        const auto runtime = data.filePath("runtime");
+        const auto movie = QDir(staging).filePath("movie.mp4");
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.restoreQueue(path);
+            first.setFormatSelection({ContainerFormat::Mkv, VideoCodec::H265});
+            first.setFfmpegPath("fake");
+            WeChatAdapter wx({}, runtime, staging);
+            wx.setScanInterval(20);
+            first.addWeChatAdapter(&wx);
+            QFile file(movie);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("wechat movie");
+            file.close();
+            QTRY_COMPARE(converter.jobs.size(), 1);
+        }
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+        next.setFfmpegPath("fake");
+        WeChatAdapter wx({}, runtime, staging);
+        wx.setScanInterval(20);
+        next.addWeChatAdapter(&wx);
+        QSignalSpy found(&wx, &WeChatAdapter::artifactReady);
+        const auto tasks = next.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QTRY_COMPARE(found.size(), 1);
+        QVERIFY(next.library().entries().isEmpty());
+        QVERIFY(converter.jobs.isEmpty());
+        const auto &entry = tasks.first().request.entry;
+        QVERIFY(next.resumeDownload(entry.platform, entry.contentId));
+        QCOMPARE(converter.jobs.size(), 1);
+        QCOMPARE(converter.jobs.first().format.container, ContainerFormat::Mkv);
+        converter.finishNext(false);
+        QCOMPARE(next.library().entries().size(), 1);
+    }
+
+    void interruptedDirectRunReconcilesMovedAndCommittedProducts()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::DouyinDownloader, kDouyinHost, data.path());
+        const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
+        adapter.scriptProducts({douyinProduct("1001", "已提交"), douyinProduct("1002", "已移动"),
+                                douyinProduct("1003", "等待转换")});
+        adapter.scriptSubtitles({"en", "zh"});
+        QString moved;
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            QVERIFY(first.download(carrier, {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+            QCOMPARE(converter.jobs.size(), 3);
+            for (int i = 0; i < 2; ++i) {
+                QFile output(converter.jobs.first().inputPath + ".conv.mkv");
+                QVERIFY(output.open(QIODevice::WriteOnly));
+                output.write("finished");
+                output.close();
+                converter.finishNext(true, output.fileName());
+            }
+            QCOMPARE(first.library().entries().size(), 2);
+            moved = first.library().entries().first().libraryPath;
+            // 模拟第二条只移走了媒体和一个附件，第一条已提交但仍在本批队列里。
+            QVERIFY(QFile::remove(sidecarPathFor(moved)));
+            QVERIFY(QFile::rename(librarySubtitlePath(moved, "zh"), data.filePath("1002.zh.srt")));
+        }
+        for (int restart = 0; restart < 2; ++restart) {
+            FakeTranscoder converter;
+            ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+            next.addAdapter(&adapter);
+            next.setFfmpegPath("fake");
+            const auto tasks = next.restoreQueue(path);
+            QCOMPARE(tasks.size(), 1);
+            QVERIFY(!tasks.first().request.options->confirmDirect);
+            QSignalSpy retired(&next, &ApplicationService::resolvedEntryRetired);
+            next.continueRestoredDownloads();
+            QCOMPARE(adapter.startedDownloads(), 1);
+            QCOMPARE(next.library().entries().size(), 2);
+            QCOMPARE(converter.jobs.size(), 1);
+            QCOMPARE(converter.jobs.first().contentId, "1003");
+            QVERIFY(QFileInfo::exists(sidecarPathFor(moved)));
+            QVERIFY(QFileInfo::exists(librarySubtitlePath(moved, "zh")));
+            QVERIFY(QFileInfo::exists(librarySubtitlePath(moved, "en")));
+            QCOMPARE(retired.size(), 0);
+            if (restart == 1) {
+                converter.finishNext(false);
+                QCOMPARE(retired.size(), 1);
+            }
+        }
+        ApplicationService done{MediaLibrary(library)};
+        QVERIFY(done.restoreQueue(path).isEmpty());
+        QCOMPARE(done.library().entries().size(), 3);
+        QCOMPARE(QDir(library).entryList({"*.json"}, QDir::Files).size(), 3);
+        QCOMPARE(QDir(library).entryList({"*.mkv"}, QDir::Files).size(), 2);
+    }
+
+    void retryAfterBlockedIngestUsesVerifiedOutputAndSubtitles()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        adapter.scriptSubtitles({"en"});
+        QFile blocker(library);
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            QVERIFY(first.download(candidate(), {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+            QCOMPARE(converter.jobs.size(), 1);
+            QFile output(converter.jobs.first().inputPath + ".conv.mkv");
+            QVERIFY(output.open(QIODevice::WriteOnly));
+            output.write("complete movie");
+            output.close();
+            converter.finishNext(true, output.fileName());
+            QVERIFY(first.library().entries().isEmpty());
+        }
+        QVERIFY(blocker.remove());
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+        next.addAdapter(&adapter);
+        next.setFfmpegPath("fake");
+        const auto restored = next.restoreQueue(path);
+        QCOMPARE(restored.size(), 1);
+        QCOMPARE(restored.first().state, QueueState::Failed);
+        next.continueRestoredDownloads();
+        QVERIFY(next.library().entries().isEmpty());
+        QCOMPARE(next.downloadBatch({restored.first().request}, {}).size(), 1);
+        QCOMPARE(adapter.startedDownloads(), 1);
+        QVERIFY(converter.jobs.isEmpty());
+        QCOMPARE(next.library().entries().size(), 1);
+        const auto item = next.library().entries().first();
+        QFile movie(item.libraryPath);
+        QVERIFY(movie.open(QIODevice::ReadOnly));
+        QCOMPARE(movie.readAll(), "complete movie");
+        QFile subtitle(librarySubtitlePath(item.libraryPath, "en"));
+        QVERIFY(subtitle.open(QIODevice::ReadOnly));
+        QCOMPARE(subtitle.readAll(), "fake srt bytes");
+        QCOMPARE(item.subtitleLanguages, QStringList{"en"});
+    }
+
+    void interruptedConversionsRestartFromOriginalsWithoutDownloading()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        const FormatSelection format{ContainerFormat::Mkv, VideoCodec::H265};
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        QStringList inputs;
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            const auto second = candidate("第二条", {}, "b", kOtherYouTubeUrl);
+            QCOMPARE(first.downloadBatch(requestsFor({candidate(), second}), {}, format).size(), 2);
+            QCOMPARE(converter.jobs.size(), 2);
+            for (const auto &job : converter.jobs)
+                inputs.append(job.inputPath);
+            emit converter.progressed(kPlatform, kContentId, 50);
+            QFile partial(inputs.first() + ".conv.mkv");
+            QVERIFY(partial.open(QIODevice::WriteOnly));
+            partial.write("half");
+        }
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+        next.addAdapter(&adapter);
+        next.setFfmpegPath("fake");
+        QCOMPARE(next.restoreQueue(path).size(), 2);
+        QVERIFY(converter.jobs.isEmpty());
+        next.continueRestoredDownloads();
+        QCOMPARE(adapter.startedDownloads(), 2);
+        QCOMPARE(converter.jobs.size(), 2);
+        QVERIFY(next.library().entries().isEmpty());
+        for (const auto &job : std::as_const(converter.jobs)) {
+            QVERIFY(inputs.removeOne(job.inputPath));
+            QVERIFY(QFileInfo::exists(job.inputPath));
+            QCOMPARE(job.format, format);
+        }
+        QSignalSpy notices(&next, &ApplicationService::conversionFailed);
+        converter.finishNext(false);
+        converter.finishNext(false);
+        QCOMPARE(notices.size(), 2);
+        QCOMPARE(next.library().entries().size(), 2);
+        for (const auto &entry : next.library().entries()) {
+            QFile media(entry.libraryPath);
+            QVERIFY(media.open(QIODevice::ReadOnly));
+            QCOMPARE(media.readAll(), "fake media bytes");
+        }
+        ApplicationService done{MediaLibrary(library)};
+        QVERIFY(done.restoreQueue(path).isEmpty());
+    }
+
     void pastedDirectSourceOnlyUnlocksConfirmationForTheMatchingTask()
     {
         QTemporaryDir dir;

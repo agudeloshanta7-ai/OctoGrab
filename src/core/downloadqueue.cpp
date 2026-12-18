@@ -144,6 +144,68 @@ QString checksum(const QJsonObject &row)
         QJsonDocument(row).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
 }
 
+QJsonObject encodeFile(const IngestFile &file)
+{
+    const auto path = QDir(QDir::tempPath()).relativeFilePath(file.path);
+    if (path.startsWith("../") || QDir::isAbsolutePath(path) || safeFailureReason(path) != path)
+        return {};
+    return {{"file", path}, {"digest", QString::fromLatin1(file.sha256.toHex())}};
+}
+
+IngestFile decodeFile(const QJsonValue &value, const QDir &staging)
+{
+    const auto obj = value.toObject();
+    const auto path = obj["file"].toString();
+    if (path.isEmpty() || QDir::isAbsolutePath(path) || path.contains(':') || path.contains('\\')
+        || path.split('/').contains("..") || QDir::cleanPath(path) != path)
+        return {};
+    const QString absolute = QDir(QDir::tempPath()).filePath(path);
+    const auto relative = staging.relativeFilePath(absolute);
+    if (relative.startsWith("../") || QDir::isAbsolutePath(relative))
+        return {};
+    QString parent = staging.absolutePath();
+    if (QFileInfo(parent).isJunction() || QFileInfo(parent).isSymLink())
+        return {};
+    for (const auto &part : relative.split('/')) {
+        parent += "/" + part;
+        const QFileInfo info(parent);
+        if (part.endsWith('.') || part.endsWith(' ') || info.isSymLink() || info.isJunction())
+            return {};
+    }
+    const auto digest = QByteArray::fromHex(obj["digest"].toString().toLatin1());
+    return {absolute, digest.size() == 32 ? digest : QByteArray{}};
+}
+
+QJsonArray encodeProducts(const QList<IngestProduct> &products)
+{
+    QJsonArray result;
+    for (const auto &product : products) {
+        auto entry = product.entry;
+        entry.sourceUrl = QUrl(safeTaskSource(entry));
+        entry.thumbnailUrl.clear();
+        entry.title = safeFailureReason(entry.title);
+        entry.author = safeFailureReason(entry.author);
+        if (entry.collection)
+            entry.collection->title = safeFailureReason(entry.collection->title);
+        QJsonArray subtitles;
+        for (const auto &subtitle : product.subtitles)
+            subtitles.append(encodeFile(subtitle));
+        QJsonObject item{{"original", encodeFile(product.original)}, {"subtitles", subtitles}};
+        if (product.ready)
+            item.insert("ready", encodeFile(*product.ready));
+        if (!product.destinationHash.isEmpty()) {
+            item.insert("destination", QString::fromLatin1(product.destinationHash.toHex()));
+            item.insert("copy", product.copyNumber);
+        }
+        if (validIdentity(entry))
+            item.insert("metadata", sidecarObjectFor(entry, product.provenance, "staged"));
+        if (entry.requestedAudioFormat)
+            item.insert("audio", audioFormatName(*entry.requestedAudioFormat));
+        result.append(item);
+    }
+    return result;
+}
+
 QJsonObject encode(const QueueRecord &task)
 {
     const auto &entry = task.request.entry;
@@ -170,6 +232,8 @@ QJsonObject encode(const QueueRecord &task)
     }
     if (entry.requestedAudioFormat)
         row.insert("audio", audioFormatName(*entry.requestedAudioFormat));
+    if (!task.products.isEmpty())
+        row.insert("products", encodeProducts(task.products));
     if (task.remote) {
         row.insert("downloadId", task.remote->id);
         row.insert("endpointHash", task.remote->endpointHash);
@@ -202,7 +266,7 @@ QJsonObject encode(const QueueRecord &task)
     return row;
 }
 
-std::optional<QueueRecord> decode(const QJsonObject &row)
+std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
 {
     const auto media = mediaTypeForName(row["media"].toString());
     const auto type = mediaTypeForName(row["type"].toString());
@@ -234,8 +298,12 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     }
     const auto backend = backendIdForName(row["backend"].toString());
     const bool direct = backend == BackendId::DouyinDownloader;
-    if (row["version"].toInt() != 1 || (backend != BackendId::YtDlp && !direct && backend != BackendId::Dtk)
-        || (backend != BackendId::YtDlp && (entry.web || entry.platform != platforms::kDouyin))
+    const bool wechat = backend == BackendId::WxChannelsDownload;
+    if (row["version"].toInt() != 1 || (backend != BackendId::YtDlp && !direct && backend != BackendId::Dtk && !wechat)
+        || (backend != BackendId::YtDlp && entry.web)
+        || ((direct || backend == BackendId::Dtk) && entry.platform != platforms::kDouyin)
+        || (wechat && (entry.platform != platforms::kWeChatChannels || !entry.sourceUrl.isEmpty()))
+        || ((wechat || row.contains("products")) && row["products"].toArray().isEmpty())
         || !media || !type || !quality || !container || !codec || !created.isValid()
         || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
         || (row.contains("audio") && !audio) || !validIdentity(entry)
@@ -270,7 +338,29 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
     }
     QueueRecord task{request, state.value(), row["bytes"].toInteger()};
     task.failure = safeFailureReason(row["failure"].toString());
-    if (entry.missingSource() && task.state != QueueState::Paused)
+    for (const auto &value : row["products"].toArray()) {
+        const auto item = value.toObject();
+        auto product = entryFromSidecarObject(item["metadata"].toObject());
+        if (!product || !validIdentity(*product))
+            return std::nullopt;
+        product->requestedAudioFormat = audioFormatForName(item["audio"].toString());
+        IngestProduct local{*product, *product->provenance, decodeFile(item["original"], staging)};
+        if (item.contains("ready"))
+            local.ready = decodeFile(item["ready"], staging);
+        if (item.contains("destination")) {
+            local.destinationHash = QByteArray::fromHex(item["destination"].toString().toLatin1());
+            local.copyNumber = item["copy"].toInt();
+            if (!local.ready || local.copyNumber < 1 || local.destinationHash.size() != 32)
+                return std::nullopt;
+        }
+        for (const auto &file : item["subtitles"].toArray())
+            local.subtitles.append(decodeFile(file, staging));
+        task.products.append(local);
+    }
+    if (!task.products.isEmpty()) {
+        task.request.options->localProcessing = true;
+        task.request.options->confirmDirect = false;
+    } else if (entry.missingSource() && task.state != QueueState::Paused)
         task.state = QueueState::Failed;
     task.started = row["started"].toBool();
     if (row.contains("downloadId") || row.contains("endpointHash")) {
@@ -278,7 +368,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
         if (backend != BackendId::Dtk || !task.remote->valid())
             return std::nullopt;
     }
-    if (backend == BackendId::Dtk && task.started && !task.remote) {
+    if (backend == BackendId::Dtk && task.started && !task.remote && task.products.isEmpty()) {
         task.state = QueueState::Failed;
         task.request.options->submissionUncertain = true;
         task.failure = dtk::uncertainSubmissionReason();
@@ -291,8 +381,9 @@ std::optional<QueueRecord> decode(const QJsonObject &row)
 
 } // namespace
 
-QueueLoad readQueue(const QString &path)
+QueueLoad readQueue(const QString &path, const QString &stagingRoot)
 {
+    const QDir staging(stagingRoot.isEmpty() ? QDir::tempPath() : stagingRoot);
     QFile file(path);
     QueueLoad result;
     if (!file.exists())
@@ -306,7 +397,7 @@ QueueLoad readQueue(const QString &path)
             return {result.tasks, true, false};
         auto row = QJsonDocument::fromJson(line).object();
         const auto expected = row.take("sha256").toString();
-        auto task = expected == checksum(row) ? decode(row) : std::nullopt;
+        auto task = expected == checksum(row) ? decode(row, staging) : std::nullopt;
         if (!task || seen.contains(dedupeKey(task->request.entry))) {
             result.damaged = true;
             continue;

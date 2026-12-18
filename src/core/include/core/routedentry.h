@@ -71,6 +71,7 @@ struct TaskOptions {
     BackendId backend = BackendId::YtDlp;
     bool confirmDirect = false; // 仅本次找回的直投需逐条确认，重新启动时重新判断。
     bool submissionUncertain = false;
+    bool localProcessing = false; // 已收到产物，后续只核对本地文件，不再访问来源。
 };
 
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。
@@ -88,6 +89,8 @@ struct DownloadRequest {
     std::optional<BackendId> backend;
     // 收下后 backend 是实际选定的首选后端。再次提交这份请求即按原参数重试。
     std::optional<TaskOptions> options;
+
+    bool missingSource() const { return !(options && options->localProcessing) && entry.missingSource(); }
 };
 
 // Smart Mode 直下的入队判定（票 16，ADR-0009；v0.3 票 03 修订：合集不再豁免）。

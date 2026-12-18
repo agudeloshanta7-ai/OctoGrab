@@ -26,6 +26,7 @@ struct ConversionJob {
     // 音频输出格式（v0.3 票 06）：engaged = 这是一条音频转换任务（-vn + 音频编码器），
     // 视频格式与字幕都不参与。nullopt = 视频任务（既有路）。音频 Keep 不进队列。
     std::optional<AudioFormat> audioFormat;
+    bool keepInputUntilIngest = false;
 };
 
 // 转换方式：源已符合 → 不动；仅封装不符 → 流复制转封装；编码不符 → 真转码。

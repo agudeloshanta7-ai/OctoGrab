@@ -35,6 +35,7 @@ private slots:
     void timeoutKillsJobAndQueueContinues();
     void failureRemovesHalfProductKeepsOriginal();
     void successReplacesOriginalAndReportsProgress();
+    void restartedConversionLeavesUnverifiedOutputAlone();
     void untouchedNeverStartsFfmpeg();
     void probedContainerBeatsFileSuffix();
     void remuxReportsProgressToo();
@@ -371,6 +372,28 @@ void TstMediaTranscoder::failureRemovesHalfProductKeepsOriginal()
     QCOMPARE(finished.at(0).at(1).toString(), input);
     QVERIFY(QFileInfo::exists(input));
     QVERIFY(!QFileInfo::exists(input + QStringLiteral(".conv.mp4")));
+}
+
+void TstMediaTranscoder::restartedConversionLeavesUnverifiedOutputAlone()
+{
+    FakeBin bin;
+    qputenv("OCTOGRAB_FAKEFFMPEG_MODE", "copy");
+    setProbeJson(probeJson("h264", "mp4"));
+    const auto input = bin.plant("source.mp4");
+    const auto previous = bin.plant("source.mp4.conv.mp4");
+    MediaTranscoder transcoder;
+    QVERIFY(transcoder.setFfmpegPath(bin.ffmpegPath()));
+    QSignalSpy finished(&transcoder, &MediaTranscoder::finished);
+    auto restart = job(input, {ContainerFormat::Mp4, VideoCodec::H265});
+    restart.keepInputUntilIngest = true;
+    transcoder.enqueue(restart);
+    QTRY_COMPARE(finished.size(), 1);
+    QVERIFY(finished.first().at(2).toBool());
+    const auto output = finished.first().at(1).toString();
+    QVERIFY(output != previous);
+    QVERIFY(QFileInfo::exists(output));
+    QVERIFY(QFileInfo::exists(previous));
+    QVERIFY(QFileInfo::exists(input));
 }
 
 void TstMediaTranscoder::successReplacesOriginalAndReportsProgress()

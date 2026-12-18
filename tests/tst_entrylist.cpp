@@ -132,6 +132,40 @@ class TstEntryList : public QObject
     Q_OBJECT
 
 private slots:
+    void retryLocalIngestDoesNotRequireExpiredWebSession()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::YtDlp, "www.youtube.com", data.path());
+        auto page = entry("page", "本地成品");
+        auto &web = page.web.emplace();
+        web.page = page.sourceUrl;
+        web.url = QUrl("https://cdn.test/file.mp4?token=secret");
+        {
+            QFile blocker(library);
+            QVERIFY(blocker.open(QIODevice::WriteOnly));
+            ApplicationService first{MediaLibrary(library)};
+            first.addAdapter(&adapter);
+            first.restoreQueue(path);
+            QVERIFY(first.download(page, {}));
+            QVERIFY(blocker.remove());
+        }
+        ApplicationService service{MediaLibrary(library)};
+        const auto tasks = service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        EntryListModel model;
+        model.sync({service.restoredEntry(tasks.first().request)}, {});
+        model.restoreTasks(tasks);
+        QCOMPARE(model.queuePlan("retry").targets.size(), 1);
+        QVERIFY(model.webRecoveryInfo(dedupeKey(page)).isEmpty());
+        QVERIFY(roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("入库"));
+        QVERIFY(!roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap()["missingSource"].toBool());
+        QCOMPARE(service.downloadBatch({model.queuePlan("retry").targets.first().request}, {}).size(), 1);
+        QCOMPARE(service.library().entries().size(), 1);
+        QCOMPARE(adapter.startedDownloads(), 1);
+    }
+
     void groupedPreviewSelectsEpisodesAndCountsDirectTasksSeparately();
     void appendKeepsFilteredSelectionAndRetryTarget();
     void groupedPreviewDistinguishesSourcesAndExistingDownloads();

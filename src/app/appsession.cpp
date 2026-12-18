@@ -471,7 +471,7 @@ AppSession::AppSession(QObject *parent)
 
     // 先接回任务，再合并库中的同键旧版本，最后才允许同步应答的后端启动。
     const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
-    const auto restored = m_service.restoreQueue(data.filePath("queue.jsonl"));
+    const auto restored = m_service.restoreQueue(data.filePath("queue.jsonl"), stagingDirectory());
     if (!restored.isEmpty()) {
         for (const auto &task : restored)
             m_taken.append(m_service.restoredEntry(task.request));
