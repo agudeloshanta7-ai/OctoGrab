@@ -90,8 +90,7 @@ bool DtkAdapter::accepts(const QUrl &url) const
 
 bool DtkAdapter::fallsBackToGeneric() const
 {
-    // 不自动回退（票 23 定案⑦）：yt-dlp 对抖音必败账没变；跨语义回退 douyin-downloader
-    // 会把元数据行突然变载体行。手动覆盖与路由表仍是逃生门。
+    // 保留 dtk 的解析结果和失败原因。改用直投会丢失用户已选的作品范围（ADR-0015）。
     return false;
 }
 

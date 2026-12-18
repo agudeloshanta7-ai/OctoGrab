@@ -1920,8 +1920,7 @@ BackendAdapter *ApplicationService::genericFallback(BackendAdapter *failed, cons
     // 回退只有一个方向：专用 → 通用。反过来不叫回退，通用后端失败时没别的可退。
     if (failed->id() == kGenericBackend)
         return nullptr;
-    // 那个后端自己说不要回退就不要（票 17：抖音两个后端实测必败，回退只是白等一轮，
-    // 而穷尽之后的最终话术会是通用后端那句误导句）。这是后端的知识，不是服务层的一张平台表。
+    // 尊重适配器的回退策略，让抖音直投等任务保留原后端的具体失败原因。
     if (!failed->fallsBackToGeneric())
         return nullptr;
 

@@ -233,11 +233,9 @@ BackendCard makeDouyinCard(const DouyinEnvironment &douyin)
     card.backend = BackendId::DouyinDownloader;
     card.backendName = backendName(BackendId::DouyinDownloader);
     card.kindLabel = QStringLiteral("专用后端 · 自备目录");
-    // 直投预告（票 17，ADR-0010）。写在环境检测之前：这句话说的是这个后端接到的链接会怎么走，
-    // 与目录配没配好无关。浏览器窗口是应用外的可见事件，作者主页链接跑到一半弹出来一个窗口，
-    // 没预告过就会被当成出事了。
-    card.routeHint = QStringLiteral("抖音链接直投本后端解析下载：作者主页链接走浏览器兜底"
-                                    "（会弹一次浏览器窗口），单条视频可能取不到作品详情。");
+    // 目录尚未配置时也说明支持的链接类型，并提前告知可能出现的浏览器窗口。
+    card.routeHint = QStringLiteral("支持抖音单条视频下载和作者主页批量下载。请保持登录状态有效。"
+                                    "下载作者主页作品时，可能会打开浏览器进行验证。");
     card.versionText = douyin.upstreamVersion;
     card.pathText = douyin.directory;
     card.detailText = douyin.summary;

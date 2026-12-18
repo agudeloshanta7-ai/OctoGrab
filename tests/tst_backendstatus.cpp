@@ -336,6 +336,10 @@ void TstBackendStatus::douyinCardCarriesChecksCommandsAndLoginEntry()
     QVERIFY(card);
     QCOMPARE(card->versionText, QStringLiteral("2.0.0"));
     QCOMPARE(card->pathText, environment.directory);
+    QVERIFY(card->routeHint.contains(QStringLiteral("单条视频下载")));
+    QVERIFY(card->routeHint.contains(QStringLiteral("作者主页批量下载")));
+    QVERIFY(card->routeHint.contains(QStringLiteral("登录")));
+    QVERIFY(card->routeHint.contains(QStringLiteral("浏览器")));
     // 登录态在卡上有自己的一行，逐项列表里不再重复一条同样的结论。
     QCOMPARE(card->checks.size(), 2);
     QCOMPARE(card->setupCommands.size(), 2);

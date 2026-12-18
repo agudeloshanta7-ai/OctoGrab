@@ -95,9 +95,8 @@ struct BackendCard {
     // OctoGrab 既不提供也不假装提供（spec 故事 14）。空串 = 整行不出现，
     // 另外两个后端的档位就在工具条上，写一句"这里没有"是假话。
     QString tierHint;
-    // 这个后端接到的链接会怎么走（票 17，ADR-0010）。只有 douyin-downloader 有话说：抖音链接
-    // 直投它，作者主页链接会弹一次浏览器窗口——那是应用外的可见事件，值得一句预告而不是事后
-    // 解释。空串 = 整行不出现：另外两个后端的解析下载没有需要预告的分岔。
+    // 抖音后端的链接处理方式。douyin-downloader 提示直投和浏览器验证，dtk 提示解析后挑选。
+    // 其他后端留空，界面隐藏这一行。
     QString routeHint;
     // douyin 的逐项环境检测。别的后端没有这一层，列表为空时整段不显示。
     QVariantList checks;

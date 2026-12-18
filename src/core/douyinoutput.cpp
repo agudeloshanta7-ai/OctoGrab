@@ -221,23 +221,13 @@ static QString translateFailure(QStringView backendOutput, bool &loginRequired)
         return QStringLiteral("这条作品没有可用的下载地址。请确认作者允许下载。");
     if (backendOutput.contains(u"视频所有下载线路均失败") || backendOutput.contains(u"视频下载超过单条时限"))
         return QStringLiteral("视频文件下载失败。请检查网络连接后重试。");
-    // 2026-11-10 同一次真跑录的第二句：作者主页链接的作品列表第 1 页被门禁拒绝、浏览器回补
-    // 也没补到时展示层抛这句（base_strategy.py 的 page_failure_advice）。不复用上面单条链接
-    // 那句：这一次已经站在主页链接上，劝「换作者主页链接」等于指向用户原样站着的地方。真能
-    // 走通的动作是重试——首次回补常撞在验证墙上，窗口里完成验证后再试通常就过。
+    // 票 17 实测的主页列表错误。浏览器验证只针对这次主页请求，单条作品的详情错误另行处理。
     if (backendOutput.contains(u"当前运行方式不支持该内容"))
         return QStringLiteral("未能获取抖音作品列表。若浏览器提示验证，请完成验证后重试。");
     if (backendOutput.contains(u"抖音日常作品没有取到详情"))
         return QStringLiteral("未能获取抖音日常作品。请确认作品仍在有效期内且对你可见。");
-    // 单条视频链接的 aweme/detail 自 2026-09-14 起被 ArgusSecurityPlugin 门禁，而签名组件
-    // page_bridge 只存在于上游桌面版、CLI 恒为 None，被门禁后落回 aiohttp 恒 403
-    //（2026-10-29 实测：换 cookie、把 cookie 转成 Netscape 喂 yt-dlp 都一样）。
-    //
-    // 所以原写的那两条出路都不成立，话术照实测重写（票 17，ADR-0010）：「稍后再试」没有期限
-    //（门禁是平台侧常驻且在扩张的事实），「改用 yt-dlp」是同一条同样 403。唯一实测能成的链接
-    // 形状是作者主页链接——上游的浏览器兜底只接在那里（2026-10-29 实测 18/18 全成）。
-    // 上述为票 17 当时的实测范围。新版详情失败还可能是删除或不可见，不能据此断言
-    // 两个后端均被拦截，也不建议为单条失败改投整个作者主页。
+    // 未返回详情也可能是作品已删除或不可见。只有同时出现 Cookie 告警才补充登录指引，
+    // 避免把单条下载扩大为整个作者主页的批量下载（ADR-0010）。
     if (backendOutput.contains(u"抖音未返回作品详情")) {
         if (backendOutput.contains(u"Cookies may be invalid or incomplete"))
             return login(loginIncomplete);

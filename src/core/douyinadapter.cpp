@@ -122,9 +122,7 @@ bool DouyinAdapter::resolvesToUrlOnly() const
 
 bool DouyinAdapter::fallsBackToGeneric() const
 {
-    // 抖音不跑自动回退（票 17，ADR-0010）：两个后端对它实测必败，回退只是白等一轮，
-    // 而穷尽之后的最终话术会是 yt-dlp 那句误导句。手动覆盖与路由表仍可选 yt-dlp——
-    // 那是「覆盖」，是逃生门，也是平台门禁松动时的恢复口。
+    // 保留直投失败的具体原因，避免被 yt-dlp 的错误覆盖。用户仍可手动选择后端（ADR-0010）。
     return false;
 }
 
@@ -151,9 +149,7 @@ TierSupport DouyinAdapter::supportsQuality(QualityTier quality) const
 
 void DouyinAdapter::resolve(const QUrl &url, quint64 requestId)
 {
-    // 直投（票 17，ADR-0010）：上游的 CLI 一跑就是下载、没有「只取元数据」那一步，
-    // 而 yt-dlp 对抖音恒被门禁与登录态挡住——两步里的第一步没有任何后端能承担。
-    // 所以这里的「解析」不发任何请求，只合成一条 URL-only 载体行就收尾。
+    // 直投只创建 URL-only 行。等到下载时才运行上游 CLI，避免在预览阶段就下载作品（ADR-0010）。
     //
     // 同步发是安全的：服务层在调用之前就把「有一次解析在飞」立起来了，
     // 而且它明写着两个通知必须排在 adapter->resolve() 之前，正是为了这条路。

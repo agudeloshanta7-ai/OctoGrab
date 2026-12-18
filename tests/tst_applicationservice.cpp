@@ -3494,8 +3494,7 @@ void TstApplicationService::douyinRouteTableOverrideBringsTheMetadataResolveBack
              QStringLiteral("通用后端解析的版本"));
 }
 
-// 抖音不跑自动回退（票 17，ADR-0010）：失败就报 douyin-downloader 自己的翻译。
-// 两个后端对它实测必败，回退只是白等一轮，而穷尽之后的最终话术会是 yt-dlp 那句误导句。
+// 抖音直投失败时保留专用后端的原因，不让通用后端的错误覆盖它（ADR-0010）。
 void TstApplicationService::douyinFailureDoesNotFallBackToTheGenericBackend()
 {
     DirectInjectSeam seam;

@@ -249,11 +249,7 @@ void TstDouyinAdapter::userInfoFailureFromARealRunPointsAtTheCookieLogin()
     }
 }
 
-// 单条视频链接的 aweme/detail 自 2026-09-14 起被 ArgusSecurityPlugin 门禁，签名组件 page_bridge
-// 只存在于上游桌面版、CLI 恒为 None，被门禁后落回 aiohttp 恒 403（2026-10-29 实测：换 cookie、
-// 把 cookie 转成 Netscape 喂 yt-dlp 都一样）。所以话术里那两条旧出路都不成立（票 17，ADR-0010）：
-// 「稍后再试」没有期限，「改用 yt-dlp」是同一条同样 403。唯一实测能成的形状是作者主页链接。
-// 以上记录限定于当时环境。新版 CLI 的作品详情失败并不唯一指向平台拦截。
+// 票 17 的旧版拦截样本见 ADR-0010。新版单条作品可下载，详情缺失时需结合具体错误给出指引。
 void TstDouyinAdapter::singleVideoFailuresReportTheSpecificCause()
 {
     const QString warning = QStringLiteral("Cookies may be invalid or incomplete\n");
@@ -277,11 +273,7 @@ void TstDouyinAdapter::singleVideoFailuresReportTheSpecificCause()
                  .contains(QStringLiteral("已过期")));
 }
 
-// 同一次真跑录的第二句：作者主页链接的作品列表第 1 页被门禁拒绝、浏览器回补也没补到时，
-// 展示层抛这句（base_strategy.py 的 page_failure_advice）。当时它也不在锚点表里，行上显示的
-// 是兜底句「检查它的目录与依赖」。注意它与单条链接拦截话术的分岔：这一次已经站在主页链接上，
-// 再劝「换作者主页链接」等于指向用户原样站着的地方；真能走通的动作是重试——首次回补常撞在
-// 验证墙上，窗口里完成验证后再试通常就过（同一条链接下一次 run 实测补到 54 条）。
+// 票 17 实测主页列表受阻后，同一链接重试取到 54 条作品。提示用户在浏览器要求验证时完成验证再试。
 void TstDouyinAdapter::postListGateRejectionPointsAtRetryAndTheBrowserWindow()
 {
     const QString reason = douyin::failureReason(
@@ -451,8 +443,7 @@ void TstDouyinAdapter::productMetaReadsTheUpstreamJsonAndFallsBackToTheFileName(
     QCOMPARE(noDate.uploadDate, QDate::fromString(QStringLiteral("2026-10-03"), Qt::ISODate));
 }
 
-// 抖音不跑自动回退（票 17，ADR-0010）：两个后端对它实测必败，回退只是白等一轮，
-// 而穷尽之后的最终话术会是 yt-dlp 那句误导句。手动覆盖与路由表不受影响——那是「覆盖」。
+// 直投失败不自动回退，手动覆盖与路由表不受影响（ADR-0010）。
 void TstDouyinAdapter::itDoesNotFallBackToTheGenericBackend()
 {
     const DouyinAdapter adapter{fakeUpstreamDirectory(), m_python, QDir::tempPath()};

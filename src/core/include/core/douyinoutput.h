@@ -18,9 +18,8 @@ namespace octograb::douyin {
 // 这一份是纯函数：生成的配置内容、命令行、档位翻译、直投的载体行、产物元数据与失败原因
 // 翻译都在这里，起进程与扫临时区在 DouyinAdapter 里。分开是为了能测——本机不装上游也测得到。
 
-// 直投的载体行（票 17，ADR-0010）：上游没有「只取元数据」的模式，yt-dlp 对抖音又恒被挡住，
-// 所以抖音链接的「解析」只能产出一条没有元数据的行。它是直投的唯一载体——下载按钮、失败态、
-// 出处格与勾选全挂在它上面，run 结束时它消失、由入库的真元数据库行接手。
+// 直投的载体行（票 17，ADR-0010）在下载前只有链接，承载下载按钮、失败态、出处格与勾选。
+// 下载成功后由实际入库的作品行替代。
 //
 // 标题暂顶链接本身：此刻没有任何后端报过标题，而一行没有标题的行在列表里认不出来。
 // 缩略图 / 时长 / 大小 / 作者 / 合集一律不填——后端没报就是没有，界面按「缺字段整段省略」
@@ -88,7 +87,7 @@ QStringList downloadArguments(const QString &douyinDirectory, const QString &con
 // 登录态两条与主页链接门禁拒绝一条是 2026-11-10 按真跑录制的 stdout 校准的（cli/main.py 启动时
 // validate_cookies 的告警、core/user_downloader.py 取不到用户信息时抛的 RuntimeError、
 // core/user_modes/base_strategy.py 的作品列表被拒文案）。
-// 2026-12-08 版 core/item_reasons.py 补齐作品级错误，入口见 ADR-0010 末次修订。
+// 2026-12-08 版 core/item_reasons.py 补齐作品级错误，见 ADR-0010 的 2026-12-14 修订。
 QString failureReason(QStringView backendOutput);
 DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry);
 

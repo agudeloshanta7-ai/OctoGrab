@@ -26,8 +26,7 @@ namespace octograb {
 //    cursor 翻完全部页，图文/直播过滤出批次。
 // 2. 服务端下载 + 取回：POST /downloads（skip_existing）→ 轮询 /downloads/{id} → 取回视频文件。
 //    一条产物一条库行，元数据用解析时已得的条目。
-// 3. 不自动回退（fallsBackToGeneric 假）：yt-dlp 对抖音必败账没变，跨语义回退 douyin-downloader
-//    会把元数据行突然变载体行。手动覆盖与路由表仍是逃生门。
+// 3. 不自动回退（ADR-0015）。解析后选中的作品与直投整条链接的下载范围可能不同。
 //
 // HTTP 走 QNAM 异步（照 NetworkTransfer/CoverFetcher 先例），每个请求带 X-API-Key。
 // 测试注假 dtk 服务（loopback 上的假 HTTP 服务）不联网。纯函数映射与话术在 dtkoutput。

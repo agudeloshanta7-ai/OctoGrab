@@ -337,7 +337,7 @@ TestCase {
                 author: "抖音作者"
                 durationText: "0:37"
                 downloadState: "failed"
-                failureReason: "这条链接被抖音平台拦截，两个后端都取不到。换作者主页链接能让 douyin-downloader 走浏览器兜底重试。"
+                failureReason: "视频文件下载失败。请检查网络连接后重试。"
                 backendName: "douyin-downloader"
                 watermarkFree: true
                 backendChoices: ["douyin-downloader", "yt-dlp"]
@@ -367,8 +367,7 @@ TestCase {
             }
         }
 
-        // 同一条 URL-only 行的失败态：单条视频链接上游现状被平台拦截，
-        // 话术如实说并指向唯一实测能成的链接形状（作者主页链接）。
+        // 单条作品未返回详情时，引导检查该作品的可见性和下载许可。
         Rectangle {
             width: 760
             height: Theme.entryRowHeight
@@ -380,7 +379,7 @@ TestCase {
                 anchors.fill: parent
                 title: "https://v.douyin.com/abcd/"
                 downloadState: "failed"
-                failureReason: "这条链接被抖音平台拦截，两个后端都取不到。换作者主页链接能让 douyin-downloader 走浏览器兜底重试。"
+                failureReason: "抖音未返回作品详情。请在抖音中确认作品可见且允许下载。"
                 backendName: "douyin-downloader"
                 watermarkFree: true
                 backendChoices: ["douyin-downloader", "yt-dlp"]
@@ -658,8 +657,8 @@ TestCase {
             pathText: "D:\\tools\\douyin-downloader"
             // 直投预告（票 17）。文案出自 backendstatusmodel.cpp，这里照抄一份：
             // 样张要的是"这一行长什么样、占几行"，不是把 app 层再连一遍。
-            routeHint: "抖音链接直投本后端解析下载：作者主页链接走浏览器兜底（会弹一次浏览器窗口），"
-                       + "单条视频链接上游现状被平台拦截。"
+            routeHint: "支持抖音单条视频下载和作者主页批量下载。请保持登录状态有效。"
+                       + "下载作者主页作品时，可能会打开浏览器进行验证。"
             loginKey: "missing"
             loginLabel: "没登录过"
             checks: [
