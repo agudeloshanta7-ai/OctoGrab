@@ -18,7 +18,7 @@ Rectangle {
     property bool folded: false
     property bool showResources: false
     property bool expanded: false
-    property bool quitting: false
+    required property bool exitPromptVisible
     property bool maximizedBeforeVideo: false
     property string replaceKey
     readonly property var original: replaceKey ? session.webRecoveryInfo(replaceKey) : ({})
@@ -136,19 +136,20 @@ Rectangle {
         notice = error || qsTr("已加入主窗口下载队列")
     }
 
-    function requestClose(quitApp) {
+    function shutdown() {
+        browser.shutdown()
+    }
+
+    function requestClose() {
         if (chosen) {
-            quitting = quitApp
             editor.close()
             folded = false
             showResources = true
             confirm.open()
-            return false
+            return
         }
-        browser.shutdown()
-        if (!quitApp)
-            finished()
-        return true
+        shutdown()
+        finished()
     }
 
     Keys.onEscapePressed: event => {
@@ -196,7 +197,7 @@ Rectangle {
             Button {
                 role: Button.Ghost
                 text: qsTr("结束会话")
-                onClicked: root.requestClose(false)
+                onClicked: root.requestClose()
             }
         }
         Rectangle {
@@ -237,7 +238,7 @@ Rectangle {
         width: root.width - root.panelWidth
         y: nav.y + nav.height
         height: Math.max(0, root.height - y - status.height)
-        visible: width > 0 && !confirm.visible && !editor.visible
+        visible: width > 0 && !confirm.visible && !editor.visible && !root.exitPromptVisible
         onAddressChanged: locationField.text = address
         onDiscovered: candidate => root.discover(candidate)
         onMetadataChanged: (source, url, duration, restricted) => {
@@ -654,7 +655,7 @@ Rectangle {
         parent: root
         anchors.centerIn: parent
         width: Math.min(implicitWidth, root.width - Theme.space6)
-        title: root.quitting ? qsTr("退出 OctoGrab？") : qsTr("结束网页嗅探会话？")
+        title: qsTr("结束网页嗅探会话？")
         contentItem: ColumnLayout {
             spacing: Theme.space3
             Label {
@@ -667,7 +668,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignRight
                 Button { text: qsTr("取消"); onClicked: confirm.reject() }
                 Button {
-                    text: root.quitting ? qsTr("退出") : qsTr("结束会话")
+                    text: qsTr("结束会话")
                     role: Button.Danger
                     onClicked: confirm.accept()
                 }
@@ -675,10 +676,7 @@ Rectangle {
         }
         onAccepted: {
             root.rows = []
-            if (root.quitting)
-                root.host.close()
-            else
-                root.requestClose(false)
+            root.requestClose()
         }
     }
     Dialog {

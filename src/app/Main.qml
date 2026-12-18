@@ -17,16 +17,20 @@ Window {
     title: qsTr("OctoGrab")
     color: Theme.canvasDefault
 
-    // 关主窗口就是退应用。解析窗与设置窗都关即藏、凑不出 last-window-closed，所以显式 quit；
-    // quit 前的 closeAllWindows() 会把它们一并收掉（它们的 onClosing 接受关闭，见那边注释）。
+    // 同一次确认覆盖队列和未提交的网页选择。只有保存完成后才结束网页会话。
     onClosing: function(event) {
-        if (web.item?.chosen)
-            web.expand()
-        if (web.item && !web.item.requestClose(true)) {
-            event.accepted = false
+        event.accepted = exitDialog.requestClose()
+        if (!event.accepted)
             return
-        }
+        web.item?.shutdown()
         Qt.quit()
+    }
+
+    QueueExitDialog {
+        id: exitDialog
+        session: app
+        chosen: web.item?.chosen ?? 0
+        onSaved: window.close()
     }
 
     function showWeb(address = "", key = "") {
@@ -144,7 +148,7 @@ Window {
     // 主窗这份快捷键不再因设置而禁。
     Shortcut {
         sequence: "Ctrl+V"
-        enabled: !web.showing && !searchField.activeFocus && !playlistDialog.visible
+        enabled: !web.showing && !searchField.activeFocus && !playlistDialog.visible && !exitDialog.visible
         onActivated: {
             if (pasteButton.enabled)
                 app.pasteAndResolve()
@@ -154,7 +158,7 @@ Window {
     // Ctrl+F 聚焦搜索。已经聚焦时再按一次全选，方便直接换一个新词。
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !web.showing && !playlistDialog.visible
+        enabled: !web.showing && !playlistDialog.visible && !exitDialog.visible
         onActivated: {
             searchField.forceActiveFocus()
             searchField.selectAll()
@@ -169,6 +173,7 @@ Window {
     // （用户在别的程序里）时不动作。
     Shortcut {
         sequence: "Ctrl+,"
+        enabled: !exitDialog.visible
         context: Qt.ApplicationShortcut
         onActivated: {
             if (settingsWindow.activeFocusItem)
@@ -475,6 +480,27 @@ Window {
             }
         }
 
+        QueueRecoveryBar {
+            id: recoveryBar
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space4
+            Layout.rightMargin: Theme.space4
+            Layout.topMargin: Theme.space2
+            session: app
+            onViewRequested: {
+                searchField.clear()
+                app.entries.queueFilter = 0
+                categories.currentIndex = 1
+            }
+            Connections {
+                target: app.entries
+                function onQueueChanged() {
+                    if (!app.entries.queueCount)
+                        recoveryBar.dismissed = true
+                }
+            }
+        }
+
         // ---- 分类 tabs 与搜索 ----
         //
         // tab 行的底与下沿边框由这个容器出（TabBar 自己不画底，见 src/ui/TabBar.qml）：
@@ -499,6 +525,7 @@ Window {
                 spacing: Theme.space2
 
                 TabBar {
+                    id: categories
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     clip: true
@@ -668,7 +695,7 @@ Window {
                 active: window.inQueue
                 sourceComponent: DownloadQueue {
                     session: app
-                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible && !playlistDialog.visible
+                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible && !playlistDialog.visible && !exitDialog.visible
                     onRecoveryRequested: key => window.recoverVideo(key)
                 }
             }
@@ -747,6 +774,7 @@ Window {
         onOpenRequested: window.showWeb()
         panel: WebVideoPane {
             session: app
+            exitPromptVisible: exitDialog.visible
             onFoldRequested: web.fold()
             onFinished: web.endSession()
         }

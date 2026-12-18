@@ -17,6 +17,7 @@
 #include <utility>
 
 #include <core/platform.h>
+#include <core/processshutdown.h>
 #include <core/dtkadapter.h>
 
 namespace octograb {
@@ -327,6 +328,13 @@ RoutedEntry ApplicationService::restoredEntry(const DownloadRequest &request) co
     return row;
 }
 
+QueueSummary ApplicationService::queueSummary() const
+{
+    const auto pending = std::ranges::count_if(m_paused, &Attempt::awaitingConsent);
+    return {m_running.size() + m_pendingRuns.size(), m_queued.size(),
+            m_paused.size(), m_failed.size(), pending};
+}
+
 void ApplicationService::continueRestoredDownloads()
 {
     QList<MediaEntry> resumed;
@@ -359,6 +367,28 @@ QueueRecord ApplicationService::Attempt::record(QueueState state, const QString 
     return QueueRecord{request, state, downloadedBytes, totalBytes,
                        options.retryAtMs ? retryReason : safeFailureReason(failure),
                        started, stagingToken, remote, products};
+}
+
+bool ApplicationService::saveAndShutdown(bool allowUnsaved)
+{
+    if (m_shuttingDown)
+        return true;
+    m_shuttingDown = true;
+    if (!saveQueue() && !allowUnsaved) {
+        m_shuttingDown = false;
+        return false;
+    }
+    m_retryTimer.stop();
+    m_progressSave.stop();
+    // 进程退出时的失败或完成回调不能覆盖刚保存的任务。
+    for (auto *adapter : std::as_const(m_adapters))
+        disconnect(adapter, nullptr, this, nullptr);
+    disconnect(m_transcoder, nullptr, this, nullptr);
+    m_transcoder->shutdown();
+    m_thumbnails.clear();
+    for (auto *adapter : std::as_const(m_adapters))
+        stopOwnedProcesses(*adapter);
+    return true;
 }
 
 bool ApplicationService::saveQueue()
@@ -602,6 +632,8 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
             &WeChatAdapter::artifactReady,
             this,
             [this](const ProxyArtifact &artifact) {
+                if (m_shuttingDown)
+                    return;
                 // 启动补扫也能看到尚在等待用户继续的原件，不能按当前预设再次提交。
                 const auto key = dedupeKey(artifact.entry);
                 if (activeDownloads().contains(key) || std::ranges::any_of(m_failed, [&](const auto &task) {
@@ -1205,6 +1237,8 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                                                         const TierSelection &tier,
                                                         const FormatSelection &format)
 {
+    if (m_shuttingDown)
+        return {};
     // 同一平台和内容 ID 共用进度、临时文件和取消句柄。只排除尚未结束的任务，
     // 用户在入库之后仍可选择其它档位或后端重新下载。
     const auto busy = activeDownloads();
@@ -1731,7 +1765,7 @@ void ApplicationService::pumpQueue()
     if (m_pumping)
         return;
     QScopedValueRollback<bool> pumping(m_pumping, true);
-    while (!m_spaceBlocked && !m_queued.isEmpty()) {
+    while (!m_shuttingDown && !m_spaceBlocked && !m_queued.isEmpty()) {
         auto available = std::ranges::find_if(m_queued, [this](const Attempt &task) {
             return (!task.options.retryAtMs || task.retrySeconds == 0)
                 && (m_running.size() < m_maxConcurrentDownloads || !task.products.isEmpty());

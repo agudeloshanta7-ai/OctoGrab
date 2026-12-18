@@ -118,6 +118,7 @@ private slots:
     void pauseKillsTheProcessSilentlyAndKeepsThePartFile();
     void cancelDiscardsEveryStagedFileOfTheContent();
     void restartReusesOnlyTheOriginalTaskDirectory();
+    void savingExitStopsTheWriterAndResumesOnConsent();
     void resumeRerunsTheSameCommandAndCompletes();
     void pauseDuringMergeSelfHealsOnResume();
     void cancellationWithoutOwnershipPreservesFiles();
@@ -1291,6 +1292,37 @@ void TstYtDlpAdapter::renewedPlaylistStartsCleanAndRejectsSkippedFragments()
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), QByteArray(65536, 'x'));
     QVERIFY(readQueue(path).tasks.isEmpty());
+}
+
+void TstYtDlpAdapter::savingExitStopsTheWriterAndResumesOnConsent()
+{
+    QTemporaryDir data;
+    const auto path = data.filePath("queue.jsonl");
+    const auto library = data.filePath("library");
+    const auto item = pauseCandidate("save-exit");
+    YtDlpAdapter first(fakeYtdlpPath(), {}, data.path());
+    ApplicationService service{MediaLibrary{library}};
+    service.addAdapter(&first);
+    service.restoreQueue(path);
+    QSignalSpy progress(&service, &ApplicationService::downloadProgressed);
+    QVERIFY(service.download(item, {}));
+    QVERIFY(progress.wait(5000));
+    QVERIFY(service.saveAndShutdown());
+    const auto part = stagedPath(data, item.contentId + ".mp4.part");
+    const auto bytes = QFileInfo(part).size();
+    QVERIFY(bytes > 0);
+    QTest::qWait(350);
+    QCOMPARE(QFileInfo(part).size(), bytes);
+
+    YtDlpAdapter second(fakeYtdlpPath(), {}, data.path());
+    ApplicationService next{MediaLibrary{library}};
+    next.addAdapter(&second);
+    QCOMPARE(next.restoreQueue(path).size(), 1);
+    QCOMPARE(next.discardableBytes(item), bytes);
+    QSignalSpy completed(&next, &ApplicationService::libraryChanged);
+    next.continueRestoredDownloads();
+    QVERIFY(completed.wait(5000));
+    QCOMPARE(QFileInfo(next.library().entries().first().libraryPath).size(), 65536);
 }
 
 void TstYtDlpAdapter::restartReusesOnlyTheOriginalTaskDirectory()

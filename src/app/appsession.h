@@ -114,6 +114,8 @@ class AppSession : public QObject
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap spacePreview READ spacePreview NOTIFY spacePreviewChanged)
     Q_PROPERTY(bool spaceBlocked READ spaceBlocked NOTIFY spaceBlockedChanged)
+    Q_PROPERTY(QVariantMap queueSummary READ queueSummary NOTIFY queueSummaryChanged)
+    Q_PROPERTY(int restoredCount READ restoredCount CONSTANT)
     Q_PROPERTY(int selectedDirectCount READ selectedDirectCount NOTIFY selectionChanged)
     Q_PROPERTY(bool groupedPreview READ groupedPreview NOTIFY resolveWindowChanged)
     // 「本次 N 条 · 已选 M 条」里的 N（票 15）。两个数同一个作用域——全部可勾的行、
@@ -291,6 +293,10 @@ public:
     int selectedCount() const;
     QVariantMap spacePreview() const;
     bool spaceBlocked() const { return m_service.spaceBlocked(); }
+    QVariantMap queueSummary() const;
+    int restoredCount() const { return m_restoredCount; }
+    Q_INVOKABLE void continueRestoredDownloads() { m_service.continueRestoredDownloads(); }
+    Q_INVOKABLE bool saveAndShutdown(bool allowUnsaved);
     Q_INVOKABLE void continueAfterSpace() { m_service.continueAfterSpace(); }
     int selectedDirectCount() const { return m_batchModel.selectedDirectCount(); }
     bool groupedPreview() const { return m_service.resolveGroups().size() > 1; }
@@ -523,6 +529,7 @@ signals:
     void selectionChanged();
     void spacePreviewChanged();
     void spaceBlockedChanged();
+    void queueSummaryChanged();
     void smartModeChanged();
     void autoResumeDownloadsChanged();
     // 字幕候选 / 勾选 / 摘要共用一个通知（它们在批次与勾选边界上一起变）；
@@ -677,6 +684,7 @@ private:
     //（旧键 download/autoAfterResolve 一次性迁移）。
     bool m_smartMode = true;
     bool m_autoResumeDownloads = false;
+    int m_restoredCount = 0;
 
     // ---- 字幕（v0.3 票 05）----
     // 解析窗的勾选：会话态，新批清空（不记勾选历史，照批量勾选政策）。

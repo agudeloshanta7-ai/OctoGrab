@@ -114,10 +114,16 @@ MediaTranscoder::MediaTranscoder(QObject *parent, int timeoutMs)
 
 MediaTranscoder::~MediaTranscoder()
 {
+    shutdown();
+}
+
+void MediaTranscoder::shutdown()
+{
     // 先丢队列再杀（照抽帧器析构的教训）：waitForFinished 会送达 finished，
     // 收尾里的 pump 若看见队列还有货就会在析构途中再起一个 ffmpeg。
     m_queue.clear();
     m_jobActive = false;
+    m_timeout->stop();
     if (m_process->state() != QProcess::NotRunning) {
         m_process->kill();
         m_process->waitForFinished(3000);

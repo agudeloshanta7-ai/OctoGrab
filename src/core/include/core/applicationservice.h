@@ -24,6 +24,14 @@
 
 namespace octograb {
 
+struct QueueSummary {
+    qsizetype running;
+    qsizetype waiting;
+    qsizetype paused;
+    qsizetype failed;
+    qsizetype awaitingConsent; // 已暂停中仅等待本次启动确认的数量。
+};
+
 struct VolumeSpace {
     QByteArray volume;
     qint64 available = -1; // 无法读取余量时仍允许下载。
@@ -61,6 +69,9 @@ public:
     QList<QueueRecord> restoreQueue(const QString &path, const QString &stagingRoot = {});
     RoutedEntry restoredEntry(const DownloadRequest &request) const;
     void continueRestoredDownloads();
+    QueueSummary queueSummary() const;
+    // 关闭确认后调用。保存失败时仍可继续使用当前队列。
+    bool saveAndShutdown(bool allowUnsaved = false);
 
     // 代理后端的注入点（ADR-0002 的另一种适配器形状）。
     //
@@ -383,6 +394,7 @@ private:
     QString m_stagingRoot;
     std::function<VolumeSpace(const QString &)> m_spaceProbe;
     bool m_queueWritable = true;
+    bool m_shuttingDown = false;
     QTimer m_progressSave;
     QTimer m_retryTimer;
     std::function<qint64()> m_now;

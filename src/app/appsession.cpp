@@ -18,6 +18,7 @@
 #include <core/backendid.h>
 #include <core/medialibrary.h>
 #include <core/platform.h>
+#include <core/processshutdown.h>
 #include <core/routedentry.h>
 #include <core/secretsettings.h>
 #include <core/ytdlpoutput.h>
@@ -225,6 +226,7 @@ AppSession::AppSession(QObject *parent)
     // 解析窗的默认勾选不用于主列表，队列单独管理多选。
     m_model.setSelectionEnabled(false);
     connect(&m_service, &ApplicationService::spaceBlockedChanged, this, &AppSession::spaceBlockedChanged);
+    connect(&m_model, &EntryListModel::queueChanged, this, &AppSession::queueSummaryChanged);
     for (auto changed : {&AppSession::resolveWindowChanged, &AppSession::tierChanged,
                          &AppSession::formatChanged, &AppSession::libraryDirectoryChanged,
                          &AppSession::embedSubtitlesChanged, &AppSession::subtitleSelectionChanged,
@@ -462,7 +464,7 @@ AppSession::AppSession(QObject *parent)
 
     // 退出时把代理收掉。不收的话系统代理还指着一个死端口，用户看到的是"网断了"，
     // 而那时窗口已经没了，他没有任何入口能把它关掉。
-    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { m_wechat.shutdown(); });
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { saveAndShutdown(true); });
 
     loadPersistedSettings();
 
@@ -480,6 +482,7 @@ AppSession::AppSession(QObject *parent)
     // 先接回任务，再合并库中的同键旧版本，最后才允许同步应答的后端启动。
     const QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     const auto restored = m_service.restoreQueue(data.filePath("queue.jsonl"), stagingDirectory());
+    m_restoredCount = restored.size();
     if (!restored.isEmpty()) {
         for (const auto &task : restored)
             m_taken.append(m_service.restoredEntry(task.request));
@@ -1259,6 +1262,24 @@ void AppSession::setSettingsWindowVisible(bool visible)
         return;
     m_settingsWindowVisible = visible;
     emit settingsWindowChanged();
+}
+
+QVariantMap AppSession::queueSummary() const
+{
+    const auto summary = m_service.queueSummary();
+    return {{"running", summary.running}, {"waiting", summary.waiting},
+            {"paused", summary.paused}, {"failed", summary.failed},
+            {"awaitingConsent", summary.awaitingConsent}};
+}
+
+bool AppSession::saveAndShutdown(bool allowUnsaved)
+{
+    if (!m_service.saveAndShutdown(allowUnsaved))
+        return false;
+    stopOwnedProcesses(m_probe);
+    stopOwnedProcesses(*this);
+    m_wechat.shutdown();
+    return true;
 }
 
 void AppSession::setAutoResumeDownloads(bool enabled)

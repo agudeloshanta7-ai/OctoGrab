@@ -1,5 +1,6 @@
 qt_add_library(octograb_core STATIC
     include/core/backendadapter.h
+    include/core/processshutdown.h
     include/core/backendid.h
     include/core/coverfetcher.h
     include/core/downloadqueue.h

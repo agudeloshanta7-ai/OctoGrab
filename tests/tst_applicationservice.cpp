@@ -1332,6 +1332,10 @@ private slots:
             QFile partial(inputs.first() + ".conv.mkv");
             QVERIFY(partial.open(QIODevice::WriteOnly));
             partial.write("half");
+            QCOMPARE(first.queueSummary().running, 2);
+            QVERIFY(first.saveAndShutdown());
+            converter.finishNext(false);
+            QVERIFY(first.library().entries().isEmpty());
         }
         QFile queue(path);
         QVERIFY(queue.open(QIODevice::ReadOnly));
@@ -1682,6 +1686,51 @@ private slots:
         QVERIFY(!next.service.confirmDirectDownload(dedupeKey(entry)));
         QCOMPARE(next.specialized.startedDownloads(), 1);
     }
+    void saveAndExitFreezesDispatchAndKeepsLatestProgress()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        MainSeam first;
+        first.service.restoreQueue(path);
+        first.adapter.holdDownload(true);
+        first.service.setMaxConcurrentDownloads(1);
+        const auto a = candidate("a", {}, "a", QUrl("https://www.youtube.com/watch?v=a"));
+        const auto b = candidate("b", {}, "b", QUrl("https://www.youtube.com/watch?v=b"));
+        QCOMPARE(first.service.downloadBatch({a, b}, {}).size(), 2);
+        emit first.adapter.downloadProgressed({kPlatform, "a", 42, 100});
+        QVERIFY(first.service.saveAndShutdown());
+        emit first.adapter.downloadFailed({kPlatform, "a", "退出时进程结束"});
+        first.service.setMaxConcurrentDownloads(2);
+        QVERIFY(first.service.saveAndShutdown());
+        QCOMPARE(first.adapter.startedDownloads(), 1);
+
+        MainSeam next;
+        next.adapter.holdDownload(true);
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 2);
+        QCOMPARE(tasks.first().downloadedBytes, 42);
+        QCOMPARE(tasks.last().request.entry.contentId, "b");
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        next.service.continueRestoredDownloads();
+        QCOMPARE(next.adapter.startedDownloads(), 2);
+    }
+
+    void failedExitSaveLeavesDispatchAvailableUntilConfirmed()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        MainSeam first;
+        first.service.restoreQueue(path);
+        QVERIFY(QDir().mkdir(path));
+        first.adapter.holdDownload(true);
+        QVERIFY(first.service.download(candidate(), {}));
+        QVERIFY(!first.service.saveAndShutdown());
+        QVERIFY(first.service.download(candidate("second", {}, "second"), {}));
+        QCOMPARE(first.adapter.startedDownloads(), 2);
+        QVERIFY(first.service.saveAndShutdown(true));
+        QVERIFY(!first.service.download(candidate("third", {}, "third"), {}));
+    }
+
     void startupSkipsPausedFailedAndDiscardedTasks();
     void storedQueueRejectsSecretsAndRequiresANewSource();
     void unverifiedSourceKeepsUserIntentWithoutSavingUnrelatedIdentifiers();
@@ -2202,6 +2251,13 @@ void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
                                     {MediaType::Audio});
         QVERIFY(first.service.pauseDownload(kPlatform, "paused"));
         QVERIFY(first.service.cancelDownload(kPlatform, "cancelled"));
+        const auto summary = first.service.queueSummary();
+        QCOMPARE(summary.running, 1);
+        QCOMPARE(summary.waiting, 1);
+        QCOMPARE(summary.paused, 1);
+        QCOMPARE(summary.failed, 1);
+        QCOMPARE(summary.awaitingConsent, 0);
+        QVERIFY(first.service.saveAndShutdown());
     }
     MainSeam next;
     next.adapter.holdDownload(true);
@@ -2209,8 +2265,10 @@ void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
     next.service.setMaxConcurrentDownloads(2);
     const auto tasks = next.service.restoreQueue(path);
     QCOMPARE(tasks.size(), 4);
+    QCOMPARE(next.service.queueSummary().awaitingConsent, 2);
     next.service.continueRestoredDownloads();
     next.service.continueRestoredDownloads();
+    QCOMPARE(next.service.queueSummary().awaitingConsent, 0);
     QCOMPARE(next.adapter.startedDownloads(), 2);
     QCOMPARE(next.adapter.lastRequestedEntry()->contentId, "b");
     QCOMPARE(*next.adapter.lastRequestedEntry()->requestedAudioFormat, AudioFormat::Ogg);
@@ -2220,6 +2278,8 @@ void TstApplicationService::startupSkipsPausedFailedAndDiscardedTasks()
     MainSeam last;
     const auto remaining = last.service.restoreQueue(path);
     QCOMPARE(remaining.size(), 2);
+    QCOMPARE(last.service.queueSummary().running + last.service.queueSummary().waiting, 0);
+    QCOMPARE(last.service.queueSummary().awaitingConsent, 0);
     QCOMPARE(remaining.last().state, QueueState::Failed);
     QCOMPARE(remaining.last().request.options->retries, 1);
     last.service.continueRestoredDownloads();

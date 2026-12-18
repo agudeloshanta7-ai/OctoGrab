@@ -57,6 +57,7 @@ public:
 
     explicit MediaTranscoder(QObject *parent = nullptr, int timeoutMs = kDefaultTimeoutMs);
     ~MediaTranscoder() override;
+    void shutdown();
 
     // 智能判定（纯函数，测试不起进程也能断言矩阵）。sourceCodec 是 ffprobe 的编码名
     //（h264/hevc/av1…），inputSuffix 是源文件扩展名（小写，不带点）。
