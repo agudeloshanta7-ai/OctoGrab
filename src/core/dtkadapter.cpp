@@ -162,7 +162,10 @@ void DtkAdapter::send(const Config &config,
         if (reply->error() != QNetworkReply::NoError && response.status == 0)
             response.transportError = reply->errorString();
         response.body = reply->readAll();
-        if (!response.status) {
+        // 文件传输可能在收到 200 后中断。残片不能作为成功响应进入校验或入库。
+        if (reply->error() != QNetworkReply::NoError && response.status < 400) {
+            response.status = 0;
+            response.body.clear();
             const auto error = reply->error();
             response.transient = error == QNetworkReply::TimeoutError
                 || error == QNetworkReply::TemporaryNetworkFailureError

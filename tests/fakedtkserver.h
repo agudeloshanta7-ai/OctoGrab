@@ -37,6 +37,7 @@ public:
         int status = 200;
         QByteArray body;
         QByteArray contentType = QByteArrayLiteral("application/json");
+        int declaredLength = -1;
     };
 
     explicit FakeDtkServer(QObject *parent = nullptr);

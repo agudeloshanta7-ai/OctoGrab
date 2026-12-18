@@ -11,6 +11,8 @@ QString safeTaskSource(const MediaEntry &entry);
 
 enum class QueueState { Queued, Running, Paused, Failed };
 
+inline constexpr int retryDelaysSeconds[] = {10, 30, 90};
+
 struct QueueRecord {
     DownloadRequest request;
     QueueState state;
@@ -21,6 +23,7 @@ struct QueueRecord {
     QString stagingToken;
     std::optional<dtk::RemoteDownload> remote;
     QList<IngestProduct> products;
+    bool loginRequired = false;
 
     void markLocalProcessing();
 };

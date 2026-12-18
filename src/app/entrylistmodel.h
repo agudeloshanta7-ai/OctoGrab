@@ -305,6 +305,7 @@ private:
         int sectionCount = 0;
         QString failureReason;
         int retrySeconds = 0;
+        bool loginRequired = false;
         bool selected = false;
         // 下载已收尾、而这一行不会变成库行：下一次 sync() 不要再把它当「还在飞」留住。
         bool retired = false;

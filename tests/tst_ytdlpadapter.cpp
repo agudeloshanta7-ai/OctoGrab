@@ -515,6 +515,8 @@ void TstYtDlpAdapter::unsupportedPrivateAndNetworkFailuresGetTheirOwnReasons()
                                     QStringLiteral("youtube"));
     QVERIFY(youtube.contains(QStringLiteral("登录态")));
     QVERIFY(!youtube.contains(QStringLiteral("douyin-downloader")));
+    const auto denied = ytdlp::downloadFailureReason(u"HTTP Error 403: Forbidden", "douyin");
+    QVERIFY(denied.contains("douyin-downloader"));
 }
 
 // ui.md 把文案格式定死了：两句封顶、不贴后端原文、不给错误代码。
@@ -1062,6 +1064,7 @@ void TstYtDlpAdapter::onlyTemporaryDownloadFailuresAllowAutomaticRetry()
         {"ERROR: unable to download fragment 2: timed out", false, "分片"},
         {"ERROR: timed out\nERROR: login required", false, "登录"},
         {"ERROR: timed out\nERROR: invalid metadata", false, {}},
+        {"WARNING: timed out\nTraceback: KeyError", false, {}},
         {"ERROR: unknown connection option", false, {}},
     };
     for (const auto &example : examples) {

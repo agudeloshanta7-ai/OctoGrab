@@ -192,13 +192,12 @@ QStringList downloadArguments(const QString &douyinDirectory, const QString &con
     };
 }
 
-bool suggestsLogin(QStringView reason)
+static QString translateFailure(QStringView backendOutput, bool &loginRequired)
 {
-    return reason == loginExpired || reason == loginIncomplete;
-}
-
-QString failureReason(QStringView backendOutput)
-{
+    const auto login = [&](const QString &reason) {
+        loginRequired = true;
+        return reason;
+    };
     // 登录态不可用要指向修复入口（spec 故事 32）。入口是设置窗 douyin-downloader 状态卡上的
     // 「登录 / 刷新 cookie」：它拉起的正是上游自己的 cookie 获取工具，所以这条指引是真的能走通的，
     // 不像"刷一下 cookie 再试"那样把活儿丢回给用户自己想。
@@ -212,7 +211,7 @@ QString failureReason(QStringView backendOutput)
         QStringLiteral(R"(\b(?:status_code\s*=\s*|status\s+)2483\b)"));
     if (backendOutput.contains(u"LoginRequiredError") || loginCode.matchView(backendOutput).hasMatch()
         || backendOutput.contains(u"登录态失效"))
-        return loginExpired;
+        return login(loginExpired);
 
     if (backendOutput.contains(u"拒绝了本程序的请求签名"))
         return QStringLiteral("抖音拒绝了当前后端的请求。请检查 douyin-downloader 是否有更新。");
@@ -241,16 +240,29 @@ QString failureReason(QStringView backendOutput)
     // 两个后端均被拦截，也不建议为单条失败改投整个作者主页。
     if (backendOutput.contains(u"抖音未返回作品详情")) {
         if (backendOutput.contains(u"Cookies may be invalid or incomplete"))
-            return loginIncomplete;
+            return login(loginIncomplete);
         return QStringLiteral("抖音未返回作品详情。请在抖音中确认作品可见且允许下载。");
     }
     if (backendOutput.contains(u"ArgusSecurityPlugin") || backendOutput.contains(u"风控"))
         return QStringLiteral("这次请求被抖音拦截。请在抖音内确认作品可见且允许下载。");
     if (backendOutput.contains(u"获取用户信息失败")
         || backendOutput.contains(u"Cookies may be invalid or incomplete"))
-        return loginExpired;
+        return login(loginExpired);
 
     return QStringLiteral("douyin-downloader 没能下完这条内容。检查它的目录与依赖是否装齐。");
+}
+
+QString failureReason(QStringView backendOutput)
+{
+    bool loginRequired = false;
+    return translateFailure(backendOutput, loginRequired);
+}
+
+DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry)
+{
+    DownloadFailure failure{entry.platform, entry.contentId};
+    failure.reason = translateFailure(backendOutput, failure.loginRequired);
+    return failure;
 }
 
 bool runWasSkipped(QStringView backendOutput)

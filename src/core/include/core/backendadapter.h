@@ -74,6 +74,7 @@ struct DownloadFailure {
     QString reason;
     bool submissionUncertain = false;
     bool transient = false; // 仅后端确认整次下载可安全再试时设置。
+    bool loginRequired = false;
 };
 
 // 适配器：封装单个后端、向其实现统一接口的模块。每个后端独享一个适配器。

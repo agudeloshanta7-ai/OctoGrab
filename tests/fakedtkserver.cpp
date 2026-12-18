@@ -106,7 +106,8 @@ void FakeDtkServer::respond(QTcpSocket *socket, const Response &response)
 {
     QByteArray head = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(response.status)
                       + QByteArrayLiteral(" OK\r\nContent-Type: ") + response.contentType
-                      + QByteArrayLiteral("\r\nContent-Length: ") + QByteArray::number(response.body.size())
+                      + QByteArrayLiteral("\r\nContent-Length: ")
+                      + QByteArray::number(response.declaredLength < 0 ? response.body.size() : response.declaredLength)
                       + QByteArrayLiteral("\r\nConnection: close\r\n\r\n");
     socket->write(head);
     socket->write(response.body);

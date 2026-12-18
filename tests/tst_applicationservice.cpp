@@ -697,6 +697,38 @@ private slots:
         QVERIFY(next.activeDownloads().isEmpty());
     }
 
+    void retryCannotSpendAnAttemptBeforeAWindowOpens()
+    {
+        QTemporaryDir data;
+        qint64 now = 1000000;
+        const auto path = data.filePath("queue.jsonl");
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        adapter.holdDownload(true);
+        {
+            ApplicationService first(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+            first.addAdapter(&adapter);
+            first.restoreQueue(path);
+            first.setMaxConcurrentDownloads(1);
+            QVERIFY(first.download(candidate(), {}));
+            QVERIFY(first.download(candidate("busy", kAuthor, "busy"), {}));
+            emit adapter.downloadFailed({kPlatform, kContentId, "连接超时", false, true});
+            now += 10000;
+            first.updateRetries();
+            QCOMPARE(adapter.startedDownloads(), 2);
+            QVERIFY(first.pauseDownload(kPlatform, kContentId));
+        }
+        ApplicationService next(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+        next.addAdapter(&adapter);
+        QSignalSpy waiting(&next, &ApplicationService::downloadRetryChanged);
+        const auto tasks = next.restoreQueue(path);
+        QCOMPARE(tasks.size(), 2);
+        QCOMPARE(tasks.last().request.options->retries, 0);
+        QVERIFY(next.resumeDownload(kPlatform, kContentId));
+        QCOMPARE(adapter.startedDownloads(), 3);
+        emit adapter.downloadFailed({kPlatform, kContentId, "连接超时", false, true});
+        QCOMPARE(waiting.last().at(2).toInt(), 30);
+    }
+
     void immediateRetryAndDeadlineClaimTheSameAttemptOnce()
     {
         QTemporaryDir data;
@@ -1106,6 +1138,27 @@ private slots:
         QVERIFY(queue.open(QIODevice::ReadOnly));
         QVERIFY(!queue.readAll().contains("private"));
     }
+    void restoredDirectLoginFailureKeepsItsAction()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("queue.jsonl");
+        const auto item = douyin::urlOnlyEntry(kDouyinUrl);
+        FakeBackendAdapter adapter(BackendId::DouyinDownloader, kDouyinHost, dir.path());
+        adapter.holdDownload(true);
+        {
+            ApplicationService first(MediaLibrary(dir.path()));
+            first.addAdapter(&adapter);
+            first.restoreQueue(path);
+            QVERIFY(first.download(item, {}, BackendId::DouyinDownloader));
+            emit adapter.downloadFailed(douyin::downloadFailure(u"登录态失效", item));
+        }
+        DirectInjectSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QVERIFY(tasks.first().loginRequired);
+        QCOMPARE(tasks.first().state, QueueState::Failed);
+    }
+
     void restoredDirectFailureAllowsConfirmedGenericOverride()
     {
         QTemporaryDir dir;
@@ -1170,8 +1223,18 @@ private slots:
                 ++posts;
                 return {202, dtkSuccessEnvelope({{"download_id", "original"}})};
             }
-            if (request.path == "/api/v1/downloads/original" && ++polls == 1)
-                return {503, "Unavailable"};
+            if (request.path.endsWith("/files/video.mp4"))
+                return {200, "partial", "video/mp4", 256};
+            if (request.path == "/api/v1/downloads/original") {
+                if (++polls == 1)
+                    return {503, "Unavailable"};
+                if (polls == 2) {
+                    QJsonObject file{{"kind", "video"}, {"state", "done"}, {"name", "video.mp4"},
+                                     {"sha256", QString(64, 'a')}};
+                    return {200, dtkSuccessEnvelope({{"state", "done"}, {"on_disk", true},
+                                                     {"files", QJsonArray{file}}})};
+                }
+            }
             return {403, "Forbidden"};
         });
         qint64 now = 1000000;
@@ -1185,9 +1248,14 @@ private slots:
         QCOMPARE(failed.size(), 0);
         now += 10000;
         service.updateRetries();
+        QTRY_VERIFY(waiting.last().at(2).toInt() == 30 || !failed.isEmpty());
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(service.library().entries().isEmpty());
+        now += 30000;
+        service.updateRetries();
         QTRY_COMPARE(failed.size(), 1);
         QCOMPARE(posts, 1);
-        QCOMPARE(polls, 2);
+        QCOMPARE(polls, 3);
         QVERIFY(failed.first().first().value<DownloadFailure>().reason.contains("权限"));
     }
 

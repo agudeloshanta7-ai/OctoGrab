@@ -12,7 +12,6 @@
 #include <QUrl>
 
 #include <core/backendid.h>
-#include <core/douyinoutput.h>
 
 namespace octograb {
 
@@ -305,8 +304,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
                            {"submissionUncertain", options.submissionUncertain},
                            {"web", task.entry.web.has_value()},
                            {"failure", row.failureReason},
-                           {"login", options.backend == BackendId::DouyinDownloader
-                                         && douyin::suggestsLogin(row.failureReason)},
+                           {"login", row.loginRequired},
                            {"retrySeconds", row.retrySeconds},
                            {"retryAtMs", options.retryAtMs},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
@@ -1306,6 +1304,7 @@ void EntryListModel::restoreTasks(const QList<QueueRecord> &tasks)
         auto &row = m_rows[index];
         row.downloadState = task.state == QueueState::Failed ? stateFailed : statePaused;
         row.failureReason = task.failure;
+        row.loginRequired = task.loginRequired;
         if (task.request.missingSource() && task.request.options && task.request.options->confirmDirect)
             row.failureReason = tr("未保留临时地址。请重新粘贴原直投链接，或放弃此项后重新添加。");
         else if (task.request.missingSource() && !entry.web)
@@ -1490,6 +1489,7 @@ void EntryListModel::applyFailure(const DownloadFailure &failure)
     target.progress = -1.0;
     target.speedText.clear();
     target.failureReason = safeFailureReason(failure.reason);
+    target.loginRequired = failure.loginRequired;
     if (target.task && target.task->options)
         target.task->options->submissionUncertain = failure.submissionUncertain;
     const bool selectableFlipped = isSelectable(target) != wasSelectable;

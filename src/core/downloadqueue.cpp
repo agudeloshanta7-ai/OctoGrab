@@ -272,6 +272,8 @@ QJsonObject encode(const QueueRecord &task)
         {"staging", task.stagingToken},
         {"failure", safeFailureReason(task.failure)}
     };
+    if (task.loginRequired)
+        row.insert("loginRequired", true);
     if (entry.web) {
         row.insert("web", entry.web->discovered ? "discovered" : "playlist");
         if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
@@ -354,8 +356,9 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
         || (wechat && (entry.platform != platforms::kWeChatChannels || !entry.sourceUrl.isEmpty()))
         || ((wechat || row.contains("products")) && row["products"].toArray().isEmpty())
         || !media || !type || !quality || !container || !codec || !created.isValid()
-        || retries < 0 || automatic < 0 || automatic > retries || automatic > 3 || retryAt < 0
-        || (retryAt && (automatic == 3 || row.contains("products") || direct))
+        || retries < 0 || automatic < 0 || automatic > retries || automatic > std::ssize(retryDelaysSeconds)
+        || retryAt < 0 || (retryAt && (automatic == std::ssize(retryDelaysSeconds)
+                                       || row.contains("products") || direct))
         || !row["embed"].isBool() || !row["subtitles"].isArray()
         || (row.contains("audio") && !audio) || !validIdentity(entry)
         || state == states.cend()
@@ -389,6 +392,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     }
     QueueRecord task{request, state.value(), row["bytes"].toInteger()};
     task.failure = safeFailureReason(row["failure"].toString());
+    task.loginRequired = direct && row["loginRequired"].toBool();
     for (const auto &value : row["products"].toArray()) {
         const auto item = value.toObject();
         if (item["unverified"].toBool()) {

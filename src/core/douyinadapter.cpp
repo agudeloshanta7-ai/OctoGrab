@@ -232,10 +232,10 @@ void DouyinAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                         return;
                     }
 
-                    const QString reason = douyin::failureReason(backendOutput);
+                    const auto failure = douyin::downloadFailure(backendOutput, entry);
                     // 原始输出可能含分享链接及登录信息，只记录翻译后的原因。
-                    qWarning() << "douyin-downloader 没产出文件:" << reason;
-                    emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, reason});
+                    qWarning() << "douyin-downloader 没产出文件:" << failure.reason;
+                    emit downloadFailed(failure);
                     return;
                 }
 

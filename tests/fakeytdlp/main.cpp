@@ -58,7 +58,7 @@ int main(int argc, char *argv[])
             QThread::msleep(50);
     };
 
-    if (mode.startsWith("ERROR:")) {
+    if (mode.startsWith("ERROR:") || mode.startsWith("WARNING:")) {
         QTextStream(stderr) << mode;
         return 1;
     }

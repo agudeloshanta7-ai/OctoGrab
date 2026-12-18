@@ -23,7 +23,7 @@ public:
         DownloadRequest request{entry, BackendId::DouyinDownloader};
         request.options.emplace().backend = BackendId::DouyinDownloader;
         markQueuedFor({request});
-        applyFailure({"douyin", "123", douyin::failureReason(u"登录态失效")});
+        applyFailure(douyin::downloadFailure(u"登录态失效", entry));
         setCategory(Category::Queue);
     }
     Q_INVOKABLE void retryWait(int seconds)

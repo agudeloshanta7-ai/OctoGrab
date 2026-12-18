@@ -689,6 +689,8 @@ QString reasonForKind(FailureKind kind, const QString &platform)
     case FailureKind::TemporaryService:
         return QStringLiteral("平台服务暂时不可用。请稍后重试。");
     case FailureKind::AccessDenied:
+        if (platform == platforms::kDouyin)
+            return loginRequiredReason(platform);
         return QStringLiteral("链接已失效或没有访问权限。请确认权限并重新获取链接。");
     case FailureKind::PermissionDenied:
         return QStringLiteral("没有文件写入权限。请检查临时目录的访问权限。");
@@ -708,21 +710,26 @@ QString resolveFailureReason(QStringView backendOutput, const QString &platform)
     return QStringLiteral("yt-dlp 没能解析这条链接。检查它是否指向一条公开的内容。");
 }
 
-QString downloadFailureReason(QStringView backendOutput, const QString &platform)
+static QString downloadReason(FailureKind kind, const QString &platform)
 {
-    const QString reason = reasonForKind(classifyFailure(backendOutput), platform);
+    const QString reason = reasonForKind(kind, platform);
     if (!reason.isEmpty())
         return reason;
     return QStringLiteral("yt-dlp 没能下完这条内容。稍后再试一次，或换一个后端。");
+}
+
+QString downloadFailureReason(QStringView backendOutput, const QString &platform)
+{
+    return downloadReason(classifyFailure(backendOutput), platform);
 }
 
 DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry)
 {
     // 只看进程最终报错。先前请求或分片的重试告警不决定整项是否重投。
     const auto start = backendOutput.lastIndexOf(u"ERROR:");
-    const auto error = start < 0 ? backendOutput : backendOutput.sliced(start);
+    const auto error = start < 0 ? QStringView{} : backendOutput.sliced(start).split(u'\n').first();
     const auto kind = classifyFailure(error);
-    auto reason = downloadFailureReason(error, entry.platform);
+    auto reason = downloadReason(kind, entry.platform);
     if (entry.web && (kind == FailureKind::AccessDenied || kind == FailureKind::LoginRequired)) {
         reason = entry.web->discovered
             ? QStringLiteral("网页登录或视频地址已失效。请在来源页登录并重新获取视频。")

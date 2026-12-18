@@ -250,6 +250,7 @@ private:
         std::optional<dtk::RemoteDownload> remote;
         QList<IngestProduct> products;
         QString retryReason;
+        std::optional<int> retrySeconds; // 尚未通知为空。倒计时归零后仍须等派发名额。
 
         QueueRecord record(QueueState state, const QString &failure = {}) const;
     };

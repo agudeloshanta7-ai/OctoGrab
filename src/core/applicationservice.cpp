@@ -411,12 +411,12 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
-                static constexpr int delays[] = {10, 30, 90};
                 const int used = attempt->options.automaticRetries;
-                if (failure.transient && !failure.submissionUncertain && used >= 0 && used < std::size(delays)
+                if (failure.transient && !failure.submissionUncertain
+                    && used >= 0 && used < std::ssize(retryDelaysSeconds)
                     && (adapter->id() == BackendId::YtDlp || attempt->remote)) {
                     auto &waiting = m_queued.emplaceBack(*attempt);
-                    waiting.options.retryAtMs = m_now() + delays[used] * 1000;
+                    waiting.options.retryAtMs = m_now() + retryDelaysSeconds[used] * 1000;
                     waiting.retryReason = safeFailureReason(failure.reason);
                     saveQueue();
                     updateRetries();
@@ -427,6 +427,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 if (!m_queuePath.isEmpty() || attempt->entry.web || adapter->id() == BackendId::Dtk
                     || attempt->options.automaticRetries) {
                     auto record = attempt->record(QueueState::Failed, failure.reason);
+                    record.loginRequired = failure.loginRequired;
                     if (adapter->id() == BackendId::Dtk && !record.remote) {
                         record.started = failure.submissionUncertain;
                         record.request.options->submissionUncertain = failure.submissionUncertain;
@@ -1216,6 +1217,7 @@ QStringList ApplicationService::moveQueued(const QString &key, const QString &de
 bool ApplicationService::pauseDownload(const QString &platform, const QString &contentId)
 {
     if (auto queued = takeAttempt(m_queued, platform, contentId)) {
+        queued->retrySeconds.reset();
         m_paused.append(std::move(*queued));
         saveQueue();
         emit downloadPaused(platform, contentId);
@@ -1484,8 +1486,9 @@ bool ApplicationService::retryNow(const QString &key, qint64 retryAtMs)
     if (!retryAtMs)
         return false;
     for (auto &task : m_queued) {
-        if (task.options.retryAtMs == retryAtMs && dedupeKey(task.entry) == key) {
-            task.options.retryAtMs = m_now();
+        if (task.options.retryAtMs == retryAtMs && task.retrySeconds > 0 && dedupeKey(task.entry) == key) {
+            task.options.retryAtMs = qMax<qint64>(1, m_now());
+            saveQueue();
             updateRetries();
             return true;
         }
@@ -1497,33 +1500,29 @@ void ApplicationService::updateRetries()
 {
     bool waiting = false;
     bool ready = false;
-    const auto now = m_now();
+    const auto now = qMax<qint64>(1, m_now());
     // 信号可能同步暂停或取消，发出通知时不持有队列迭代器。
     QList<Attempt> updates;
     for (auto &task : m_queued) {
-        auto &options = task.options;
-        if (!options.retryAtMs)
+        const auto deadline = task.options.retryAtMs;
+        if (!deadline || task.retrySeconds == 0)
             continue;
-        if (options.retryAtMs <= now) {
-            options.retryAtMs = 0;
-            ++options.automaticRetries;
-            ++options.retries;
-            task.retryReason.clear();
-            ready = true;
-        } else {
-            waiting = true;
-        }
+        const auto remaining = std::clamp<qint64>(deadline - now, 0,
+            retryDelaysSeconds[task.options.automaticRetries] * 1000);
+        const int seconds = (remaining + 999) / 1000;
+        waiting |= seconds > 0;
+        ready |= seconds == 0;
+        if (task.retrySeconds == seconds)
+            continue;
+        task.retrySeconds = seconds;
         updates.append(task);
     }
     if (!waiting)
         m_retryTimer.stop();
     else if (!m_retryTimer.isActive())
         m_retryTimer.start();
-    if (ready)
-        saveQueue();
     for (const auto &task : std::as_const(updates)) {
-        const int seconds = task.options.retryAtMs ? (task.options.retryAtMs - now + 999) / 1000 : 0;
-        emit downloadRetryChanged(task.entry.platform, task.entry.contentId, seconds,
+        emit downloadRetryChanged(task.entry.platform, task.entry.contentId, *task.retrySeconds,
                                   task.options, task.retryReason);
     }
     if (ready)
@@ -1538,7 +1537,7 @@ void ApplicationService::pumpQueue()
     QScopedValueRollback<bool> pumping(m_pumping, true);
     while (!m_queued.isEmpty()) {
         auto available = std::ranges::find_if(m_queued, [this](const Attempt &task) {
-            return !task.options.retryAtMs
+            return (!task.options.retryAtMs || task.retrySeconds == 0)
                 && (m_running.size() < m_maxConcurrentDownloads || !task.products.isEmpty());
         });
         if (available == m_queued.end())
@@ -1550,10 +1549,20 @@ void ApplicationService::pumpQueue()
             continue;
         }
         next.started = true;
+        const bool retry = next.options.retryAtMs != 0;
+        if (retry) {
+            next.options.retryAtMs = 0;
+            next.retrySeconds.reset();
+            next.retryReason.clear();
+            ++next.options.automaticRetries;
+            ++next.options.retries;
+        }
         // 先记账再启动：同步应答的适配器会在 download() 里就把完成事件发完，
         // 那时 takeRunning 要能找到这一条。
         m_running.append(next);
         const bool saved = saveQueue();
+        if (retry)
+            emit downloadRetryChanged(next.entry.platform, next.entry.contentId, 0, next.options, {});
         emit downloadStarted(next.entry.platform, next.entry.contentId,
                              next.adapter->provenanceFor(next.entry.platform));
         // 先持久化“可能已提交”。即使在 POST 到达后、收到任务号前退出，也不会再投。
