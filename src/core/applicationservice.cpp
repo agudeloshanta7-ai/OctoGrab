@@ -54,34 +54,73 @@ qint64 addBytes(qint64 a, qint64 b)
     return a + qMin(b, std::numeric_limits<qint64>::max() - a);
 }
 
+bool separateStreams(const MediaEntry &entry, const TierSelection &tier)
+{
+    return tier.mediaType == MediaType::Video
+        && !entry.tierFormats.value(tier.quality).audioFormatId.isEmpty();
+}
+
+bool embedsSubtitles(const IngestProduct &product, const TaskOptions &options)
+{
+    if (!options.embedSubtitles || product.subtitles.isEmpty())
+        return false;
+    const auto container = convertsAnything(options.format)
+        ? options.format.container
+        : containerFormatForName(QFileInfo(product.original.path).suffix().toLower())
+              .value_or(ContainerFormat::Keep);
+    return containerAcceptsSrt(container);
+}
+
+bool needsConversion(const MediaEntry &entry, const FormatSelection &format,
+                     AudioFormat audio, bool embed)
+{
+    if (entry.requestedAudioFormat || entry.mediaType == MediaType::Audio)
+        return entry.requestedAudioFormat.value_or(audio) != AudioFormat::Keep;
+    return convertsAnything(format) || embed;
+}
+
 struct SpaceBudget {
     SpaceEstimate estimate;
     qint64 conversion = 0;
+    QList<qint64> merges;
 
-    void add(const MediaEntry &entry, const TaskOptions &options, AudioFormat audio,
-             std::optional<qint64> total = {}, qint64 downloaded = 0)
+    void addStaged(qint64 size, bool converts)
     {
-        const auto size = total > 0 ? *total : estimatedBytes(entry, options.tier);
-        if (size <= 0) {
-            ++estimate.unknownCount;
-            return;
-        }
         estimate.libraryBytes = addBytes(estimate.libraryBytes, size);
-        estimate.stagingBytes = addBytes(estimate.stagingBytes, size - std::clamp<qint64>(downloaded, 0, size));
-        const bool isAudio = entry.requestedAudioFormat || entry.mediaType == MediaType::Audio
-                             || options.tier.mediaType == MediaType::Audio;
-        const bool converts = isAudio ? entry.requestedAudioFormat.value_or(audio) != AudioFormat::Keep
-                                      : convertsAnything(options.format)
-                                            || (options.embedSubtitles && !entry.requestedSubtitles.isEmpty());
         // 下载可并行，转换串行。按原件大小估算成品，只加最大的一份。
         if (converts)
             conversion = qMax(conversion, size);
     }
 
-    SpaceEstimate check(VolumeSpace staging, VolumeSpace library) const
+    void add(const MediaEntry &entry, const TaskOptions &options, AudioFormat audio,
+             std::optional<qint64> total = {}, qint64 downloaded = 0)
+    {
+        // 分流进度只报当前一条流，不能用它覆盖已知的音视频合计。
+        const auto selected = estimatedBytes(entry, options.tier);
+        const auto size = options.separateStreams || !(total > 0)
+            ? qMax(selected, total.value_or(0)) : *total;
+        if (size <= 0) {
+            ++estimate.unknownCount;
+            return;
+        }
+        estimate.stagingBytes = addBytes(estimate.stagingBytes, size - std::clamp<qint64>(downloaded, 0, size));
+        if (options.separateStreams) {
+            // 后端合并完成才交给串行转换，两阶段共用一份额外空间。
+            merges.append(size);
+            addStaged(size, false);
+            return;
+        }
+        addStaged(size, needsConversion(entry, options.format, audio,
+                                         options.embedSubtitles && !entry.requestedSubtitles.isEmpty()));
+    }
+
+    SpaceEstimate check(VolumeSpace staging, VolumeSpace library, int concurrent)
     {
         auto result = estimate;
         result.stagingBytes = addBytes(result.stagingBytes, conversion);
+        std::ranges::sort(merges, std::greater{});
+        for (int i = 0; i < concurrent && i < merges.size(); ++i)
+            result.stagingBytes = addBytes(result.stagingBytes, merges.at(i));
         result.sharedVolume = !staging.volume.isEmpty() && staging.volume == library.volume;
         result.stagingAvailable = staging.available;
         result.libraryAvailable = library.available;
@@ -108,9 +147,14 @@ SpaceEstimate ApplicationService::previewSpace(const QList<DownloadRequest> &req
                                                 const FormatSelection &format) const
 {
     SpaceBudget budget;
-    for (const auto &request : requests)
-        budget.add(request.entry, {tier, format, m_embedSubtitles}, m_audioFormat);
-    return budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory()));
+    for (const auto &request : requests) {
+        TaskOptions options{tier, format, m_embedSubtitles};
+        options.separateStreams = request.backend.value_or(BackendId::YtDlp) == BackendId::YtDlp
+                                  && separateStreams(request.entry, tier);
+        budget.add(request.entry, options, m_audioFormat);
+    }
+    return budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory()),
+                        m_maxConcurrentDownloads);
 }
 
 ApplicationService::ApplicationService(MediaLibrary library,
@@ -513,7 +557,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     options.backend = fallback->id();
                     m_queued.prepend(Attempt{fallback, attempt->entry, options});
                     saveQueue();
-                    emit downloadResumed(failure.platform, failure.contentId);
+                    emit downloadRetryChanged(failure.platform, failure.contentId, 0, options, {});
                     pumpQueue();
                     return;
                 }
@@ -874,14 +918,7 @@ void ApplicationService::beginIngest(PendingArtifact artifact)
     // 票 05：嵌入开关开着 + 有字幕 + 最终封装收得下（MP4/MKV）时，保持原样也进队列
     // （mux 必须起 ffmpeg）；收不下的容器静默缺席——能力缺席不是失败，不发 notice。
     const auto &format = options.format;
-    const bool wantsEmbed = options.embedSubtitles && !subtitleFiles.isEmpty();
-    // 最终封装：选了目标就是目标，保持原样跟源扩展名（认不出的名字落 Keep = 收不下）。
-    const ContainerFormat finalContainer =
-        convertsAnything(format)
-            ? format.container
-            : containerFormatForName(QFileInfo(stagedFilePath).suffix().toLower())
-                  .value_or(ContainerFormat::Keep);
-    const bool embedThisTime = wantsEmbed && containerAcceptsSrt(finalContainer);
+    const bool embedThisTime = embedsSubtitles(product, options);
     if (convertsAnything(format) || embedThisTime) {
         if (m_transcoder->hasFfmpeg()) {
             queueConversion(ConversionJob{stagedFilePath,
@@ -1229,6 +1266,9 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                         || task.entry.mediaType == MediaType::Audio))
                     task.entry.requestedAudioFormat = m_audioFormat;
             }
+            if (adapter->id() != BackendId::YtDlp || !task.entry.tierFormats.isEmpty())
+                task.options->separateStreams = adapter->id() == BackendId::YtDlp
+                    && separateStreams(task.entry, task.options->tier);
             m_queued.append(Attempt{adapter, task.entry, *task.options});
             if (failed != m_failed.cend() && failed->request.backend == task.backend) {
                 m_queued.last().stagingToken = failed->stagingToken;
@@ -1644,26 +1684,29 @@ void ApplicationService::updateRetries()
 bool ApplicationService::hasSpaceFor(const Attempt &next) const
 {
     SpaceBudget budget;
-    for (const auto &task : m_running)
-        budget.add(task.entry, task.options, m_audioFormat, task.totalBytes, task.downloadedBytes);
-    // 下载名额在转换前已释放，原件已落盘，成品仍要计入峰值和跨卷入库。
-    for (const auto &artifact : m_pendingConversions) {
-        budget.conversion = qMax(budget.conversion, artifact.sourceBytes);
-        budget.estimate.libraryBytes = addBytes(budget.estimate.libraryBytes, artifact.sourceBytes);
+    for (const auto &task : m_running) {
+        // dtk 报的是服务器进度，整份文件仍需拉回本机。
+        const auto local = task.options.backend == BackendId::Dtk ? 0 : task.downloadedBytes;
+        budget.add(task.entry, task.options, m_audioFormat, task.totalBytes, local);
     }
+    // 下载名额在转换前已释放，原件已落盘，成品仍要计入峰值和跨卷入库。
+    for (const auto &artifact : m_pendingConversions)
+        budget.addStaged(artifact.sourceBytes, true);
     if (next.products.isEmpty()) {
-        budget.add(next.entry, next.options, m_audioFormat, next.totalBytes, next.downloadedBytes);
+        const auto local = next.options.backend == BackendId::YtDlp ? next.downloadedBytes : 0;
+        budget.add(next.entry, next.options, m_audioFormat, next.totalBytes, local);
     } else {
         // 恢复本地处理时，原件或成品已经占用磁盘，只预留转换和跨卷入库所需的空间。
         for (const auto &product : next.products) {
             const qint64 bytes = QFileInfo(product.ready ? product.ready->path : product.original.path).size();
-            if (product.ready)
-                budget.estimate.libraryBytes = addBytes(budget.estimate.libraryBytes, bytes);
-            else
-                budget.add(product.entry, next.options, m_audioFormat, bytes, bytes);
+            const bool converts = !product.ready && m_transcoder->hasFfmpeg()
+                && needsConversion(product.entry, next.options.format, m_audioFormat,
+                                   embedsSubtitles(product, next.options));
+            budget.addStaged(bytes, converts);
         }
     }
-    return !budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory())).insufficient();
+    return !budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory()),
+                         m_maxConcurrentDownloads).insufficient();
 }
 
 void ApplicationService::setSpaceBlocked(bool blocked)
@@ -1695,11 +1738,16 @@ void ApplicationService::pumpQueue()
         });
         if (available == m_queued.end())
             break;
-        if (!hasSpaceFor(*available)) {
+        Attempt next = *available;
+        // 网页任务从头下载。普通续传只扣除仍在临时区的进度，后续并发派发沿用核实值。
+        if (next.products.isEmpty() && next.options.backend == BackendId::YtDlp && next.downloadedBytes > 0) {
+            next.downloadedBytes = next.entry.web ? 0 : qMin(next.downloadedBytes,
+                next.adapter->discardableBytes(next.entry.platform, next.entry.contentId));
+        }
+        if (!hasSpaceFor(next)) {
             setSpaceBlocked(true);
             break;
         }
-        Attempt next = std::move(*available);
         m_queued.erase(available);
         if (!next.products.isEmpty()) {
             processProducts(next.record(QueueState::Running), true);

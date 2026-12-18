@@ -274,6 +274,8 @@ QJsonObject encode(const QueueRecord &task)
     };
     if (task.loginRequired)
         row.insert("loginRequired", true);
+    if (options.separateStreams)
+        row.insert("separateStreams", true);
     if (entry.web) {
         row.insert("web", entry.web->discovered ? "discovered" : "playlist");
         if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
@@ -386,6 +388,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     DownloadRequest request{entry, *backend};
     request.options = TaskOptions{{*type, *quality}, {*container, *codec}, row["embed"].toBool(),
                                   created, retries, *backend, direct};
+    request.options->separateStreams = row["separateStreams"].toBool();
     if (request.entry.web) {
         request.entry.web->tier = request.options->tier;
         request.entry.web->format = request.options->format;

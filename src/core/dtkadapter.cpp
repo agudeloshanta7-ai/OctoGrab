@@ -594,8 +594,11 @@ void DtkAdapter::failDownload(DownloadJob *job, const QString &reason, bool tran
     const QString platform = job->entry.platform;
     const QString contentId = job->entry.contentId;
     finishDownload(job);
-    emit downloadFailed(DownloadFailure{platform, contentId,
-        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId, transient, false, diskFull});
+    DownloadFailure failure{platform, contentId, job->awaitingId ? dtk::uncertainSubmissionReason() : reason};
+    failure.submissionUncertain = job->awaitingId;
+    failure.transient = transient;
+    failure.diskFull = diskFull;
+    emit downloadFailed(failure);
 }
 
 void DtkAdapter::finishDownload(DownloadJob *job)

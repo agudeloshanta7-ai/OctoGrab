@@ -598,6 +598,110 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void splitStreamsNeedMergeSpaceEvenWhenKeepingFormat()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        auto video = candidate();
+        video.tierFormats[QualityTier::BestAvailable] = {"137", "140", 1080, 30, "avc1", 100};
+        qint64 free = 150;
+        auto probe = [&](const QString &) { return VolumeSpace{"shared", free}; };
+        {
+            MainSeam first;
+            first.service.setSpaceProbe(probe);
+            first.service.restoreQueue(path);
+            const auto preview = first.service.previewSpace({video}, {}, {});
+            QCOMPARE(preview.libraryBytes, 100);
+            QCOMPARE(preview.stagingBytes, 200);
+            QVERIFY(preview.insufficient());
+            // 后端合并后才交给转换器。两份额外成品不会同时存在。
+            QCOMPARE(first.service.previewSpace({video}, {}, {ContainerFormat::Mp4}).stagingBytes, 200);
+            QVERIFY(first.service.download(video, {}));
+            QCOMPARE(first.adapter.startedDownloads(), 0);
+        }
+        MainSeam next;
+        next.service.setSpaceProbe(probe);
+        QCOMPARE(next.service.restoreQueue(path).size(), 1);
+        next.service.continueRestoredDownloads();
+        QVERIFY(next.service.spaceBlocked());
+        free = 200;
+        next.service.continueAfterSpace();
+        QCOMPARE(next.adapter.startedDownloads(), 1);
+    }
+
+    void restoredSubtitleMuxStillNeedsOutputSpace()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        adapter.scriptSubtitles({"en"});
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(data.filePath("library")), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.setEmbedSubtitles(true);
+            first.restoreQueue(path, data.path());
+            auto item = candidate();
+            item.requestedSubtitles = {"en"};
+            QVERIFY(first.download(item, {}));
+            QCOMPARE(converter.jobs.size(), 1);
+        }
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(data.filePath("library")), nullptr, {}, &converter);
+        next.addAdapter(&adapter);
+        next.setFfmpegPath("fake");
+        qint64 free = 1;
+        next.setSpaceProbe([&](const QString &) { return VolumeSpace{"one", free}; });
+        QCOMPARE(next.restoreQueue(path, data.path()).size(), 1);
+        next.continueRestoredDownloads();
+        QVERIFY(next.spaceBlocked());
+        QVERIFY(converter.jobs.isEmpty());
+        free = 100;
+        next.continueAfterSpace();
+        QCOMPARE(converter.jobs.size(), 1);
+        QCOMPARE(adapter.startedDownloads(), 1);
+    }
+
+    void remoteProgressDoesNotFreeLocalSpace()
+    {
+        MainSeam seam;
+        FakeBackendAdapter dtk(BackendId::Dtk, kDouyinHost, seam.stagingDir.path());
+        dtk.holdDownload(true);
+        seam.service.addAdapter(&dtk);
+        seam.service.setSpaceProbe([](const QString &) { return VolumeSpace{"one", 100}; });
+        QVERIFY(seam.service.download(douyinCandidate(), {}, BackendId::Dtk));
+        emit dtk.downloadProgressed({kDouyinPlatform, kDouyinContentId, 90, 100});
+        auto next = candidate();
+        next.sizeBytes = 50;
+        QVERIFY(seam.service.download(next, {}));
+        QVERIFY(seam.service.spaceBlocked());
+        QCOMPARE(seam.adapter.startedDownloads(), 0);
+    }
+
+    void restartingWebDownloadCannotReuseOldProgressAsFreeSpace()
+    {
+        MainSeam seam;
+        seam.adapter.holdDownload(true);
+        seam.adapter.scriptPauseSupport(true);
+        auto item = candidate();
+        item.web.emplace();
+        item.web->page = item.sourceUrl;
+        item.web->url = QUrl("https://cdn.test/video.mp4");
+        qint64 free = 100;
+        seam.service.setSpaceProbe([&](const QString &) { return VolumeSpace{"one", free}; });
+        QVERIFY(seam.service.download(item, {}));
+        emit seam.adapter.downloadProgressed({item.platform, item.contentId, 90, 100});
+        QVERIFY(seam.service.pauseDownload(item.platform, item.contentId));
+        free = 10;
+        QVERIFY(seam.service.resumeDownload(item.platform, item.contentId));
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        QVERIFY(seam.service.spaceBlocked());
+        free = 100;
+        seam.service.continueAfterSpace();
+        QCOMPARE(seam.adapter.startedDownloads(), 2);
+    }
+
     void restoredSpaceCheckKeepsSelectedSizeAndDirectConsent()
     {
         QTemporaryDir data;

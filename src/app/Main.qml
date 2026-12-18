@@ -464,6 +464,8 @@ Window {
                 text: qsTr("临时区或媒体库空间不足，已停止派发新任务。请腾出空间后继续。")
                 color: Theme.dangerFg
                 font.pixelSize: Theme.fontSizeMeta
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightMeta
                 font.contextFontMerging: true
                 wrapMode: Text.Wrap
             }

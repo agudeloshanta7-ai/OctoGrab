@@ -736,8 +736,10 @@ DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &ent
             : QStringLiteral("登录或清单地址已失效。请重新获取并提供 M3U8 地址。");
     }
     const bool transient = kind == FailureKind::Network || kind == FailureKind::TemporaryService;
-    return {entry.platform, entry.contentId, reason, false,
-            transient && !error.contains(u"fragment", Qt::CaseInsensitive), false, kind == FailureKind::DiskFull};
+    DownloadFailure failure{entry.platform, entry.contentId, reason};
+    failure.transient = transient && !error.contains(u"fragment", Qt::CaseInsensitive);
+    failure.diskFull = kind == FailureKind::DiskFull;
+    return failure;
 }
 
 QString productMissingReason(QStringView backendOutput)

@@ -74,6 +74,7 @@ struct TaskOptions {
     bool localProcessing = false; // 已收到产物，后续只核对本地文件，不再访问来源。
     int automaticRetries = 0;
     qint64 retryAtMs = 0;
+    bool separateStreams = false; // 仅用于合并空间估算，不保存或复用临时格式 ID。
 };
 
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。
