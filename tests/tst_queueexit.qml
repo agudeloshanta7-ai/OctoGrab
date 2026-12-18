@@ -18,6 +18,10 @@ TestCase {
             property int chosen: 2
             property int saves: 0
             property bool writable: true
+            property bool trayAvailable: true
+            property string closeAction: "ask"
+            property int backgrounds: 0
+            function ensureTray() { return trayAvailable }
             function saveAndShutdown(force) {
                 ++saves
                 return writable || force
@@ -28,6 +32,7 @@ TestCase {
                 id: prompt
                 session: host
                 chosen: host.chosen
+                onBackgroundRequested: ++host.backgrounds
                 onSaved: host.close()
             }
         }
@@ -83,6 +88,58 @@ TestCase {
         compare(paused.continued, 0)
         verify(!paused.banner.visible)
         paused.close()
+    }
+
+    function test_rememberTrayAndExplicitExit() {
+        const host = createTemporaryObject(fixture, test)
+        host.close()
+        tryCompare(host.prompt, "opened", true)
+        verify(findChild(host.prompt, "saveExit").activeFocus)
+        mouseClick(findChild(host.prompt, "rememberExit"))
+        mouseClick(findChild(host.prompt, "cancelExit"))
+        tryCompare(host.prompt, "visible", false)
+        compare(host.closeAction, "ask")
+        host.close()
+        tryCompare(host.prompt, "opened", true)
+        verify(!findChild(host.prompt, "rememberExit").checked)
+        mouseClick(findChild(host.prompt, "rememberExit"))
+        mouseClick(findChild(host.prompt, "backgroundExit"))
+        tryCompare(host.prompt, "visible", false)
+        compare(host.closeAction, "tray")
+        host.close()
+        compare(host.backgrounds, 2)
+        compare(host.saves, 0)
+        verify(!host.prompt.requestClose(true))
+        tryCompare(host.prompt, "opened", true)
+        verify(!findChild(host.prompt, "backgroundExit").visible)
+        mouseClick(findChild(host.prompt, "cancelExit"))
+        tryCompare(host.prompt, "visible", false)
+        host.chosen = 0
+        verify(host.prompt.requestClose(true))
+        compare(host.saves, 1)
+        host.close()
+    }
+
+    function test_unavailableTrayAndRememberSave() {
+        const host = createTemporaryObject(fixture, test, {closeAction: "tray", trayAvailable: false})
+        host.close()
+        tryCompare(host.prompt, "opened", true)
+        verify(!findChild(host.prompt, "backgroundExit").enabled)
+        compare(host.backgrounds, 0)
+        mouseClick(findChild(host.prompt, "rememberExit"))
+        mouseClick(findChild(host.prompt, "saveExit"))
+        tryCompare(host, "visible", false)
+        compare(host.closeAction, "save")
+        const next = createTemporaryObject(fixture, test, {closeAction: "save"})
+        next.close()
+        tryCompare(next.prompt, "opened", true)
+        compare(next.saves, 0)
+        mouseClick(findChild(next.prompt, "cancelExit"))
+        tryCompare(next.prompt, "visible", false)
+        next.chosen = 0
+        next.close()
+        tryCompare(next, "visible", false)
+        compare(next.saves, 1)
     }
 
     function test_pausedAndFailedOnly() {

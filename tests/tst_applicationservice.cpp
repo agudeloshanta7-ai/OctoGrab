@@ -801,6 +801,7 @@ private slots:
         QVERIFY(estimate.insufficient());
 
         QSignalSpy failures(&service, &ApplicationService::downloadFailed);
+        QSignalSpy results(&service, &ApplicationService::queueFinished);
         QCOMPARE(service.downloadBatch(requestsFor({first, next, paused}), {}).size(), 3);
         QCOMPARE(seam.adapter.startedDownloads(), 1); // 未知大小可以下载。
         QVERIFY(service.pauseDownload(paused.platform, paused.contentId));
@@ -808,6 +809,8 @@ private slots:
         QCOMPARE(seam.adapter.startedDownloads(), 1);
         QVERIFY(service.spaceBlocked());
         QCOMPARE(service.activeDownloads().value(dedupeKey(next)), ActiveDownload::Queued);
+        QCoreApplication::processEvents();
+        QVERIFY(results.isEmpty());
         staging = 39;
         service.setLibraryDirectory(other.path());
         QVERIFY(!service.previewSpace({next}, {}, {}).sharedVolume);
@@ -822,6 +825,9 @@ private slots:
         QCOMPARE(seam.adapter.lastRequestedEntry()->contentId, next.contentId);
         QCOMPARE(service.activeDownloads().value(dedupeKey(paused)), ActiveDownload::Paused);
         QVERIFY(failures.isEmpty());
+        seam.adapter.completeNextDownload();
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(results.first(), QVariantList({2, 0, 1}));
     }
 
     void previewUsesSelectedTierAndOneSharedVolume()
@@ -863,6 +869,7 @@ private slots:
         adapter.holdDownload(true);
         QSignalSpy failed(&service, &ApplicationService::downloadFailed);
         QSignalSpy waiting(&service, &ApplicationService::downloadRetryChanged);
+        QSignalSpy results(&service, &ApplicationService::queueFinished);
         service.restoreQueue(data.filePath("queue.jsonl"));
         const auto original = service.downloadBatch({DownloadRequest{candidate()}}, {MediaType::Audio});
         QCOMPARE(original.size(), 1);
@@ -873,6 +880,8 @@ private slots:
             QCOMPARE(failed.size(), 0);
             QCOMPARE(service.activeDownloads().value(dedupeKey(candidate())), ActiveDownload::Queued);
             QCOMPARE(waiting.last().at(2).toInt(), seconds);
+            QCoreApplication::processEvents();
+            QVERIFY(results.isEmpty());
             now += seconds * 1000 - 1;
             service.updateRetries();
             QCOMPARE(waiting.last().at(2).toInt(), 1);
@@ -888,6 +897,8 @@ private slots:
         QCOMPARE(adapter.startedDownloads(), 4);
         QCOMPARE(failed.size(), 1);
         QCOMPARE(failed.first().first().value<DownloadFailure>().reason, timeout.reason);
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(results.first(), QVariantList({0, 1, 0}));
         QVERIFY(service.activeDownloads().isEmpty());
         // 即使用户拿原始请求手动重试，也不能把已用完的自动重试次数清零。
         const auto manual = service.downloadBatch(original, {});
@@ -1686,6 +1697,53 @@ private slots:
         QVERIFY(!next.service.confirmDirectDownload(dedupeKey(entry)));
         QCOMPARE(next.specialized.startedDownloads(), 1);
     }
+    void traySpeedIncludesOnlyCurrentDownloads()
+    {
+        MainSeam seam;
+        auto &service = seam.service;
+        seam.adapter.holdDownload(true);
+        seam.adapter.scriptPauseSupport(true);
+        const auto a = candidate("a", {}, "a");
+        const auto b = candidate("b", {}, "b");
+        QCOMPARE(service.downloadBatch({a, b}, {}).size(), 2);
+        QCOMPARE(service.queueSummary().downloading, 2);
+        QVERIFY(!service.queueSummary().bytesPerSecond);
+        emit seam.adapter.downloadProgressed({kPlatform, "a", 1, 10, 100.0});
+        emit seam.adapter.downloadProgressed({kPlatform, "b", 2, 10, 200.0});
+        QCOMPARE(service.queueSummary().bytesPerSecond.value_or(-1), 300.0);
+        QVERIFY(service.pauseDownload(kPlatform, "a"));
+        QCOMPARE(service.queueSummary().bytesPerSecond.value_or(-1), 200.0);
+        QVERIFY(service.resumeDownload(kPlatform, "a"));
+        QVERIFY(!service.queueSummary().bytesPerSecond);
+    }
+
+    void queueReportsOneResultAfterTheLastRunnableTask()
+    {
+        MainSeam seam;
+        auto &service = seam.service;
+        seam.adapter.holdDownload(true);
+        seam.adapter.scriptPauseSupport(true);
+        service.setMaxConcurrentDownloads(4);
+        QSignalSpy results(&service, &ApplicationService::queueFinished);
+        const auto a = candidate("a", {}, "a");
+        const auto b = candidate("b", {}, "b");
+        const auto c = candidate("c", {}, "c");
+        const auto d = candidate("d", {}, "d");
+        QCOMPARE(service.downloadBatch({a, b, c, d}, {}).size(), 4);
+        QVERIFY(service.pauseDownload(kPlatform, "d"));
+        emit seam.adapter.downloadFailed({kPlatform, "b", "失败"});
+        emit seam.adapter.downloadFailed({kPlatform, "c", "请登录", false, false, true});
+        QCoreApplication::processEvents();
+        QVERIFY(results.isEmpty());
+        seam.adapter.completeNextDownload();
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(results.first(), QVariantList({1, 1, 2}));
+        QVERIFY(service.resumeDownload(kPlatform, "d"));
+        QVERIFY(service.cancelDownload(kPlatform, "d"));
+        QCoreApplication::processEvents();
+        QCOMPARE(results.size(), 1);
+    }
+
     void saveAndExitFreezesDispatchAndKeepsLatestProgress()
     {
         QTemporaryDir data;
@@ -5085,12 +5143,16 @@ void TstApplicationService::wechatArtifactConvertsBeforeIngest()
     service.setFormatSelection(FormatSelection{ContainerFormat::Mkv, VideoCodec::H264});
 
     QSignalSpy queued{&service, &ApplicationService::conversionQueued};
+    QSignalSpy results(&service, &ApplicationService::queueFinished);
     QFile file(QDir(stagingDir.path()).filePath(QStringLiteral("clip.mp4")));
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.write("wechat bytes");
     file.close();
     QVERIFY(queued.wait(2000));
     QCOMPARE(service.queueSummary().running, 1);
+    QCOMPARE(service.queueSummary().downloading, 0);
+    QCoreApplication::processEvents();
+    QVERIFY(results.isEmpty());
     QCOMPARE(service.library().entries().size(), qsizetype{0});
     QCOMPARE(transcoder.jobs.size(), qsizetype{1});
     QCOMPARE(transcoder.jobs.first().format.container, ContainerFormat::Mkv);
@@ -5104,6 +5166,8 @@ void TstApplicationService::wechatArtifactConvertsBeforeIngest()
     transcoder.finishNext(true, output);
     QCOMPARE(libraryChanged.size(), 1);
     QCOMPARE(service.queueSummary().running, 0);
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first(), QVariantList({1, 0, 0}));
     QCOMPARE(service.library().entries().size(), qsizetype{1});
     QCOMPARE(QFileInfo(service.library().entries().first().libraryPath).suffix(),
              QStringLiteral("mkv"));
@@ -6389,6 +6453,7 @@ void TstApplicationService::synchronousFailuresDrainInOrder()
         batch.append(candidate(kTitle, kAuthor, QString::number(i)));
 
     // 若在前一次失败回调内递归泵队列，后面接入的观察者会先看到末项。
+    QSignalSpy results(&seam.service, &ApplicationService::queueFinished);
     QStringList failures;
     connect(&seam.adapter, &BackendAdapter::downloadFailed, this,
             [&](const DownloadFailure &failure) { failures.append(failure.contentId); });
@@ -6396,6 +6461,8 @@ void TstApplicationService::synchronousFailuresDrainInOrder()
     QCOMPARE(failures.size(), batch.size());
     for (qsizetype i = 0; i < batch.size(); ++i)
         QCOMPARE(failures.at(i), batch.at(i).contentId);
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first(), QVariantList({0, 256, 0}));
 }
 
 QTEST_GUILESS_MAIN(TstApplicationService)

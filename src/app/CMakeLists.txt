@@ -34,6 +34,8 @@ target_sources(octograb PRIVATE
     entrylistmodel.cpp
     queueactions.h
     queueactions.cpp
+    systemtray.h
+    systemtray.cpp
     fontsetup.h
     fontsetup.cpp
     tierchoices.h

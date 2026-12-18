@@ -23,6 +23,7 @@
 #include "backendstatusmodel.h"
 #include "entrylistmodel.h"
 #include "queueactions.h"
+#include "systemtray.h"
 
 class QProcess;
 
@@ -133,6 +134,8 @@ class AppSession : public QObject
     // 行上「出处」那一格的覆盖入口随之回来。是偏好不是会话状态，所以持久化（QSettings）。
     Q_PROPERTY(bool smartMode READ smartMode NOTIFY smartModeChanged)
     Q_PROPERTY(bool autoResumeDownloads READ autoResumeDownloads NOTIFY autoResumeDownloadsChanged)
+    Q_PROPERTY(QString closeAction READ closeAction WRITE setCloseAction NOTIFY closeActionChanged)
+    Q_PROPERTY(bool queueNotifications READ queueNotifications WRITE setQueueNotifications NOTIFY queueNotificationsChanged)
 
     // ---- 字幕（v0.3 票 05）----
     //
@@ -308,6 +311,11 @@ public:
     bool selectionBarVisible() const;
     bool smartMode() const;
     bool autoResumeDownloads() const { return m_autoResumeDownloads; }
+    QString closeAction() const { return m_closeAction; }
+    void setCloseAction(const QString &action);
+    bool queueNotifications() const { return m_queueNotifications; }
+    void setQueueNotifications(bool enabled);
+    Q_INVOKABLE bool ensureTray() { return m_tray.ensureIcon(); }
 
     QStringList subtitleLanguages() const;
     QStringList subtitleMenuLabels() const;
@@ -532,6 +540,10 @@ signals:
     void queueSummaryChanged();
     void smartModeChanged();
     void autoResumeDownloadsChanged();
+    void closeActionChanged();
+    void queueNotificationsChanged();
+    void trayOpenRequested(bool showQueue);
+    void trayExitRequested();
     // 字幕候选 / 勾选 / 摘要共用一个通知（它们在批次与勾选边界上一起变）；
     // 预设与嵌入开关是设置窗的持久化偏好，各自一个。
     void subtitleSelectionChanged();
@@ -660,6 +672,7 @@ private:
     ApplicationService m_service;
     EntryListModel m_model;
     QueueActions m_queueActions{m_model, m_service};
+    SystemTray m_tray{m_service};
     // 解析窗的批次模型（票 18）：选择状态、退役标志那套机制原样复用，只是不收库行。
     EntryListModel m_batchModel;
     // 被下载领走或导入（v0.3 票 07）、还没入库的行（票 18）。它们离开批次、住主列表，走既有
@@ -684,6 +697,8 @@ private:
     //（旧键 download/autoAfterResolve 一次性迁移）。
     bool m_smartMode = true;
     bool m_autoResumeDownloads = false;
+    QString m_closeAction = QStringLiteral("ask");
+    bool m_queueNotifications = true;
     int m_restoredCount = 0;
 
     // ---- 字幕（v0.3 票 05）----

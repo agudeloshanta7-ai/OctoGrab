@@ -399,6 +399,23 @@ Window {
                         HintText {
                             text: qsTr("仅继续来源可核实的普通下载。已暂停和失败的任务仍需手动处理。")
                         }
+
+                        RowLayout {
+                            spacing: Theme.space2
+                            FieldLabel { text: qsTr("有任务执行或等待时关闭主窗口") }
+                            ComboBox {
+                                readonly property var actions: ["ask", "save", "tray"]
+                                model: [qsTr("每次询问"), qsTr("保存队列并退出"), qsTr("转入系统托盘")]
+                                currentIndex: actions.indexOf(settingsWindow.session.closeAction)
+                                onActivated: settingsWindow.session.closeAction = actions[currentIndex]
+                            }
+                        }
+
+                        Switch {
+                            text: qsTr("队列处理完毕时发送汇总通知")
+                            checked: settingsWindow.session.queueNotifications
+                            onToggled: settingsWindow.session.queueNotifications = checked
+                        }
                     }
 
                     // ---- 媒体库 ----

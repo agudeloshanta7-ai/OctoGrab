@@ -69,6 +69,8 @@ const QLatin1StringView kKeyProxyUser{"download/proxyUser"};
 const QLatin1StringView kKeyProxyPassword{"download/proxyPassword"};
 const QLatin1StringView kKeyMaxConcurrent{"download/maxConcurrent"};
 const QLatin1StringView kKeyAutoResume{"download/autoResume"};
+const QLatin1StringView kKeyCloseAction{"download/closeAction"};
+const QLatin1StringView kKeyQueueNotifications{"download/queueNotifications"};
 const QLatin1StringView kKeyLimitRate{"download/limitRate"};
 
 QString storedValue(const QString &key)
@@ -225,6 +227,14 @@ AppSession::AppSession(QObject *parent)
 {
     // 解析窗的默认勾选不用于主列表，队列单独管理多选。
     m_model.setSelectionEnabled(false);
+    connect(&m_tray, &SystemTray::openRequested, this, &AppSession::trayOpenRequested);
+    connect(&m_tray, &SystemTray::exitRequested, this, &AppSession::trayExitRequested);
+    connect(&m_tray, &SystemTray::pauseRequested, &m_queueActions, &QueueActions::pauseAll);
+    connect(&m_tray, &SystemTray::resumeRequested, &m_queueActions, &QueueActions::resumeAll);
+    connect(&m_service, &ApplicationService::queueFinished, this, [this](int ok, int failed, int attention) {
+        if (m_queueNotifications)
+            m_tray.notify(ok, failed, attention);
+    });
     connect(&m_service, &ApplicationService::spaceBlockedChanged, this, &AppSession::spaceBlockedChanged);
     connect(&m_model, &EntryListModel::queueChanged, this, &AppSession::queueSummaryChanged);
     // 微信补扫产物可以直接进入转换，主列表中还没有对应的行。
@@ -1284,6 +1294,24 @@ bool AppSession::saveAndShutdown(bool allowUnsaved)
     stopOwnedProcesses(*this);
     m_wechat.shutdown();
     return true;
+}
+
+void AppSession::setCloseAction(const QString &action)
+{
+    if (action == m_closeAction || (action != "ask" && action != "tray" && action != "save"))
+        return;
+    m_closeAction = action;
+    storeValue(QString::fromLatin1(kKeyCloseAction), action);
+    emit closeActionChanged();
+}
+
+void AppSession::setQueueNotifications(bool enabled)
+{
+    if (enabled == m_queueNotifications)
+        return;
+    m_queueNotifications = enabled;
+    QSettings().setValue(QString::fromLatin1(kKeyQueueNotifications), enabled);
+    emit queueNotificationsChanged();
 }
 
 void AppSession::setAutoResumeDownloads(bool enabled)
@@ -2474,6 +2502,10 @@ void AppSession::loadPersistedSettings()
                      && proxyConfigured();
     m_maxConcurrent = qBound(1, settings.value(QString::fromLatin1(kKeyMaxConcurrent), 3).toInt(), 8);
     m_autoResumeDownloads = settings.value(QString::fromLatin1(kKeyAutoResume), false).toBool();
+    const auto closeAction = settings.value(QString::fromLatin1(kKeyCloseAction)).toString();
+    if (closeAction == "tray" || closeAction == "save")
+        m_closeAction = closeAction;
+    m_queueNotifications = settings.value(QString::fromLatin1(kKeyQueueNotifications), true).toBool();
     m_service.setMaxConcurrentDownloads(m_maxConcurrent);
     // 存的是规范化字符串；万一被手改成认不出的写法，按不限速处理，不猜。
     m_limitRate = ytdlp::normalizeLimitRate(storedValue(QString::fromLatin1(kKeyLimitRate)))

@@ -30,6 +30,8 @@ struct QueueSummary {
     qsizetype paused;
     qsizetype failed;
     qsizetype awaitingConsent; // 已暂停中仅等待本次启动确认的数量。
+    qsizetype downloading;
+    std::optional<double> bytesPerSecond;
 };
 
 struct VolumeSpace {
@@ -230,6 +232,7 @@ signals:
     void spaceBlockedChanged();
     void resolvingChanged();
     void activeDownloadsChanged();
+    void queueFinished(int succeeded, int failed, int needsAttention);
     void queueWarning(const QString &message);
     // 解析出的条目列表变了：一次新解析开始时清空、解析结果到达时重填。
     // QML 绑不上 const 引用，条目列表要有通知才算能被界面消费。
@@ -284,6 +287,7 @@ private:
         QList<IngestProduct> products;
         QString retryReason;
         std::optional<int> retrySeconds; // 尚未通知为空。倒计时归零后仍须等派发名额。
+        std::optional<double> bytesPerSecond;
 
         QueueRecord record(QueueState state, const QString &failure = {}) const;
     };
@@ -390,6 +394,9 @@ private:
     // 已暂停的尝试：未派发或已停止进程，恢复时原参重新入队。
     QList<Attempt> m_paused;
     QList<QueueRecord> m_failed;
+    int m_ingestedTasks = 0;
+    QHash<QString, bool> m_batchFailures; // 本轮失败的任务键 → 是否需要用户介入。
+    QTimer m_completionCheck;
     QString m_queuePath;
     QString m_stagingRoot;
     std::function<VolumeSpace(const QString &)> m_spaceProbe;

@@ -181,6 +181,21 @@ ApplicationService::ApplicationService(MediaLibrary library,
     m_retryTimer.setInterval(1000);
     m_retryTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_retryTimer, &QTimer::timeout, this, &ApplicationService::updateRetries);
+    // 等本轮同步回调、批量继续和派发全部返回，再核对真实队列。暂停、取消本身不触发通知。
+    m_completionCheck.setSingleShot(true);
+    connect(this, &ApplicationService::activeDownloadsChanged, this, [this] {
+        if (m_running.isEmpty() && m_queued.isEmpty())
+            m_completionCheck.start();
+    });
+    connect(&m_completionCheck, &QTimer::timeout, this, [this] {
+        if (m_shuttingDown || !m_running.isEmpty() || !m_pendingRuns.isEmpty() || !m_queued.isEmpty()
+            || (!m_ingestedTasks && m_batchFailures.isEmpty()))
+            return;
+        const int attention = std::ranges::count(m_batchFailures, true);
+        const int failed = m_batchFailures.size() - attention;
+        m_batchFailures.clear();
+        emit queueFinished(std::exchange(m_ingestedTasks, 0), failed, attention + m_paused.size());
+    });
 
     // 首帧图落盘（票 20）：登记到对应条目上再通知界面刷新那一行。条目在抽帧期间被删了
     // 就什么都不发——jpg 留在库目录里也只是孤儿，不影响索引。
@@ -331,8 +346,16 @@ RoutedEntry ApplicationService::restoredEntry(const DownloadRequest &request) co
 QueueSummary ApplicationService::queueSummary() const
 {
     const auto pending = std::ranges::count_if(m_paused, &Attempt::awaitingConsent);
+    std::optional<double> speed = 0;
+    for (const auto &task : m_running) {
+        if (!task.bytesPerSecond || !qIsFinite(*task.bytesPerSecond) || *task.bytesPerSecond < 0) {
+            speed.reset();
+            break;
+        }
+        *speed += *task.bytesPerSecond;
+    }
     return {m_running.size() + m_pendingRuns.size(), m_queued.size(),
-            m_paused.size(), m_failed.size(), pending};
+            m_paused.size(), m_failed.size(), pending, m_running.size(), speed};
 }
 
 void ApplicationService::continueRestoredDownloads()
@@ -512,6 +535,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 if (task != m_running.end()) {
                     task->downloadedBytes = progress.downloadedBytes;
                     task->totalBytes = progress.totalBytes;
+                    task->bytesPerSecond = progress.bytesPerSecond;
                     if (!m_queuePath.isEmpty() && !m_progressSave.isActive())
                         m_progressSave.start();
                     emit downloadProgressed(progress);
@@ -616,6 +640,7 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     m_failed.append(record);
                     saveQueue();
                 }
+                m_batchFailures.insert(dedupeKey(attempt->entry), failure.loginRequired || failure.submissionUncertain);
                 emit downloadFailed(failure);
                 pumpQueue();
             });
@@ -1008,6 +1033,7 @@ void ApplicationService::finishArtifact(int runId)
 void ApplicationService::finalizeRun(int runId)
 {
     PendingRun run = m_pendingRuns.take(runId);
+    m_completionCheck.start();
     const bool succeeded = run.ingested > 0;
     if (run.ingested < run.total) {
         const QString reason = tr("%1 个文件未能入库。请核对原件、成品、字幕和库目录权限，再重试本地处理。")
@@ -1016,12 +1042,15 @@ void ApplicationService::finalizeRun(int runId)
             run.task->state = QueueState::Failed;
             run.task->failure = reason;
             m_failed.append(*run.task);
+            m_batchFailures.insert(dedupeKey(run.task->request.entry), false);
             saveQueue();
         }
         emit downloadFailed({run.platform, run.contentId, reason});
         // 微信没有下载行，批量直投也可能仅有部分文件失败。
         emit ingestFailed(reason);
     } else {
+        if (succeeded)
+            ++m_ingestedTasks;
         saveQueue();
     }
 
@@ -1314,6 +1343,8 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         }
     }
     if (!accepted.isEmpty()) {
+        for (const auto &key : std::as_const(added))
+            m_batchFailures.remove(key);
         m_failed.removeIf([&](const QueueRecord &task) { return added.contains(dedupeKey(task.request.entry)); });
         saveQueue();
         // 先让主列表接手路由和参数，再从分组预览中移除。拒收项仍归解析窗。
@@ -1372,6 +1403,7 @@ void ApplicationService::forgetFailedTasks(const QList<MediaEntry> &entries)
             }))
             discardProgress(entry);
         m_failed.removeIf([&](const QueueRecord &task) { return dedupeKey(task.request.entry) == key; });
+        m_batchFailures.remove(key);
         if (m_submittedKeys.remove(key))
             changed |= dropResolvedEntry(entry.platform, entry.contentId);
     }
@@ -1788,6 +1820,7 @@ void ApplicationService::pumpQueue()
             continue;
         }
         next.started = true;
+        next.bytesPerSecond.reset();
         const bool retry = next.options.retryAtMs != 0;
         if (retry) {
             next.options.retryAtMs = 0;

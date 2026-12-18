@@ -1035,13 +1035,13 @@ EntryListModel::Eligibility EntryListModel::eligibility(const Row &row, QueueAct
     return Eligibility::WrongState;
 }
 
-EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, const QString &singleKey) const
+EntryListModel::QueuePlan EntryListModel::queuePlan(const QString &command, const QString &singleKey, bool all) const
 {
     const auto action = queueCommands.constFind(command);
     if (action == queueCommands.cend())
         return {};
     QueuePlan plan{action.value()};
-    const bool selected = singleKey.isEmpty() && selectedCount() > 0;
+    const bool selected = !all && singleKey.isEmpty() && selectedCount() > 0;
     const bool global = singleKey.isEmpty() && !selected;
     if (global && (plan.action == QueueAction::Cancel || plan.action == QueueAction::Remove))
         return plan;

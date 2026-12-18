@@ -241,6 +241,36 @@ private slots:
     void taskDetailsAndRetryFollowAcceptedRequestAcrossViews();
     void changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
+    void trayActionsIgnoreSearchAndSelection()
+    {
+        QTemporaryDir temp;
+        FakeBackendAdapter yt(BackendId::YtDlp, "www.youtube.com", temp.path());
+        yt.scriptPauseSupport(true);
+        yt.holdDownload(true);
+        ApplicationService service{MediaLibrary{temp.filePath("library")}};
+        service.addAdapter(&yt);
+        service.setMaxConcurrentDownloads(1);
+        EntryListModel model;
+        connectQueueModel(service, model);
+        QueueActions actions(model, service);
+        const auto a = entry("a", "needle");
+        const auto b = entry("b", "other");
+        model.sync({{a}, {b}}, {});
+        model.setCategory(EntryListModel::Category::Queue);
+        QCOMPARE(service.downloadBatch({a, b}, {}).size(), 2);
+        model.setSearchText("needle");
+        model.setAllVisibleSelected(true);
+        QCOMPARE(model.selectedCount(), 1);
+        actions.pauseAll();
+        QCOMPARE(service.queueSummary().paused, 2);
+        QCOMPARE(yt.startedDownloads(), 1);
+        QCOMPARE(model.selectedCount(), 1);
+        actions.resumeAll();
+        QCOMPARE(service.queueSummary().paused, 0);
+        QCOMPARE(service.queueSummary().downloading, 1);
+        QCOMPARE(service.queueSummary().waiting, 1);
+    }
+
     void queueSelectionOnlyIncludesVisibleTasks();
     void queueActionsCountApplicableTasksAndExplainSkips();
     void cancelConfirmationProtectsTheTasksAndTheirFiles();

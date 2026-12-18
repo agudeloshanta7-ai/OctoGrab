@@ -12,6 +12,8 @@ class QueueActions : public QObject
     Q_OBJECT
 public:
     QueueActions(EntryListModel &model, ApplicationService &service);
+    void pauseAll();
+    void resumeAll();
     Q_INVOKABLE void request(const QString &action, const QString &singleKey);
     Q_INVOKABLE void confirm(bool accepted);
     Q_INVOKABLE void move(const QString &key, const QString &destination);

@@ -144,7 +144,7 @@ public:
         QList<QueueTarget> targets;
         QMap<QString, int> skipped;
     };
-    QueuePlan queuePlan(const QString &action, const QString &singleKey = {}) const;
+    QueuePlan queuePlan(const QString &action, const QString &singleKey = {}, bool all = false) const;
     QVariantMap queueCounts() const;
     void removeFailedTasks(const QSet<QString> &keys);
     void setWaitingOrder(const QStringList &keys);

@@ -31,6 +31,28 @@ Window {
         session: app
         chosen: web.item?.chosen ?? 0
         onSaved: window.close()
+        onBackgroundRequested: {
+            app.hideSettingsWindow()
+            app.hideResolveWindow()
+            window.hide()
+        }
+    }
+
+    function showQueue() {
+        if (web.opened)
+            web.fold()
+        searchField.clear()
+        app.entries.queueFilter = 0
+        categories.currentIndex = 1
+    }
+
+    function restoreWindow() {
+        if (window.visibility === Window.Minimized)
+            window.showNormal()
+        else if (!window.visible)
+            window.show()
+        window.raise()
+        window.requestActivate()
     }
 
     function showWeb(address = "", key = "") {
@@ -44,6 +66,17 @@ Window {
 
     AppSession {
         id: app
+        onTrayOpenRequested: function(viewQueue) {
+            window.restoreWindow()
+            if (viewQueue)
+                window.showQueue()
+        }
+        onTrayExitRequested: {
+            if (exitDialog.requestClose(true))
+                window.close()
+            else
+                window.restoreWindow()
+        }
     }
 
     function recoverVideo(key) {
@@ -487,11 +520,7 @@ Window {
             Layout.rightMargin: Theme.space4
             Layout.topMargin: Theme.space2
             session: app
-            onViewRequested: {
-                searchField.clear()
-                app.entries.queueFilter = 0
-                categories.currentIndex = 1
-            }
+            onViewRequested: window.showQueue()
         }
 
         // ---- 分类 tabs 与搜索 ----

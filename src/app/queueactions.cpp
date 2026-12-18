@@ -11,6 +11,16 @@ QueueActions::QueueActions(EntryListModel &model, ApplicationService &service)
 {
 }
 
+void QueueActions::pauseAll()
+{
+    execute(m_model.queuePlan("pause", {}, true));
+}
+
+void QueueActions::resumeAll()
+{
+    execute(m_model.queuePlan("resume", {}, true));
+}
+
 void QueueActions::move(const QString &key, const QString &destination)
 {
     m_model.setWaitingOrder(m_service.moveQueued(key, destination));

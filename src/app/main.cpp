@@ -8,6 +8,8 @@
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
+    // 托盘期间所有窗口均可隐藏。真正退出由主窗口保存后显式触发。
+    app.setQuitOnLastWindowClosed(false);
     app.setApplicationName(QStringLiteral("OctoGrab"));
     app.setOrganizationName(QStringLiteral("OctoGrab"));
 
