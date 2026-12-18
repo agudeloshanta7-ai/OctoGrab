@@ -227,6 +227,10 @@ AppSession::AppSession(QObject *parent)
     m_model.setSelectionEnabled(false);
     connect(&m_service, &ApplicationService::spaceBlockedChanged, this, &AppSession::spaceBlockedChanged);
     connect(&m_model, &EntryListModel::queueChanged, this, &AppSession::queueSummaryChanged);
+    // 微信补扫产物可以直接进入转换，主列表中还没有对应的行。
+    connect(&m_service, &ApplicationService::conversionQueued, this, &AppSession::queueSummaryChanged);
+    connect(&m_service, &ApplicationService::activeDownloadsChanged, this, &AppSession::queueSummaryChanged);
+    connect(&m_service, &ApplicationService::libraryChanged, this, &AppSession::queueSummaryChanged);
     for (auto changed : {&AppSession::resolveWindowChanged, &AppSession::tierChanged,
                          &AppSession::formatChanged, &AppSession::libraryDirectoryChanged,
                          &AppSession::embedSubtitlesChanged, &AppSession::subtitleSelectionChanged,

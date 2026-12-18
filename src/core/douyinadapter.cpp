@@ -16,6 +16,7 @@
 
 #include <core/douyinoutput.h>
 #include <core/platform.h>
+#include <core/processshutdown.h>
 
 namespace octograb {
 
@@ -190,7 +191,7 @@ void DouyinAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                          .toUtf8());
     }
 
-    auto *process = new QProcess(this);
+    auto *process = newBackendProcess(this);
     process->setProgram(m_pythonExecutable);
     process->setArguments(douyin::downloadArguments(m_douyinDirectory, configPath));
     // 工作目录设成自备目录：上游按相对路径找它自己的模块，而配置里 auto_cookie 打开后

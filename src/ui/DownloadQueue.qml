@@ -108,7 +108,10 @@ Item {
                     list.returnToBounds()
                 }
             }
-            function onQueueFilterChanged() { pending = false }
+            function onQueueFilterChanged() {
+                pending = false
+                filters.currentIndex = queue.entries.queueFilter
+            }
         }
 
         delegate: Loader {

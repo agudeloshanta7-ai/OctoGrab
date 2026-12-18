@@ -41,6 +41,7 @@ TestCase {
             height: 160
             visible: true
             property int restoredCount: 4
+            property int queueCount: 4
             property var queueSummary: ({awaitingConsent: 2})
             property int continued: 0
             property bool viewed: false
@@ -50,6 +51,7 @@ TestCase {
                 id: banner
                 width: parent.width
                 session: window
+                queueCount: window.queueCount
                 onViewRequested: window.viewed = true
             }
         }
@@ -59,6 +61,11 @@ TestCase {
         const empty = createTemporaryObject(recovery, test, {restoredCount: 0})
         verify(!empty.banner.visible)
         empty.close()
+        const completed = createTemporaryObject(recovery, test, {queueCount: 0})
+        verify(!completed.banner.visible)
+        completed.queueCount = 1
+        verify(!completed.banner.visible)
+        completed.close()
         const host = createTemporaryObject(recovery, test)
         const resume = findChild(host.banner, "continueRestored")
         tryVerify(() => resume.visible && resume.enabled)

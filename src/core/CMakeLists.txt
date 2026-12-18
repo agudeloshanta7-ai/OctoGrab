@@ -42,6 +42,7 @@ qt_add_library(octograb_core STATIC
     mediatranscoder.cpp
     networktransfer.cpp
     platform.cpp
+    processshutdown.cpp
     provisioning.cpp
     proxyprobe.cpp
     router.cpp

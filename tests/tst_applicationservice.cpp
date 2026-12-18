@@ -5090,6 +5090,7 @@ void TstApplicationService::wechatArtifactConvertsBeforeIngest()
     file.write("wechat bytes");
     file.close();
     QVERIFY(queued.wait(2000));
+    QCOMPARE(service.queueSummary().running, 1);
     QCOMPARE(service.library().entries().size(), qsizetype{0});
     QCOMPARE(transcoder.jobs.size(), qsizetype{1});
     QCOMPARE(transcoder.jobs.first().format.container, ContainerFormat::Mkv);
@@ -5102,6 +5103,7 @@ void TstApplicationService::wechatArtifactConvertsBeforeIngest()
     const QSignalSpy libraryChanged{&service, &ApplicationService::libraryChanged};
     transcoder.finishNext(true, output);
     QCOMPARE(libraryChanged.size(), 1);
+    QCOMPARE(service.queueSummary().running, 0);
     QCOMPARE(service.library().entries().size(), qsizetype{1});
     QCOMPARE(QFileInfo(service.library().entries().first().libraryPath).suffix(),
              QStringLiteral("mkv"));

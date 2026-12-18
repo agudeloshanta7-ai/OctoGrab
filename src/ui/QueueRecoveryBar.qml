@@ -4,11 +4,15 @@ import QtQuick.Layouts
 RowLayout {
     id: bar
     required property var session
+    required property int queueCount
     signal viewRequested()
     readonly property int pending: session.queueSummary.awaitingConsent
     property bool dismissed: false
     property bool viewed: false
-    visible: session.restoredCount > 0 && !dismissed && (!viewed || pending > 0)
+    visible: queueCount > 0 && session.restoredCount > 0 && !dismissed && (!viewed || pending > 0)
+    // 自动继续可能在主窗口创建前就完成入库，后续添加新任务不能再唤回旧提示。
+    Component.onCompleted: if (!queueCount) dismissed = true
+    onQueueCountChanged: if (!queueCount) dismissed = true
     spacing: Theme.space3
 
     Text {

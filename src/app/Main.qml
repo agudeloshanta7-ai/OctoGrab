@@ -481,7 +481,7 @@ Window {
         }
 
         QueueRecoveryBar {
-            id: recoveryBar
+            queueCount: app.entries.queueCount
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space4
             Layout.rightMargin: Theme.space4
@@ -491,13 +491,6 @@ Window {
                 searchField.clear()
                 app.entries.queueFilter = 0
                 categories.currentIndex = 1
-            }
-            Connections {
-                target: app.entries
-                function onQueueChanged() {
-                    if (!app.entries.queueCount)
-                        recoveryBar.dismissed = true
-                }
             }
         }
 

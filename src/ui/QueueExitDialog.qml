@@ -25,24 +25,21 @@ Dialog {
         if (visible)
             return false
         saveFailed = false
-        if (!chosen && !summary.running && !summary.waiting) {
-            committed = session.saveAndShutdown(false)
-            if (committed)
-                return true
-            saveFailed = true
-        }
+        if (!chosen && !summary.running && !summary.waiting && trySave(false))
+            return true
         open()
         return false
     }
 
-    function finish(force) {
-        if (committed)
-            return
+    function trySave(force) {
         committed = session.saveAndShutdown(force)
-        if (committed)
+        saveFailed = !committed
+        return committed
+    }
+
+    function finish(force) {
+        if (!committed && trySave(force))
             saved()
-        else
-            saveFailed = true
     }
 
     contentItem: ColumnLayout {
@@ -63,6 +60,8 @@ Dialog {
                     lines.push(qsTr("网页嗅探还有 %1 项已选资源未提交，退出后将清空选择。").arg(dialog.chosen))
                 if (dialog.saveFailed)
                     lines.push(qsTr("未能保存下载队列。请检查磁盘空间和写入权限后重试。直接退出可能丢失任务和进度。"))
+                if (!lines.length)
+                    return qsTr("队列已清空，可以退出。")
                 return lines.join("\n")
             }
             color: dialog.saveFailed ? Theme.dangerFg : Theme.fgDefault

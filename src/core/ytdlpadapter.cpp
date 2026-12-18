@@ -13,6 +13,7 @@
 #include <QRegularExpression>
 
 #include <core/platform.h>
+#include <core/processshutdown.h>
 #include <core/ytdlpoutput.h>
 
 namespace octograb {
@@ -194,7 +195,7 @@ Provenance YtDlpAdapter::provenanceFor(const QString &platform) const{
 
 QProcess *YtDlpAdapter::prepareProcess(const QStringList &arguments)
 {
-    auto *process = new QProcess(this);
+    auto *process = newBackendProcess(this);
     process->setProgram(m_executablePath);
     process->setArguments(arguments);
     warnOnStartFailure(process);

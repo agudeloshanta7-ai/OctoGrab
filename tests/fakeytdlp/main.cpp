@@ -2,6 +2,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
 #include <QTextStream>
 #include <QThread>
 
@@ -44,6 +45,14 @@ int main(int argc, char *argv[])
     }
 
     const QString mode = qEnvironmentVariable("OCTOGRAB_FAKEYTDLP_MODE");
+    if (mode == "helper") {
+        // 模拟启动器把实际写入交给子进程（如 ffmpeg）。
+        qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+        QProcess worker;
+        worker.setProcessChannelMode(QProcess::ForwardedChannels);
+        worker.start(app.applicationFilePath(), args.mid(1));
+        return worker.waitForFinished(5000) ? worker.exitCode() : 1;
+    }
     const QString partPath = QDir(staging).filePath(id + QStringLiteral(".mp4.part"));
     const QString finalPath = QDir(staging).filePath(id + QStringLiteral(".mp4"));
     QTextStream out(stdout);

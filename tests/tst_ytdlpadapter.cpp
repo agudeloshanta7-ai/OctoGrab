@@ -118,6 +118,14 @@ private slots:
     void pauseKillsTheProcessSilentlyAndKeepsThePartFile();
     void cancelDiscardsEveryStagedFileOfTheContent();
     void restartReusesOnlyTheOriginalTaskDirectory();
+    void savingExitStopsTheWriterAndResumesOnConsent_data()
+    {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::newRow("direct") << QByteArray("run");
+#ifdef Q_OS_WIN
+        QTest::newRow("helper") << QByteArray("helper");
+#endif
+    }
     void savingExitStopsTheWriterAndResumesOnConsent();
     void resumeRerunsTheSameCommandAndCompletes();
     void pauseDuringMergeSelfHealsOnResume();
@@ -1305,7 +1313,10 @@ void TstYtDlpAdapter::savingExitStopsTheWriterAndResumesOnConsent()
     service.addAdapter(&first);
     service.restoreQueue(path);
     QSignalSpy progress(&service, &ApplicationService::downloadProgressed);
+    QFETCH(QByteArray, mode);
+    qputenv("OCTOGRAB_FAKEYTDLP_MODE", mode);
     QVERIFY(service.download(item, {}));
+    qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
     QVERIFY(progress.wait(5000));
     QVERIFY(service.saveAndShutdown());
     const auto part = stagedPath(data, item.contentId + ".mp4.part");

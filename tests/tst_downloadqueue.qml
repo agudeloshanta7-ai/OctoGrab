@@ -61,6 +61,20 @@ TestCase {
         }
     }
 
+    function test_showAllFromStartupWhileAlreadyInQueue() {
+        const host = createTemporaryObject(fixture, test)
+        host.entries.populate(4)
+        const failed = findChild(host.contentItem, "queueFilter4")
+        tryVerify(() => failed.width > 0 && failed.x > 0)
+        mouseClick(failed)
+        compare(host.entries.queueFilter, 4)
+        host.entries.queueFilter = 0
+        verify(findChild(host.contentItem, "queueFilter0").checked)
+        mouseClick(failed)
+        compare(host.entries.queueFilter, 4)
+        host.close()
+    }
+
     function test_retryCountdown_data() {
         return [{tag: "queue", all: false}, {tag: "all", all: true}]
     }
