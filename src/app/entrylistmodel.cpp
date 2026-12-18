@@ -12,6 +12,7 @@
 #include <QUrl>
 
 #include <core/backendid.h>
+#include <core/douyinoutput.h>
 
 namespace octograb {
 
@@ -304,6 +305,10 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
                            {"submissionUncertain", options.submissionUncertain},
                            {"web", task.entry.web.has_value()},
                            {"failure", row.failureReason},
+                           {"login", options.backend == BackendId::DouyinDownloader
+                                         && douyin::suggestsLogin(row.failureReason)},
+                           {"retrySeconds", row.retrySeconds},
+                           {"retryAtMs", options.retryAtMs},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
@@ -1444,6 +1449,31 @@ void EntryListModel::applyProgress(const DownloadProgress &progress)
         emit selectionChanged();
 }
 
+void EntryListModel::applyRetry(const QString &platform, const QString &contentId, int seconds,
+                                const TaskOptions &options, const QString &reason)
+{
+    const int source = sourceRowFor(platform, contentId);
+    if (source < 0)
+        return;
+    Row &row = m_rows[source];
+    if (!row.task || (row.downloadState != stateQueued && row.downloadState != stateDownloading))
+        return;
+    const bool requeue = row.downloadState == stateDownloading;
+    row.task->options = options;
+    row.retrySeconds = seconds;
+    row.failureReason = safeFailureReason(reason);
+    if (requeue) {
+        row.downloadState = stateQueued;
+        row.queueOrder = ++m_lastQueueOrder;
+        row.speedText.clear();
+        row.remainingText.clear();
+        queueStateChanged();
+    }
+    const int visible = visibleRowFor(source);
+    if (visible >= 0)
+        emit dataChanged(index(visible), index(visible));
+}
+
 void EntryListModel::applyFailure(const DownloadFailure &failure)
 {
     const int source = sourceRowFor(failure.platform, failure.contentId);
@@ -1542,6 +1572,7 @@ void EntryListModel::applyPaused(const QString &platform, const QString &content
         return;
 
     target.downloadState = statePaused;
+    target.retrySeconds = 0;
     // 进度冻结在当前百分比（定案 4），速度文字让位给「已暂停」（界面拼）。
     target.speedText.clear();
     target.failureReason.clear();
@@ -1596,6 +1627,7 @@ void EntryListModel::applyCancelled(const QString &platform, const QString &cont
     const bool wasSelectable = isSelectable(target);
     target.downloadState = statePending;
     target.task.reset();
+    target.retrySeconds = 0;
     target.selected = false;
     target.runningBackend.reset();
     target.queueOrder = 0;

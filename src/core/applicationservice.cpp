@@ -23,9 +23,11 @@ ApplicationService::ApplicationService(MediaLibrary library,
                                        HttpTransfer *coverTransfer,
                                        const QString &coverCacheDirectory,
                                        MediaTranscoder *transcoder,
-                                       QObject *parent)
+                                       QObject *parent,
+                                       std::function<qint64()> now)
     : QObject(parent),
       m_library(std::move(library)),
+      m_now(std::move(now)),
       m_covers(coverCacheDirectory.isEmpty() ? defaultCoverCacheDirectory() : coverCacheDirectory,
                coverTransfer,
                this),
@@ -35,6 +37,9 @@ ApplicationService::ApplicationService(MediaLibrary library,
     // 不继承上一次进程留下的任何状态。放在构造函数里而不是留给调用方，是因为忘掉这一步的
     // 后果是「库看起来空了」，而不是一个报错。
     m_library.rebuild();
+    m_retryTimer.setInterval(1000);
+    m_retryTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_retryTimer, &QTimer::timeout, this, &ApplicationService::updateRetries);
 
     // 首帧图落盘（票 20）：登记到对应条目上再通知界面刷新那一行。条目在抽帧期间被删了
     // 就什么都不发——jpg 留在库目录里也只是孤儿，不影响索引。
@@ -148,7 +153,7 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path, const Q
             m_paused.append({adapter, request.entry, *request.options, record.started,
                              record.downloadedBytes, record.totalBytes,
                              record.state != QueueState::Paused && !request.options->confirmDirect,
-                             record.stagingToken, record.remote, record.products});
+                             record.stagingToken, record.remote, record.products, record.failure});
         restored.append(record);
     }
     return restored;
@@ -196,6 +201,7 @@ void ApplicationService::continueRestoredDownloads()
     saveQueue();
     for (const auto &entry : std::as_const(resumed))
         emit downloadResumed(entry.platform, entry.contentId);
+    updateRetries();
     pumpQueue();
 }
 
@@ -203,7 +209,8 @@ QueueRecord ApplicationService::Attempt::record(QueueState state, const QString 
 {
     DownloadRequest request{entry, options.backend};
     request.options = options;
-    return QueueRecord{request, state, downloadedBytes, totalBytes, safeFailureReason(failure),
+    return QueueRecord{request, state, downloadedBytes, totalBytes,
+                       options.retryAtMs ? retryReason : safeFailureReason(failure),
                        started, stagingToken, remote, products};
 }
 
@@ -394,7 +401,8 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 if (!attempt)
                     return;
 
-                if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl)) {
+                if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl);
+                    fallback && !failure.submissionUncertain) {
                     // 回退占用的是同一个名额：它还是这一条的同一次下载，不额外排队。
                     m_running.append(Attempt{fallback, attempt->entry, attempt->options, true});
                     emit downloadStarted(failure.platform, failure.contentId,
@@ -403,7 +411,21 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                     return;
                 }
 
-                if (!m_queuePath.isEmpty() || attempt->entry.web || adapter->id() == BackendId::Dtk) {
+                static constexpr int delays[] = {10, 30, 90};
+                const int used = attempt->options.automaticRetries;
+                if (failure.transient && !failure.submissionUncertain && used >= 0 && used < std::size(delays)
+                    && (adapter->id() == BackendId::YtDlp || attempt->remote)) {
+                    auto &waiting = m_queued.emplaceBack(*attempt);
+                    waiting.options.retryAtMs = m_now() + delays[used] * 1000;
+                    waiting.retryReason = safeFailureReason(failure.reason);
+                    saveQueue();
+                    updateRetries();
+                    pumpQueue();
+                    return;
+                }
+
+                if (!m_queuePath.isEmpty() || attempt->entry.web || adapter->id() == BackendId::Dtk
+                    || attempt->options.automaticRetries) {
                     auto record = attempt->record(QueueState::Failed, failure.reason);
                     if (adapter->id() == BackendId::Dtk && !record.remote) {
                         record.started = failure.submissionUncertain;
@@ -1079,6 +1101,12 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
                 task.entry.sourceUrl = playlist.requestSource();
             }
             if (task.options) {
+                // 参数来自入队快照，次数以同一任务最新的失败记录为准。
+                if (failed != m_failed.cend()) {
+                    task.options->automaticRetries = failed->request.options->automaticRetries;
+                    task.options->retries = failed->request.options->retries;
+                }
+                task.options->retryAtMs = 0;
                 if (task.options->backend == adapter->id())
                     ++task.options->retries;
                 task.options->backend = adapter->id();
@@ -1232,6 +1260,8 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
             return false;
         paused.downloadedBytes = 0;
         paused.totalBytes.reset();
+        paused.options.retryAtMs = 0;
+        paused.retryReason.clear();
         DownloadRequest request{paused.entry, paused.options.backend};
         request.options = paused.options;
         saveQueue();
@@ -1307,6 +1337,7 @@ bool ApplicationService::resumeDownload(const QString &platform, const QString &
     m_paused.erase(task);
     saveQueue();
     emit downloadResumed(platform, contentId);
+    updateRetries();
     pumpQueue();
     return true;
 }
@@ -1447,6 +1478,58 @@ void ApplicationService::setMaxConcurrentDownloads(int count)
     pumpQueue();
 }
 
+bool ApplicationService::retryNow(const QString &key, qint64 retryAtMs)
+{
+    // 只提前用户看到的这一轮。到期派发后即使后端同步失败，旧点击也不能跳过下一轮。
+    if (!retryAtMs)
+        return false;
+    for (auto &task : m_queued) {
+        if (task.options.retryAtMs == retryAtMs && dedupeKey(task.entry) == key) {
+            task.options.retryAtMs = m_now();
+            updateRetries();
+            return true;
+        }
+    }
+    return false;
+}
+
+void ApplicationService::updateRetries()
+{
+    bool waiting = false;
+    bool ready = false;
+    const auto now = m_now();
+    // 信号可能同步暂停或取消，发出通知时不持有队列迭代器。
+    QList<Attempt> updates;
+    for (auto &task : m_queued) {
+        auto &options = task.options;
+        if (!options.retryAtMs)
+            continue;
+        if (options.retryAtMs <= now) {
+            options.retryAtMs = 0;
+            ++options.automaticRetries;
+            ++options.retries;
+            task.retryReason.clear();
+            ready = true;
+        } else {
+            waiting = true;
+        }
+        updates.append(task);
+    }
+    if (!waiting)
+        m_retryTimer.stop();
+    else if (!m_retryTimer.isActive())
+        m_retryTimer.start();
+    if (ready)
+        saveQueue();
+    for (const auto &task : std::as_const(updates)) {
+        const int seconds = task.options.retryAtMs ? (task.options.retryAtMs - now + 999) / 1000 : 0;
+        emit downloadRetryChanged(task.entry.platform, task.entry.contentId, seconds,
+                                  task.options, task.retryReason);
+    }
+    if (ready)
+        pumpQueue();
+}
+
 void ApplicationService::pumpQueue()
 {
     // 同步失败时由外层循环继续派发，避免每条失败都递归进入一层。
@@ -1454,12 +1537,12 @@ void ApplicationService::pumpQueue()
         return;
     QScopedValueRollback<bool> pumping(m_pumping, true);
     while (!m_queued.isEmpty()) {
-        auto available = m_queued.begin();
-        if (m_running.size() >= m_maxConcurrentDownloads) {
-            available = std::ranges::find_if(m_queued, [](const auto &task) { return !task.products.isEmpty(); });
-            if (available == m_queued.end())
-                break;
-        }
+        auto available = std::ranges::find_if(m_queued, [this](const Attempt &task) {
+            return !task.options.retryAtMs
+                && (m_running.size() < m_maxConcurrentDownloads || !task.products.isEmpty());
+        });
+        if (available == m_queued.end())
+            break;
         Attempt next = std::move(*available);
         m_queued.erase(available);
         if (!next.products.isEmpty()) {

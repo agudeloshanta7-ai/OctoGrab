@@ -12,6 +12,11 @@ namespace octograb::douyin {
 
 namespace {
 
+const QString loginExpired = QStringLiteral("抖音登录信息缺失或已过期。"
+                                           "请到设置里的抖音页面点「登录 / 刷新 cookie」后重试。");
+const QString loginIncomplete = QStringLiteral("抖音未返回作品详情，登录信息可能不完整。"
+                                              "请确认作品可见且允许下载，再到设置里点「登录 / 刷新 cookie」。");
+
 // YAML 单引号标量里只有单引号本身需要转义（写成两个）。用单引号而不是双引号：
 // Windows 路径里的反斜杠在双引号标量中是转义符，会把路径吃掉一半。
 QString yamlQuoted(const QString &text)
@@ -187,6 +192,11 @@ QStringList downloadArguments(const QString &douyinDirectory, const QString &con
     };
 }
 
+bool suggestsLogin(QStringView reason)
+{
+    return reason == loginExpired || reason == loginIncomplete;
+}
+
 QString failureReason(QStringView backendOutput)
 {
     // 登录态不可用要指向修复入口（spec 故事 32）。入口是设置窗 douyin-downloader 状态卡上的
@@ -198,13 +208,11 @@ QString failureReason(QStringView backendOutput)
     // 时抛的 RuntimeError。2026-12-08 版 core/item_reasons.py 有了更具体的失败分类：
     // 启动告警可能和作品级错误同现，只有明确的登录失败优先于作品级错误。
     // 作品 ID 也可能包含 2483，只匹配明确的登录错误。
-    const auto login = QStringLiteral("抖音登录信息缺失或已过期。"
-                                      "请到设置里的抖音页面点「登录 / 刷新 cookie」后重试。");
     static const QRegularExpression loginCode(
         QStringLiteral(R"(\b(?:status_code\s*=\s*|status\s+)2483\b)"));
     if (backendOutput.contains(u"LoginRequiredError") || loginCode.matchView(backendOutput).hasMatch()
         || backendOutput.contains(u"登录态失效"))
-        return login;
+        return loginExpired;
 
     if (backendOutput.contains(u"拒绝了本程序的请求签名"))
         return QStringLiteral("抖音拒绝了当前后端的请求。请检查 douyin-downloader 是否有更新。");
@@ -233,15 +241,14 @@ QString failureReason(QStringView backendOutput)
     // 两个后端均被拦截，也不建议为单条失败改投整个作者主页。
     if (backendOutput.contains(u"抖音未返回作品详情")) {
         if (backendOutput.contains(u"Cookies may be invalid or incomplete"))
-            return QStringLiteral("抖音未返回作品详情，登录信息可能不完整。"
-                                  "请确认作品可见且允许下载，再到设置里点「登录 / 刷新 cookie」。");
+            return loginIncomplete;
         return QStringLiteral("抖音未返回作品详情。请在抖音中确认作品可见且允许下载。");
     }
     if (backendOutput.contains(u"ArgusSecurityPlugin") || backendOutput.contains(u"风控"))
         return QStringLiteral("这次请求被抖音拦截。请在抖音内确认作品可见且允许下载。");
     if (backendOutput.contains(u"获取用户信息失败")
         || backendOutput.contains(u"Cookies may be invalid or incomplete"))
-        return login;
+        return loginExpired;
 
     return QStringLiteral("douyin-downloader 没能下完这条内容。检查它的目录与依赖是否装齐。");
 }

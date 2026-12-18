@@ -58,6 +58,10 @@ int main(int argc, char *argv[])
             QThread::msleep(50);
     };
 
+    if (mode.startsWith("ERROR:")) {
+        QTextStream(stderr) << mode;
+        return 1;
+    }
     if (mode == QLatin1String("missing-fragment")) {
         QTextStream(stderr) << "ERROR: fragment 3 not found, unable to continue. HTTP Error 404: Not Found";
         return 1;

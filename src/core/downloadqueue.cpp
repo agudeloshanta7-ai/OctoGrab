@@ -267,6 +267,7 @@ QJsonObject encode(const QueueRecord &task)
         {"subtitles", QJsonArray::fromStringList(entry.requestedSubtitles.filter(subtitleCode))},
         {"embed", options.embedSubtitles}, {"backend", backendName(options.backend)},
         {"created", options.created.toString(Qt::ISODateWithMs)}, {"retries", options.retries},
+        {"automaticRetries", options.automaticRetries}, {"retryAtMs", options.retryAtMs},
         {"bytes", task.downloadedBytes}, {"started", task.started},
         {"staging", task.stagingToken},
         {"failure", safeFailureReason(task.failure)}
@@ -322,6 +323,8 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     const auto audio = audioFormatForName(row["audio"].toString());
     const auto created = QDateTime::fromString(row["created"].toString(), Qt::ISODateWithMs);
     const int retries = row["retries"].toInt(-1);
+    const int automatic = row.contains("automaticRetries") ? row["automaticRetries"].toInt(-1) : 0;
+    const qint64 retryAt = row.contains("retryAtMs") ? row["retryAtMs"].toInteger(-1) : 0;
     const auto state = states.constFind(row["state"].toString());
     MediaEntry entry;
     entry.platform = row["platform"].toString();
@@ -351,7 +354,9 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
         || (wechat && (entry.platform != platforms::kWeChatChannels || !entry.sourceUrl.isEmpty()))
         || ((wechat || row.contains("products")) && row["products"].toArray().isEmpty())
         || !media || !type || !quality || !container || !codec || !created.isValid()
-        || retries < 0 || !row["embed"].isBool() || !row["subtitles"].isArray()
+        || retries < 0 || automatic < 0 || automatic > retries || automatic > 3 || retryAt < 0
+        || (retryAt && (automatic == 3 || row.contains("products") || direct))
+        || !row["embed"].isBool() || !row["subtitles"].isArray()
         || (row.contains("audio") && !audio) || !validIdentity(entry)
         || state == states.cend()
         || !row["source"].isString() || recoverableSource(entry, *backend) != row["source"].toString())
@@ -423,6 +428,9 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     task.stagingToken = row["staging"].toString();
     if (!task.products.isEmpty())
         task.markLocalProcessing();
+    task.request.options->automaticRetries = automatic;
+    if (task.state != QueueState::Failed && !request.missingSource())
+        task.request.options->retryAtMs = retryAt;
     if (row.contains("total"))
         task.totalBytes = row["total"].toInteger();
     return task;

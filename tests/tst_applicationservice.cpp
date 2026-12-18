@@ -598,6 +598,132 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void transientFailuresBackOffAndStopAfterThreeRetries()
+    {
+        QTemporaryDir data;
+        qint64 now = 1000000;
+        ApplicationService service(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        service.addAdapter(&adapter);
+        adapter.holdDownload(true);
+        QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+        QSignalSpy waiting(&service, &ApplicationService::downloadRetryChanged);
+        service.restoreQueue(data.filePath("queue.jsonl"));
+        const auto original = service.downloadBatch({DownloadRequest{candidate()}}, {MediaType::Audio});
+        QCOMPARE(original.size(), 1);
+        const DownloadFailure timeout{kPlatform, kContentId, "连接超时", false, true};
+        int calls = 1;
+        for (int seconds : {10, 30, 90}) {
+            emit adapter.downloadFailed(timeout);
+            QCOMPARE(failed.size(), 0);
+            QCOMPARE(service.activeDownloads().value(dedupeKey(candidate())), ActiveDownload::Queued);
+            QCOMPARE(waiting.last().at(2).toInt(), seconds);
+            now += seconds * 1000 - 1;
+            service.updateRetries();
+            QCOMPARE(waiting.last().at(2).toInt(), 1);
+            QCOMPARE(adapter.startedDownloads(), calls);
+            ++now;
+            service.updateRetries();
+            QCOMPARE(adapter.startedDownloads(), ++calls);
+            QCOMPARE(adapter.lastRequestedTier()->mediaType, MediaType::Audio);
+        }
+        emit adapter.downloadFailed(timeout);
+        now += 1000000;
+        service.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 4);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(failed.first().first().value<DownloadFailure>().reason, timeout.reason);
+        QVERIFY(service.activeDownloads().isEmpty());
+        // 即使用户拿原始请求手动重试，也不能把已用完的自动重试次数清零。
+        const auto manual = service.downloadBatch(original, {});
+        QCOMPARE(manual.size(), 1);
+        QCOMPARE(manual.first().options->retries, 4);
+        emit adapter.downloadFailed(timeout);
+        QCOMPARE(failed.size(), 2);
+        now += 1000000;
+        service.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 5);
+    }
+
+    void retryWaitSurvivesConsentPauseAndCancellation()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        qint64 now = 1000000;
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        adapter.holdDownload(true);
+        const DownloadFailure outage{kPlatform, kContentId, "网络中断", false, true};
+        {
+            ApplicationService first(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+            first.addAdapter(&adapter);
+            first.restoreQueue(path);
+            first.setMaxConcurrentDownloads(1);
+            QVERIFY(first.download(candidate(), {}));
+            QVERIFY(first.download(candidate("other", kAuthor, "other"), {}));
+            emit adapter.downloadFailed(outage);
+            QCOMPARE(adapter.startedDownloads(), 2);
+            QCOMPARE(adapter.lastRequestedEntry()->contentId, "other");
+            emit adapter.downloadFailed({kPlatform, "other", "已删除"});
+            now += 10000;
+            first.updateRetries();
+            QCOMPARE(adapter.startedDownloads(), 3);
+            emit adapter.downloadFailed(outage);
+        }
+        ApplicationService next(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+        next.addAdapter(&adapter);
+        QSignalSpy waiting(&next, &ApplicationService::downloadRetryChanged);
+        const auto tasks = next.restoreQueue(path);
+        QCOMPARE(tasks.size(), 2);
+        QCOMPARE(tasks.first().request.options->retries, 1);
+        now += 5000;
+        next.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 3);
+        next.continueRestoredDownloads();
+        QCOMPARE(adapter.startedDownloads(), 3);
+        QCOMPARE(waiting.last().at(2).toInt(), 25);
+        QVERIFY(next.pauseDownload(kPlatform, kContentId));
+        now += 30000;
+        next.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 3);
+        QVERIFY(next.resumeDownload(kPlatform, kContentId));
+        QCOMPARE(adapter.startedDownloads(), 4);
+        emit adapter.downloadFailed(outage);
+        QCOMPARE(waiting.last().at(2).toInt(), 90);
+        QVERIFY(next.cancelDownload(kPlatform, kContentId));
+        emit adapter.downloadFailed(outage);
+        now += 100000;
+        next.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 4);
+        QVERIFY(next.activeDownloads().isEmpty());
+    }
+
+    void immediateRetryAndDeadlineClaimTheSameAttemptOnce()
+    {
+        QTemporaryDir data;
+        qint64 now = 1000000;
+        ApplicationService service(MediaLibrary(data.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        service.addAdapter(&adapter);
+        adapter.holdDownload(true);
+        QVERIFY(service.download(candidate(), {}));
+        const auto key = dedupeKey(candidate());
+        const DownloadFailure outage{kPlatform, kContentId, "网络中断", false, true};
+        emit adapter.downloadFailed(outage);
+        QVERIFY(service.retryNow(key, 1010000));
+        now += 10000;
+        service.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 2);
+        emit adapter.downloadFailed(outage);
+        now += 30000;
+        service.updateRetries();
+        QCOMPARE(adapter.startedDownloads(), 3);
+        emit adapter.downloadFailed(outage);
+        QVERIFY(!service.retryNow(key, 1040000));
+        QCOMPARE(adapter.startedDownloads(), 3);
+        QVERIFY(service.cancelDownload(kPlatform, kContentId));
+        QVERIFY(!service.retryNow(key, 1130000));
+    }
+
     void unverifiedDirectIdentityDoesNotLoseOtherProducts()
     {
         QTemporaryDir data;
@@ -1033,6 +1159,38 @@ private slots:
         adapter.shutdown();
         QCOMPARE(adapter.state(), ProxyState::Stopped);
     }
+    void temporaryDtkOutageRetriesOnlyTheOriginalRemoteTask()
+    {
+        QTemporaryDir dir;
+        FakeDtkServer server;
+        QVERIFY(server.listen());
+        int posts = 0, polls = 0;
+        server.setHandler([&](const FakeDtkServer::Request &request) -> FakeDtkServer::Response {
+            if (request.method == "POST") {
+                ++posts;
+                return {202, dtkSuccessEnvelope({{"download_id", "original"}})};
+            }
+            if (request.path == "/api/v1/downloads/original" && ++polls == 1)
+                return {503, "Unavailable"};
+            return {403, "Forbidden"};
+        });
+        qint64 now = 1000000;
+        DtkAdapter adapter(server.baseUrl().toString(), "secret", dir.path());
+        ApplicationService service(MediaLibrary(dir.path()), nullptr, {}, nullptr, nullptr, [&] { return now; });
+        service.addAdapter(&adapter);
+        QSignalSpy waiting(&service, &ApplicationService::downloadRetryChanged);
+        QSignalSpy failed(&service, &ApplicationService::downloadFailed);
+        QVERIFY(service.download(douyinCandidate(), {}, BackendId::Dtk));
+        QTRY_VERIFY(!waiting.isEmpty() || !failed.isEmpty());
+        QCOMPARE(failed.size(), 0);
+        now += 10000;
+        service.updateRetries();
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(posts, 1);
+        QCOMPARE(polls, 2);
+        QVERIFY(failed.first().first().value<DownloadFailure>().reason.contains("权限"));
+    }
+
     void dtkChecksRemoteIdentityStateAndContentBeforeIngest()
     {
         QTemporaryDir dir;

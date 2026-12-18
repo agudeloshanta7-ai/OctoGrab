@@ -94,6 +94,10 @@ enum class FailureKind {
     Unsupported,
     Unavailable,
     Network,
+    TemporaryService,
+    AccessDenied,
+    PermissionDenied,
+    DiskFull,
     Unknown,
 };
 
@@ -104,6 +108,7 @@ FailureKind classifyFailure(QStringView backendOutput);
 // 别的平台没有，那种情况下不给一个走不通的指引。
 QString resolveFailureReason(QStringView backendOutput, const QString &platform);
 QString downloadFailureReason(QStringView backendOutput, const QString &platform);
+DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry);
 
 // 退出码是 0、临时区里却没有产物时的那一句。最常见的原因是没有 ffmpeg、多流合不起来：
 // 那种情况下 yt-dlp 只留一条警告就以 0 退出（2026-11-04 实测，yt-dlp 2026.10.26），

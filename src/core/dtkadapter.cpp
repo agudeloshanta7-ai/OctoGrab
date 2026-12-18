@@ -162,6 +162,18 @@ void DtkAdapter::send(const Config &config,
         if (reply->error() != QNetworkReply::NoError && response.status == 0)
             response.transportError = reply->errorString();
         response.body = reply->readAll();
+        if (!response.status) {
+            const auto error = reply->error();
+            response.transient = error == QNetworkReply::TimeoutError
+                || error == QNetworkReply::TemporaryNetworkFailureError
+                || error == QNetworkReply::HostNotFoundError
+                || error == QNetworkReply::RemoteHostClosedError
+                || error == QNetworkReply::ConnectionRefusedError;
+        } else if (response.status == 408 || response.status == 429 || response.status == 500
+                   || response.status == 502 || response.status == 503 || response.status == 504) {
+            const auto code = dtk::envelopeErrorCode(response.body);
+            response.transient = code.isEmpty() || code == "RATE_LIMITED" || code == "IDENTITY_POOL_EXHAUSTED";
+        }
         reply->deleteLater();
         callback(response);
     });
@@ -417,7 +429,7 @@ void DtkAdapter::beginDownload(const MediaEntry &entry, const std::optional<dtk:
     job->deadline = new QTimer(job);
     job->deadline->setSingleShot(true);
     connect(job->deadline, &QTimer::timeout, job, [this, job] {
-        failDownload(job, dtk::downloadTimeoutReason());
+        failDownload(job, dtk::downloadTimeoutReason(), !job->downloadId.isEmpty());
     });
     job->deadline->start(m_downloadTimeoutMs);
     if (!remote) {
@@ -472,7 +484,8 @@ void DtkAdapter::pollDownload(DownloadJob *job)
         if (job->finished)
             return;
         if (!dtk::envelopeOk(response.status, response.body)) {
-            failDownload(job, dtk::failureReason(dtk::envelopeErrorCode(response.body), response.status));
+            failDownload(job, dtk::failureReason(dtk::envelopeErrorCode(response.body), response.status),
+                         response.transient);
             return;
         }
         const QJsonObject record = dtk::envelopeData(response.body);
@@ -538,7 +551,9 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
         if (job->finished)
             return;
         if (response.status != 200 || response.body.isEmpty()) {
-            failDownload(job, dtk::fileFetchFailureReason());
+            failDownload(job, response.status == 401 || response.status == 403
+                              ? dtk::failureReason({}, response.status) : dtk::fileFetchFailureReason(),
+                         response.transient);
             return;
         }
         if (!expectedSha.isEmpty()) {
@@ -570,7 +585,7 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
     });
 }
 
-void DtkAdapter::failDownload(DownloadJob *job, const QString &reason)
+void DtkAdapter::failDownload(DownloadJob *job, const QString &reason, bool transient)
 {
     if (job->finished)
         return;
@@ -578,7 +593,7 @@ void DtkAdapter::failDownload(DownloadJob *job, const QString &reason)
     const QString contentId = job->entry.contentId;
     finishDownload(job);
     emit downloadFailed(DownloadFailure{platform, contentId,
-        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId});
+        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId, transient});
 }
 
 void DtkAdapter::finishDownload(DownloadJob *job)

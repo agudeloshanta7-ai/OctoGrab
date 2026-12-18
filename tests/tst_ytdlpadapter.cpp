@@ -72,6 +72,7 @@ private slots:
     void webDownloadUsesOwnKeyAndPrivateOptions();
     void cctvPlayerPlaylistUsesMatchingPage();
     void missingFragmentReportsIncompleteVideo();
+    void onlyTemporaryDownloadFailuresAllowAutomaticRetry();
     void renewedPlaylistStartsCleanAndRejectsSkippedFragments();
     void directPlaylistUsesStrictPrivateDownload();
     void dumpJsonFixtureProducesEntryWithRealMetadata();
@@ -1035,6 +1036,44 @@ void TstYtDlpAdapter::directPlaylistUsesStrictPrivateDownload()
     QVERIFY(args.contains("--fragment-retries 5"));
     QVERIFY(args.contains("--retries 5"));
     QVERIFY(args.contains("--concurrent-fragments 4"));
+}
+
+void TstYtDlpAdapter::onlyTemporaryDownloadFailuresAllowAutomaticRetry()
+{
+    QTemporaryDir staging;
+    YtDlpAdapter adapter(fakeYtdlpPath(), {}, staging.path());
+    auto item = pauseCandidate("web-retry");
+    item.web.emplace();
+    item.web->url = QUrl("https://cdn.test/video.mp4");
+    QSignalSpy failed(&adapter, &BackendAdapter::downloadFailed);
+    struct Example { QByteArray output; bool transient; QString hint; };
+    const QList<Example> examples{
+        {"ERROR: The read operation timed out", true, "网络"},
+        {"ERROR: [Errno 11001] getaddrinfo failed", true, "网络"},
+        {"ERROR: HTTP Error 503: Service Unavailable", true, "服务"},
+        {"ERROR: HTTP Error 502: Bad Gateway", true, "服务"},
+        {"ERROR: Connection reset by peer", true, "网络"},
+        {"ERROR: HTTP Error 403: Forbidden", false, "重新获取"},
+        {"ERROR: HTTP Error 410: Gone", false, "重新获取"},
+        {"ERROR: HTTP Error 401: Unauthorized", false, "登录"},
+        {"ERROR: HTTP Error 404: Not Found", false, "删除"},
+        {"ERROR: [Errno 13] Permission denied", false, "权限"},
+        {"ERROR: [Errno 28] No space left on device", false, "空间"},
+        {"ERROR: unable to download fragment 2: timed out", false, "分片"},
+        {"ERROR: timed out\nERROR: login required", false, "登录"},
+        {"ERROR: timed out\nERROR: invalid metadata", false, {}},
+        {"ERROR: unknown connection option", false, {}},
+    };
+    for (const auto &example : examples) {
+        qputenv("OCTOGRAB_FAKEYTDLP_MODE", example.output);
+        adapter.download(item, {});
+        const bool received = failed.wait(5000);
+        qunsetenv("OCTOGRAB_FAKEYTDLP_MODE");
+        QVERIFY(received);
+        const auto failure = failed.takeFirst().first().value<DownloadFailure>();
+        QVERIFY2(failure.transient == example.transient, example.output.constData());
+        QVERIFY2(failure.reason.contains(example.hint), qPrintable(failure.reason));
+    }
 }
 
 void TstYtDlpAdapter::missingFragmentReportsIncompleteVideo()

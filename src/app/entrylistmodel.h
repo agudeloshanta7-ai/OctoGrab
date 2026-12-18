@@ -210,6 +210,8 @@ public:
     void setPauseCapableBackends(const QList<BackendId> &backends);
     // 回退穷尽之后的失败：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级：内联）。
     void applyFailure(const DownloadFailure &failure);
+    void applyRetry(const QString &platform, const QString &contentId, int seconds,
+                    const TaskOptions &options, const QString &reason);
     // 这一行的下载已经收尾、而它不会变成库行（票 17：直投的占位行在 run 结束时消失）。
     //
     // sync() 本来会留住「还在飞」的行——用户中途粘了新链接会把解析结果换掉，而那些行的
@@ -302,6 +304,7 @@ private:
         qint64 queueOrder = 0;
         int sectionCount = 0;
         QString failureReason;
+        int retrySeconds = 0;
         bool selected = false;
         // 下载已收尾、而这一行不会变成库行：下一次 sync() 不要再把它当「还在飞」留住。
         bool retired = false;

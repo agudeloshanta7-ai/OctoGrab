@@ -427,16 +427,14 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                 const bool skipped = privateMedia && report.backendOutput.contains(
                     QRegularExpression(QStringLiteral(R"((?i)\bskipping (?:video )?fragment \d+)")));
                 if (!report.ok || skipped) {
-                    if (!privateMedia)
-                        qWarning() << "yt-dlp 下载失败:" << entry.sourceUrl.toString()
-                                   << report.backendOutput;
                     const bool missingFragment = privateMedia
                         && report.backendOutput.contains(QRegularExpression(
                             QStringLiteral(R"((?i)(?:fragment \d+ (?:not found|unavailable)|unable to download (?:video )?fragment|giving up after .*fragment))")));
-                    const auto reason = missingFragment || skipped
-                        ? QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")
-                        : ytdlp::downloadFailureReason(report.backendOutput, entry.platform);
-                    emit downloadFailed(DownloadFailure{entry.platform, entry.contentId, reason});
+                    auto failure = ytdlp::downloadFailure(report.backendOutput, entry);
+                    if (missingFragment || skipped)
+                        failure = {entry.platform, entry.contentId,
+                                   QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")};
+                    emit downloadFailed(failure);
                     return;
                 }
 

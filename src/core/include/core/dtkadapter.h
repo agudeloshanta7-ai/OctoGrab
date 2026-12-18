@@ -83,6 +83,7 @@ private:
         int status = 0;            // 0 = 传输层失败（连不上 / 超时），没有 HTTP 响应
         QString transportError;    // 传输层错误串（仅日志用，不进界面）
         QByteArray body;
+        bool transient = false;
     };
     struct ResolveJob;
     struct DownloadJob;
@@ -125,7 +126,7 @@ private:
     void startDownload(DownloadJob *job);
     void pollDownload(DownloadJob *job);
     void fetchVideoFile(DownloadJob *job, const QJsonObject &record);
-    void failDownload(DownloadJob *job, const QString &reason);
+    void failDownload(DownloadJob *job, const QString &reason, bool transient = false);
     void finishDownload(DownloadJob *job);
 
     Config m_config;

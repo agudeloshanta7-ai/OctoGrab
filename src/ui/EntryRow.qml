@@ -28,7 +28,14 @@ Item {
     property string platform
     property string formatText
     property string remainingText
+    property int retrySeconds: 0
+    readonly property bool retrying: queued && retrySeconds > 0
+    signal retryClicked()
+    property bool loginRequired: false
+    signal loginClicked()
     readonly property string queueStatus: {
+        if (retrying)
+            return qsTr("%1 秒后重试").arg(retrySeconds)
         const state = queued ? qsTr("等待中") : paused ? qsTr("已暂停")
                     : waitingConvert ? qsTr("等待转换") : converting ? qsTr("转换中")
                     : failed ? qsTr("失败") : qsTr("下载中")
@@ -238,19 +245,20 @@ Item {
 
         Text {
             id: speedLabel
+            objectName: row.retrying && !row.queueMode ? "retryStatus" : ""
 
             height: Theme.controlHeight
             // 下载中显速度；已暂停显「已暂停」（v0.3 票 09）；转换两态显「等待转换」/
             //「转换中 x%」（票 22：转码速度波动大，不显速度/剩余，百分比来自 ffmpeg -progress；
             // 探不到时长就只显「转换中…」）。
-            text: row.downloading ? row.speedText
+            text: row.retrying ? row.queueStatus : row.downloading ? row.speedText
                   : row.paused ? qsTr("已暂停")
                   : row.waitingConvert ? qsTr("等待转换")
                   : row.converting ? (row.progress >= 0
                                       ? qsTr("转换中 %1%").arg(Math.round(row.progress * 100))
                                       : qsTr("转换中…"))
                   : ""
-            visible: !row.queueMode && (row.downloading || row.paused || row.waitingConvert || row.converting)
+            visible: !row.queueMode && (row.retrying || row.downloading || row.paused || row.waitingConvert || row.converting)
             color: Theme.fgMuted
             font.pixelSize: Theme.fontSizeBody
             font.weight: Theme.fontWeightRegular
@@ -262,6 +270,13 @@ Item {
         }
 
         Button {
+            objectName: visible ? "loginSettings" : ""
+            visible: row.failed && row.loginRequired
+            text: qsTr("登录设置")
+            onClicked: row.loginClicked()
+        }
+
+        Button {
             id: recover
             visible: (row.failed || (row.paused && row.missingSource)) && row.recoveryKey.length > 0
             text: row.playlist ? qsTr("提供 M3U8 地址") : qsTr("重新获取视频")
@@ -270,19 +285,20 @@ Item {
 
         Button {
             id: downloadButton
+            objectName: row.retrying ? "retryNow" : ""
 
             role: Button.Primary
             // 四种文案共用一个按钮、位置与尺寸都不动（ui.md：不换图标位置）：
             // 待下载是「下载」，失败之后同一个按钮就是「重试」，已暂停是「恢复」
             //（v0.3 票 09），排队中是禁用进行时。
-            text: row.confirmDirect ? qsTr("核对直投") : row.failed ? qsTr("重试")
+            text: row.retrying ? qsTr("立即重试") : row.confirmDirect ? qsTr("核对直投") : row.failed ? qsTr("重试")
                                : row.queued ? qsTr("排队中…")
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight
-            enabled: !row.queued && !row.missingSource && !row.submissionUncertain
-            visible: !row.previewOnly && !(row.queueMode && row.queued) && !(recover.visible && row.missingSource)
+            enabled: (!row.queued || row.retrying) && !row.missingSource && !row.submissionUncertain
+            visible: !row.previewOnly && !(row.queueMode && row.queued && !row.retrying) && !(recover.visible && row.missingSource)
                      && !row.downloading && !row.inLibrary && !row.waitingConvert && !row.converting
-            onClicked: row.paused ? row.resumeClicked() : row.downloadClicked()
+            onClicked: row.retrying ? row.retryClicked() : row.paused ? row.resumeClicked() : row.downloadClicked()
         }
 
         // 行内暂停/取消（v0.3 票 09，对齐 4KVD+）：下载中态速度旁并排常驻显形
@@ -295,7 +311,7 @@ Item {
 
             glyph: Theme.iconPause
             text: qsTr("暂停")
-            visible: row.downloading || (row.queueMode && row.queued)
+            visible: row.downloading || row.retrying || (row.queueMode && row.queued)
             interactive: row.pauseSupported
             hint: interactive ? qsTr("暂停下载") : qsTr("此后端不支持断点续传")
             anchors.verticalCenter: parent.verticalCenter
@@ -304,10 +320,11 @@ Item {
 
         IconButton {
             id: cancelAction
+            objectName: row.retrying ? "cancelRetry" : ""
 
             glyph: Theme.iconCancel
             text: qsTr("取消下载")
-            visible: row.downloading || row.paused || (row.queueMode && row.queued)
+            visible: row.downloading || row.paused || row.retrying || (row.queueMode && row.queued)
             interactive: row.pauseSupported
             hint: interactive ? qsTr("取消下载") : qsTr("此后端暂不支持取消")
             anchors.verticalCenter: parent.verticalCenter
@@ -401,6 +418,7 @@ Item {
         spacing: Theme.space1
         width: row.width < 880 ? 104 : 168
         Text {
+            objectName: row.retrying && row.queueMode ? "retryStatus" : ""
             text: row.queueStatus
             font.pixelSize: Theme.fontSizeMeta
             lineHeightMode: Text.FixedHeight
@@ -489,10 +507,10 @@ Item {
             id: failureLabel
 
             width: textColumn.width
-            visible: (row.failed || row.missingSource) && row.failureReason.length > 0
+            visible: (row.failed || row.missingSource || row.retrying) && row.failureReason.length > 0
             text: row.failureReason
             textFormat: Text.PlainText
-            color: row.paused ? Theme.fgMuted : Theme.dangerFg
+            color: row.paused || row.retrying ? Theme.fgMuted : Theme.dangerFg
             font.pixelSize: Theme.fontSizeMeta
             font.weight: Theme.fontWeightRegular
             font.contextFontMerging: true

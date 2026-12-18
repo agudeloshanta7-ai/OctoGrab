@@ -1,6 +1,7 @@
 #include <QQuickStyle>
 #include <QtQml/qqml.h>
 #include <QtQuickTest>
+#include <core/douyinoutput.h>
 
 #include "../src/app/fontsetup.h"
 #include "../src/app/entrylistmodel.h"
@@ -11,6 +12,28 @@ class QueueFixture : public octograb::EntryListModel
     Q_OBJECT
 public:
     Q_INVOKABLE void showAll() { setCategory(Category::All); }
+    Q_INVOKABLE void loginExpired()
+    {
+        using namespace octograb;
+        MediaEntry entry;
+        entry.platform = "douyin";
+        entry.contentId = "123";
+        entry.sourceUrl = QUrl("https://www.douyin.com/video/123");
+        sync({RoutedEntry{entry, {{BackendId::DouyinDownloader}}}}, {});
+        DownloadRequest request{entry, BackendId::DouyinDownloader};
+        request.options.emplace().backend = BackendId::DouyinDownloader;
+        markQueuedFor({request});
+        applyFailure({"douyin", "123", douyin::failureReason(u"登录态失效")});
+        setCategory(Category::Queue);
+    }
+    Q_INVOKABLE void retryWait(int seconds)
+    {
+        octograb::TaskOptions options;
+        options.created = QDateTime::currentDateTime();
+        options.retries = 1;
+        options.retryAtMs = 1234567890123;
+        applyRetry("YouTube", "0", seconds, options, "网络中断。");
+    }
 
     Q_INVOKABLE void dispatchNext()
     {

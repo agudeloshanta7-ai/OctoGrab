@@ -72,6 +72,8 @@ struct TaskOptions {
     bool confirmDirect = false; // 仅本次找回的直投需逐条确认，重新启动时重新判断。
     bool submissionUncertain = false;
     bool localProcessing = false; // 已收到产物，后续只核对本地文件，不再访问来源。
+    int automaticRetries = 0;
+    qint64 retryAtMs = 0;
 };
 
 // 一次下载请求：一条条目，加上用户为**这一条**换选过的后端（覆盖，GLOSSARY.md）。

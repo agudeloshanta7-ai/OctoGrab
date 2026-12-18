@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 
 #include <QHash>
@@ -32,7 +33,8 @@ public:
                                 HttpTransfer *coverTransfer = nullptr,
                                 const QString &coverCacheDirectory = {},
                                 MediaTranscoder *transcoder = nullptr,
-                                QObject *parent = nullptr);
+                                QObject *parent = nullptr,
+                                std::function<qint64()> now = QDateTime::currentMSecsSinceEpoch);
 
     ~ApplicationService() override;
 
@@ -155,6 +157,8 @@ public:
 
     // 未派发时直接操作队列。在飞时要求后端支持停止，暂停保留临时文件并让出名额。
     bool pauseDownload(const QString &platform, const QString &contentId);
+    void updateRetries();
+    bool retryNow(const QString &key, qint64 retryAtMs);
     // 恢复一条已暂停的下载：同参重新入队等名额（定案 7，尊重并发上限，不立即起进程），
     // 派发承诺（档位/格式/钉死/字幕/音频格式）原样继承。续传失败走既有失败态。
     bool resumeDownload(const QString &platform, const QString &contentId);
@@ -204,6 +208,8 @@ signals:
     void downloadProgressed(const DownloadProgress &progress);
     // 回退穷尽之后才发。回退本身是内部过程，界面上不单独标（ui.md 状态与反馈 1）。
     void downloadFailed(const DownloadFailure &failure);
+    void downloadRetryChanged(const QString &platform, const QString &contentId, int seconds,
+                              const TaskOptions &options, const QString &reason);
     // 暂停/恢复/取消三态（v0.3 票 09）：行上分别是「已暂停」（进度冻结）、回排队态、
     // 回未下载态。取消不是失败（ui.md 状态与反馈 5），所以不走 downloadFailed。
     void downloadPaused(const QString &platform, const QString &contentId);
@@ -243,6 +249,7 @@ private:
         QString stagingToken;
         std::optional<dtk::RemoteDownload> remote;
         QList<IngestProduct> products;
+        QString retryReason;
 
         QueueRecord record(QueueState state, const QString &failure = {}) const;
     };
@@ -349,6 +356,8 @@ private:
     QString m_queuePath;
     bool m_queueWritable = true;
     QTimer m_progressSave;
+    QTimer m_retryTimer;
+    std::function<qint64()> m_now;
     bool m_pumping = false;
     int m_maxConcurrentDownloads = 3;
     QList<ResolveGroup> m_resolveGroups;

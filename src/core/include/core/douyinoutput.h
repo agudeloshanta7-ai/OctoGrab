@@ -89,6 +89,7 @@ QStringList downloadArguments(const QString &douyinDirectory, const QString &con
 // core/user_modes/base_strategy.py 的作品列表被拒文案）。
 // 2026-12-08 版 core/item_reasons.py 补齐作品级错误，入口见 ADR-0010 末次修订。
 QString failureReason(QStringView backendOutput);
+bool suggestsLogin(QStringView reason);
 
 // 零产物的那一次 run 是不是「上游认这条链接已经在它自己的下载历史里」。
 // 特征串是上游 core/item_reasons.py 里那两句 SKIP_*（2026-11-09 核实），它们会被

@@ -27,6 +27,10 @@ EntryRow {
     backendChoices: model?.backendChoices ?? []
     backendChoiceIndex: model?.backendChoiceIndex ?? 0
     failureReason: model?.failureReason ?? ""
+    retrySeconds: details.retrySeconds ?? 0
+    loginRequired: details.login ?? false
+    onLoginClicked: session.showSettingsCategory("douyin")
+    onRetryClicked: session.retryNow(model.taskKey, details.retryAtMs)
     missingSource: details.missingSource ?? false
     submissionUncertain: details.submissionUncertain ?? false
     confirmDirect: details.confirmDirect ?? false

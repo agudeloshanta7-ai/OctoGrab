@@ -356,6 +356,7 @@ AppSession::AppSession(QObject *parent)
     connect(&m_service, &ApplicationService::downloadStarted, &m_model, &EntryListModel::applyStarted);
     // 回退穷尽之后才会到这里：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级）。
     connect(&m_service, &ApplicationService::downloadFailed, &m_model, &EntryListModel::applyFailure);
+    connect(&m_service, &ApplicationService::downloadRetryChanged, &m_model, &EntryListModel::applyRetry);
     // 暂停/恢复/取消三态（v0.3 票 09）：只住主列表（在飞与暂停的行都在那边，批次是纯挑选面）。
     connect(&m_service, &ApplicationService::downloadPaused, &m_model, &EntryListModel::applyPaused);
     connect(&m_service, &ApplicationService::pausedWebSourceUpdated, this,

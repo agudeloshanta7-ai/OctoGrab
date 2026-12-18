@@ -612,6 +612,7 @@ FailureKind classifyFailure(QStringView backendOutput)
         QStringLiteral("please log in"),
         QStringLiteral("only available for registered users"),
         QStringLiteral("authentication"),
+        QStringLiteral("http error 401"),
     };
     static const QStringList kUnsupportedAnchors{
         QStringLiteral("unsupported url"),
@@ -624,15 +625,18 @@ FailureKind classifyFailure(QStringView backendOutput)
         QStringLiteral("not available"),
         QStringLiteral("has been removed"),
         QStringLiteral("not accessible"),
-        QStringLiteral("404"),
+        QStringLiteral("http error 404"),
     };
     static const QStringList kNetworkAnchors{
-        QStringLiteral("unable to download webpage"),
-        QStringLiteral("unable to connect"),
         QStringLiteral("getaddrinfo"),
         QStringLiteral("timed out"),
-        QStringLiteral("connection"),
-        QStringLiteral("name resolution"),
+        QStringLiteral("connection reset"),
+        QStringLiteral("connection refused"),
+        QStringLiteral("connection aborted"),
+        QStringLiteral("network is unreachable"),
+        QStringLiteral("network is down"),
+        QStringLiteral("remote end closed connection"),
+        QStringLiteral("temporary failure in name resolution"),
     };
 
     const QString text = backendOutput.toString().toLower();
@@ -652,6 +656,17 @@ FailureKind classifyFailure(QStringView backendOutput)
         return FailureKind::Unsupported;
     if (containsAny(kUnavailableAnchors))
         return FailureKind::Unavailable;
+    if (text.contains("no space left") || text.contains("disk full") || text.contains("磁盘空间不足"))
+        return FailureKind::DiskFull;
+    if (text.contains("permission denied") || text.contains("access is denied") || text.contains("拒绝访问"))
+        return FailureKind::PermissionDenied;
+    if (text.contains("http error 403") || text.contains("http error 410") || text.contains("url expired"))
+        return FailureKind::AccessDenied;
+    static const QRegularExpression temporaryHttp(QStringLiteral(R"(\bhttp error (408|429|500|502|503|504)\b)"));
+    if (temporaryHttp.match(text).hasMatch())
+        return FailureKind::TemporaryService;
+    if (text.contains("http error") || text.contains("certificate verify failed"))
+        return FailureKind::Unknown;
     if (containsAny(kNetworkAnchors))
         return FailureKind::Network;
     return FailureKind::Unknown;
@@ -671,6 +686,14 @@ QString reasonForKind(FailureKind kind, const QString &platform)
                               "换一条公开可见的链接。");
     case FailureKind::Network:
         return QStringLiteral("连不上这个平台。检查网络之后再试一次。");
+    case FailureKind::TemporaryService:
+        return QStringLiteral("平台服务暂时不可用。请稍后重试。");
+    case FailureKind::AccessDenied:
+        return QStringLiteral("链接已失效或没有访问权限。请确认权限并重新获取链接。");
+    case FailureKind::PermissionDenied:
+        return QStringLiteral("没有文件写入权限。请检查临时目录的访问权限。");
+    case FailureKind::DiskFull:
+        return QStringLiteral("磁盘空间不足。请腾出空间后重试。");
     case FailureKind::Unknown:
         break;
     }
@@ -691,6 +714,22 @@ QString downloadFailureReason(QStringView backendOutput, const QString &platform
     if (!reason.isEmpty())
         return reason;
     return QStringLiteral("yt-dlp 没能下完这条内容。稍后再试一次，或换一个后端。");
+}
+
+DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry)
+{
+    // 只看进程最终报错。先前请求或分片的重试告警不决定整项是否重投。
+    const auto start = backendOutput.lastIndexOf(u"ERROR:");
+    const auto error = start < 0 ? backendOutput : backendOutput.sliced(start);
+    const auto kind = classifyFailure(error);
+    auto reason = downloadFailureReason(error, entry.platform);
+    if (entry.web && (kind == FailureKind::AccessDenied || kind == FailureKind::LoginRequired)) {
+        reason = entry.web->discovered
+            ? QStringLiteral("网页登录或视频地址已失效。请在来源页登录并重新获取视频。")
+            : QStringLiteral("登录或清单地址已失效。请重新获取并提供 M3U8 地址。");
+    }
+    const bool transient = kind == FailureKind::Network || kind == FailureKind::TemporaryService;
+    return {entry.platform, entry.contentId, reason, false, transient && !error.contains(u"fragment", Qt::CaseInsensitive)};
 }
 
 QString productMissingReason(QStringView backendOutput)

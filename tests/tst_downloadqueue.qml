@@ -18,6 +18,10 @@ TestCase {
             color: Theme.canvasDefault
             property QueueFixture entries: QueueFixture {}
             property int paused: -1
+            property string retried
+            property string settings
+            function showSettingsCategory(category) { settings = category }
+            function retryNow(key, deadline) { retried = key + "/" + deadline }
             property QtObject queueActions: QtObject {
                 property string requested
                 property string moved
@@ -55,6 +59,44 @@ TestCase {
                 panel: Rectangle { color: Theme.canvasSubtle }
             }
         }
+    }
+
+    function test_retryCountdown_data() {
+        return [{tag: "queue", all: false}, {tag: "all", all: true}]
+    }
+
+    function test_retryCountdown(data) {
+        failOnWarning(/.*(TypeError|ReferenceError|Unable to assign|Binding loop).*/)
+        const host = createTemporaryObject(fixture, test, {all: data.all})
+        host.entries.populate(4)
+        const list = findChild(host.contentItem, data.all ? "allList" : "queueList")
+        if (data.all)
+            host.entries.showAll()
+        else
+            host.entries.queueFilter = 2
+        host.entries.retryWait(30)
+        tryCompare(list, "count", data.all ? 4 : 2)
+        tryVerify(() => !!findChild(list, "retryNow"))
+        const retry = findChild(list, "retryNow")
+        verify(retry.visible && retry.enabled)
+        const status = findChild(list, "retryStatus")
+        verify(status.visible && status.text.includes("30 秒"))
+        host.entries.retryWait(29)
+        tryVerify(() => status.text.includes("29 秒"))
+        mouseClick(retry)
+        compare(host.retried, "YouTube\n0/1234567890123")
+        mouseClick(findChild(list, "cancelRetry"))
+        compare(host.queueActions.requested, "cancel/YouTube\n0")
+        host.close()
+    }
+
+    function test_expiredLogin() {
+        const host = createTemporaryObject(fixture, test)
+        host.entries.loginExpired()
+        tryVerify(() => !!findChild(host.contentItem, "loginSettings"))
+        mouseClick(findChild(host.contentItem, "loginSettings"))
+        compare(host.settings, "douyin")
+        host.close()
     }
 
     function test_confirmDiscard() {
