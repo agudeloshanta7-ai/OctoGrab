@@ -1,6 +1,7 @@
 #include <core/applicationservice.h>
 
 #include <algorithm>
+#include <limits>
 
 #include <QDebug>
 #include <QFile>
@@ -12,12 +13,105 @@
 #include <QSet>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
+#include <QStorageInfo>
 #include <utility>
 
 #include <core/platform.h>
 #include <core/dtkadapter.h>
 
 namespace octograb {
+
+namespace {
+
+VolumeSpace volumeSpace(const QString &path)
+{
+    // 首次下载前临时目录可能尚未创建。只查询已有的父目录。
+    QDir dir(path);
+    while (!dir.exists()) {
+        const QString parent = QFileInfo(dir.absolutePath()).absolutePath();
+        if (parent == dir.absolutePath())
+            return {};
+        dir.setPath(parent);
+    }
+    const QStorageInfo storage(dir.absolutePath());
+    if (!storage.isValid() || !storage.isReady())
+        return {};
+    return {storage.device().isEmpty() ? storage.rootPath().toUtf8() : storage.device(),
+            storage.bytesAvailable()};
+}
+
+qint64 estimatedBytes(const MediaEntry &entry, const TierSelection &tier)
+{
+    if (tier.mediaType == MediaType::Audio && entry.mediaType != MediaType::Audio)
+        return 0; // 视频原件的大小不能代表单独的音轨。
+    if (entry.mediaType == MediaType::Video && entry.tierFormats.contains(tier.quality))
+        return entry.tierFormats.value(tier.quality).sizeBytes;
+    return entry.sizeBytes.value_or(0);
+}
+
+qint64 addBytes(qint64 a, qint64 b)
+{
+    return a + qMin(b, std::numeric_limits<qint64>::max() - a);
+}
+
+struct SpaceBudget {
+    SpaceEstimate estimate;
+    qint64 conversion = 0;
+
+    void add(const MediaEntry &entry, const TaskOptions &options, AudioFormat audio,
+             std::optional<qint64> total = {}, qint64 downloaded = 0)
+    {
+        const auto size = total > 0 ? *total : estimatedBytes(entry, options.tier);
+        if (size <= 0) {
+            ++estimate.unknownCount;
+            return;
+        }
+        estimate.libraryBytes = addBytes(estimate.libraryBytes, size);
+        estimate.stagingBytes = addBytes(estimate.stagingBytes, size - std::clamp<qint64>(downloaded, 0, size));
+        const bool isAudio = entry.requestedAudioFormat || entry.mediaType == MediaType::Audio
+                             || options.tier.mediaType == MediaType::Audio;
+        const bool converts = isAudio ? entry.requestedAudioFormat.value_or(audio) != AudioFormat::Keep
+                                      : convertsAnything(options.format)
+                                            || (options.embedSubtitles && !entry.requestedSubtitles.isEmpty());
+        // 下载可并行，转换串行。按原件大小估算成品，只加最大的一份。
+        if (converts)
+            conversion = qMax(conversion, size);
+    }
+
+    SpaceEstimate check(VolumeSpace staging, VolumeSpace library) const
+    {
+        auto result = estimate;
+        result.stagingBytes = addBytes(result.stagingBytes, conversion);
+        result.sharedVolume = !staging.volume.isEmpty() && staging.volume == library.volume;
+        result.stagingAvailable = staging.available;
+        result.libraryAvailable = library.available;
+        return result;
+    }
+};
+
+} // namespace
+
+bool SpaceEstimate::insufficient() const
+{
+    return (stagingAvailable >= 0 && (stagingAvailable == 0 || stagingBytes > stagingAvailable))
+           || (!sharedVolume && libraryAvailable >= 0
+               && (libraryAvailable == 0 || libraryBytes > libraryAvailable));
+}
+
+void ApplicationService::setSpaceProbe(std::function<VolumeSpace(const QString &)> probe)
+{
+    m_spaceProbe = std::move(probe);
+}
+
+SpaceEstimate ApplicationService::previewSpace(const QList<DownloadRequest> &requests,
+                                                const TierSelection &tier,
+                                                const FormatSelection &format) const
+{
+    SpaceBudget budget;
+    for (const auto &request : requests)
+        budget.add(request.entry, {tier, format, m_embedSubtitles}, m_audioFormat);
+    return budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory()));
+}
 
 ApplicationService::ApplicationService(MediaLibrary library,
                                        HttpTransfer *coverTransfer,
@@ -27,6 +121,8 @@ ApplicationService::ApplicationService(MediaLibrary library,
                                        std::function<qint64()> now)
     : QObject(parent),
       m_library(std::move(library)),
+      m_stagingRoot(QDir::tempPath()),
+      m_spaceProbe(volumeSpace),
       m_now(std::move(now)),
       m_covers(coverCacheDirectory.isEmpty() ? defaultCoverCacheDirectory() : coverCacheDirectory,
                coverTransfer,
@@ -128,6 +224,8 @@ QList<QueueRecord> ApplicationService::restoreQueue(const QString &path, const Q
     if (path.isEmpty() || !m_queuePath.isEmpty())
         return {};
     m_queuePath = path;
+    if (!stagingRoot.isEmpty())
+        m_stagingRoot = stagingRoot;
     m_progressSave.setSingleShot(true);
     m_progressSave.setInterval(2000);
     connect(&m_progressSave, &QTimer::timeout, this, &ApplicationService::saveQueue);
@@ -208,6 +306,11 @@ void ApplicationService::continueRestoredDownloads()
 QueueRecord ApplicationService::Attempt::record(QueueState state, const QString &failure) const
 {
     DownloadRequest request{entry, options.backend};
+    // 队列不保存临时格式 ID，但要保留所选档位的大小，重启后仍按同一估值检查。
+    if (entry.tierFormats.contains(options.tier.quality)) {
+        const auto bytes = estimatedBytes(entry, options.tier);
+        request.entry.sizeBytes = bytes > 0 ? std::optional{bytes} : std::nullopt;
+    }
     request.options = options;
     return QueueRecord{request, state, downloadedBytes, totalBytes,
                        options.retryAtMs ? retryReason : safeFailureReason(failure),
@@ -401,18 +504,22 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                 if (!attempt)
                     return;
 
+                if (failure.diskFull && !m_queued.isEmpty())
+                    setSpaceBlocked(true);
                 if (BackendAdapter *fallback = genericFallback(adapter, attempt->entry.sourceUrl);
-                    fallback && !failure.submissionUncertain) {
-                    // 回退占用的是同一个名额：它还是这一条的同一次下载，不额外排队。
-                    m_running.append(Attempt{fallback, attempt->entry, attempt->options, true});
-                    emit downloadStarted(failure.platform, failure.contentId,
-                                         fallback->provenanceFor(failure.platform));
-                    fallback->download(attempt->entry, attempt->options.tier);
+                    fallback && !failure.submissionUncertain && !failure.diskFull) {
+                    // 回退优先接手空出的名额，也必须经过空间检查。
+                    auto options = attempt->options;
+                    options.backend = fallback->id();
+                    m_queued.prepend(Attempt{fallback, attempt->entry, options});
+                    saveQueue();
+                    emit downloadResumed(failure.platform, failure.contentId);
+                    pumpQueue();
                     return;
                 }
 
                 const int used = attempt->options.automaticRetries;
-                if (failure.transient && !failure.submissionUncertain
+                if (failure.transient && !failure.submissionUncertain && !failure.diskFull
                     && used >= 0 && used < std::ssize(retryDelaysSeconds)
                     && (adapter->id() == BackendId::YtDlp || attempt->remote)) {
                     auto &waiting = m_queued.emplaceBack(*attempt);
@@ -793,6 +900,7 @@ void ApplicationService::beginIngest(PendingArtifact artifact)
 void ApplicationService::queueConversion(ConversionJob job, PendingArtifact artifact)
 {
     job.keepInputUntilIngest = true;
+    artifact.sourceBytes = QFileInfo(job.inputPath).size();
     m_pendingConversions.insert(job.inputPath, artifact);
     const PendingRun run = m_pendingRuns.value(artifact.runId);
     emit conversionQueued(job.platform, job.contentId);
@@ -1219,6 +1327,8 @@ bool ApplicationService::pauseDownload(const QString &platform, const QString &c
     if (auto queued = takeAttempt(m_queued, platform, contentId)) {
         queued->retrySeconds.reset();
         m_paused.append(std::move(*queued));
+        if (m_queued.isEmpty())
+            setSpaceBlocked(false);
         saveQueue();
         emit downloadPaused(platform, contentId);
         emit activeDownloadsChanged();
@@ -1363,6 +1473,8 @@ bool ApplicationService::cancelDownload(const QString &platform, const QString &
         stopped = takeAttempt(m_paused, platform, contentId);
     if (!stopped)
         return false;
+    if (m_queued.isEmpty())
+        setSpaceBlocked(false);
     // 本地处理任务可能只剩唯一副本，不调用后端清理。
     if (stopped->products.isEmpty()) {
         if (stopped->started)
@@ -1529,19 +1641,64 @@ void ApplicationService::updateRetries()
         pumpQueue();
 }
 
+bool ApplicationService::hasSpaceFor(const Attempt &next) const
+{
+    SpaceBudget budget;
+    for (const auto &task : m_running)
+        budget.add(task.entry, task.options, m_audioFormat, task.totalBytes, task.downloadedBytes);
+    // 下载名额在转换前已释放，原件已落盘，成品仍要计入峰值和跨卷入库。
+    for (const auto &artifact : m_pendingConversions) {
+        budget.conversion = qMax(budget.conversion, artifact.sourceBytes);
+        budget.estimate.libraryBytes = addBytes(budget.estimate.libraryBytes, artifact.sourceBytes);
+    }
+    if (next.products.isEmpty()) {
+        budget.add(next.entry, next.options, m_audioFormat, next.totalBytes, next.downloadedBytes);
+    } else {
+        // 恢复本地处理时，原件或成品已经占用磁盘，只预留转换和跨卷入库所需的空间。
+        for (const auto &product : next.products) {
+            const qint64 bytes = QFileInfo(product.ready ? product.ready->path : product.original.path).size();
+            if (product.ready)
+                budget.estimate.libraryBytes = addBytes(budget.estimate.libraryBytes, bytes);
+            else
+                budget.add(product.entry, next.options, m_audioFormat, bytes, bytes);
+        }
+    }
+    return !budget.check(m_spaceProbe(m_stagingRoot), m_spaceProbe(m_library.directory())).insufficient();
+}
+
+void ApplicationService::setSpaceBlocked(bool blocked)
+{
+    if (m_spaceBlocked == blocked)
+        return;
+    m_spaceBlocked = blocked;
+    emit spaceBlockedChanged();
+}
+
+void ApplicationService::continueAfterSpace()
+{
+    if (!m_spaceBlocked)
+        return;
+    setSpaceBlocked(false);
+    pumpQueue();
+}
+
 void ApplicationService::pumpQueue()
 {
     // 同步失败时由外层循环继续派发，避免每条失败都递归进入一层。
     if (m_pumping)
         return;
     QScopedValueRollback<bool> pumping(m_pumping, true);
-    while (!m_queued.isEmpty()) {
+    while (!m_spaceBlocked && !m_queued.isEmpty()) {
         auto available = std::ranges::find_if(m_queued, [this](const Attempt &task) {
             return (!task.options.retryAtMs || task.retrySeconds == 0)
                 && (m_running.size() < m_maxConcurrentDownloads || !task.products.isEmpty());
         });
         if (available == m_queued.end())
             break;
+        if (!hasSpaceFor(*available)) {
+            setSpaceBlocked(true);
+            break;
+        }
         Attempt next = std::move(*available);
         m_queued.erase(available);
         if (!next.products.isEmpty()) {

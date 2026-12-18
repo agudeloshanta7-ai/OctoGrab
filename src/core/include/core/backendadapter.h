@@ -75,7 +75,16 @@ struct DownloadFailure {
     bool submissionUncertain = false;
     bool transient = false; // 仅后端确认整次下载可安全再试时设置。
     bool loginRequired = false;
+    bool diskFull = false; // 本机写入失败，队列需等用户腾出空间。
 };
+
+inline bool reportsDiskFull(QStringView output)
+{
+    return output.contains(u"no space left", Qt::CaseInsensitive)
+        || output.contains(u"disk full", Qt::CaseInsensitive)
+        || output.contains(u"not enough space on the disk", Qt::CaseInsensitive)
+        || output.contains(u"磁盘空间不足");
+}
 
 // 适配器：封装单个后端、向其实现统一接口的模块。每个后端独享一个适配器。
 // 适配器在其内部完成档位翻译、后端参数构造与后端原始输出解析，向上只报告统一的事件。

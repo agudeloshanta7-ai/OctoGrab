@@ -126,7 +126,8 @@ private:
     void startDownload(DownloadJob *job);
     void pollDownload(DownloadJob *job);
     void fetchVideoFile(DownloadJob *job, const QJsonObject &record);
-    void failDownload(DownloadJob *job, const QString &reason, bool transient = false);
+    void failDownload(DownloadJob *job, const QString &reason, bool transient = false,
+                      bool diskFull = false);
     void finishDownload(DownloadJob *job);
 
     Config m_config;

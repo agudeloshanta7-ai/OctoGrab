@@ -24,6 +24,22 @@
 
 namespace octograb {
 
+struct VolumeSpace {
+    QByteArray volume;
+    qint64 available = -1; // 无法读取余量时仍允许下载。
+};
+
+struct SpaceEstimate {
+    qint64 stagingBytes = 0;
+    qint64 libraryBytes = 0;
+    int unknownCount = 0;
+    qint64 stagingAvailable = -1;
+    qint64 libraryAvailable = -1;
+    bool sharedVolume = false;
+
+    bool insufficient() const;
+};
+
 // 应用服务层：主接缝。对外只暴露用户动作与媒体库状态，适配器在其后注入。
 class ApplicationService : public QObject
 {
@@ -95,6 +111,11 @@ public:
     // 换库目录。文件不跟着搬——库目录是唯一事实来源，搬文件等于替用户做一次他没要求的迁移。
     // 换完立刻按新目录重建索引，所以界面上看到的库会整个换掉。
     void setLibraryDirectory(const QString &directory);
+    void setSpaceProbe(std::function<VolumeSpace(const QString &)> probe);
+    SpaceEstimate previewSpace(const QList<DownloadRequest> &requests,
+                               const TierSelection &tier, const FormatSelection &format) const;
+    bool spaceBlocked() const { return m_spaceBlocked; }
+    void continueAfterSpace();
 
     // 适配器背后的可执行文件与自备目录换了（设置窗改的、或供给刚装好）。
     // 路由与"哪个后端能用"随之变，所以要重算已经解析出来的那些条目。
@@ -195,6 +216,7 @@ public:
     LibraryImport importLibrary(const QString &filePath) const;
 
 signals:
+    void spaceBlockedChanged();
     void resolvingChanged();
     void activeDownloadsChanged();
     void queueWarning(const QString &message);
@@ -271,6 +293,7 @@ private:
         int runId = 0;
         qsizetype index = 0;
         bool restoring = false;
+        qint64 sourceBytes = 0;
     };
 
     // 路由顺序：路由表选定的那个在前，其余能接这条链接的按注册顺序跟在后面。
@@ -304,6 +327,8 @@ private:
     bool dropResolvedEntry(const QString &platform, const QString &contentId);
     // 把队列里的条目补进空出来的名额，直到名额用完或队列空。
     void pumpQueue();
+    bool hasSpaceFor(const Attempt &next) const;
+    void setSpaceBlocked(bool blocked);
     bool saveQueue();
     void recoverDirectSource(const MediaEntry &entry);
     void discardProgress(const MediaEntry &entry);
@@ -355,11 +380,14 @@ private:
     QList<Attempt> m_paused;
     QList<QueueRecord> m_failed;
     QString m_queuePath;
+    QString m_stagingRoot;
+    std::function<VolumeSpace(const QString &)> m_spaceProbe;
     bool m_queueWritable = true;
     QTimer m_progressSave;
     QTimer m_retryTimer;
     std::function<qint64()> m_now;
     bool m_pumping = false;
+    bool m_spaceBlocked = false;
     int m_maxConcurrentDownloads = 3;
     QList<ResolveGroup> m_resolveGroups;
     std::optional<QList<BackendId>> m_previewBackends;

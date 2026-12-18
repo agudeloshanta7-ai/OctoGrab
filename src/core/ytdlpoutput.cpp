@@ -656,7 +656,7 @@ FailureKind classifyFailure(QStringView backendOutput)
         return FailureKind::Unsupported;
     if (containsAny(kUnavailableAnchors))
         return FailureKind::Unavailable;
-    if (text.contains("no space left") || text.contains("disk full") || text.contains("磁盘空间不足"))
+    if (reportsDiskFull(text))
         return FailureKind::DiskFull;
     if (text.contains("permission denied") || text.contains("access is denied") || text.contains("拒绝访问"))
         return FailureKind::PermissionDenied;
@@ -736,7 +736,8 @@ DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &ent
             : QStringLiteral("登录或清单地址已失效。请重新获取并提供 M3U8 地址。");
     }
     const bool transient = kind == FailureKind::Network || kind == FailureKind::TemporaryService;
-    return {entry.platform, entry.contentId, reason, false, transient && !error.contains(u"fragment", Qt::CaseInsensitive)};
+    return {entry.platform, entry.contentId, reason, false,
+            transient && !error.contains(u"fragment", Qt::CaseInsensitive), false, kind == FailureKind::DiskFull};
 }
 
 QString productMissingReason(QStringView backendOutput)

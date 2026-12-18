@@ -312,6 +312,23 @@ Window {
             lineHeight: Theme.lineHeightMeta
         }
 
+        MetaLabel {
+            objectName: "spacePreview"
+            readonly property var estimate: session.spacePreview
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space4
+            Layout.rightMargin: Theme.space4
+            Layout.topMargin: Theme.space2
+            visible: text.length > 0
+            text: estimate.insufficient ? qsTr("预计空间不足，可调整选择。%1").arg(estimate.text)
+                                        : estimate.text
+            color: estimate.insufficient ? Theme.dangerFg : Theme.fgMuted
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.fontSizeMeta
+            lineHeight: Theme.lineHeightMeta
+        }
+
         // ---- 批量操作条（票 05 建，票 18 移进解析窗）----
         SelectionBar {
             Layout.fillWidth: true

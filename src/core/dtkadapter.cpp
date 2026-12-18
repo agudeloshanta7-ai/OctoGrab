@@ -568,13 +568,12 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
             }
         }
         QSaveFile file(job->stagedPath);
-        if (!file.open(QIODevice::WriteOnly)) {
-            failDownload(job, dtk::stagingFailureReason());
-            return;
-        }
         // 写不全（磁盘满等）按失败处理：sha256 核对的是取回的字节，落盘截断不能入库。
-        if (file.write(response.body) != response.body.size() || !file.commit()) {
-            failDownload(job, dtk::stagingFailureReason());
+        if (!file.open(QIODevice::WriteOnly)
+            || file.write(response.body) != response.body.size() || !file.commit()) {
+            const bool diskFull = file.error() == QFileDevice::ResourceError;
+            failDownload(job, diskFull ? tr("磁盘空间不足。请腾出空间后重试。")
+                                       : dtk::stagingFailureReason(), false, diskFull);
             return;
         }
 
@@ -588,7 +587,7 @@ void DtkAdapter::fetchVideoFile(DownloadJob *job, const QJsonObject &record)
     });
 }
 
-void DtkAdapter::failDownload(DownloadJob *job, const QString &reason, bool transient)
+void DtkAdapter::failDownload(DownloadJob *job, const QString &reason, bool transient, bool diskFull)
 {
     if (job->finished)
         return;
@@ -596,7 +595,7 @@ void DtkAdapter::failDownload(DownloadJob *job, const QString &reason, bool tran
     const QString contentId = job->entry.contentId;
     finishDownload(job);
     emit downloadFailed(DownloadFailure{platform, contentId,
-        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId, transient});
+        job->awaitingId ? dtk::uncertainSubmissionReason() : reason, job->awaitingId, transient, false, diskFull});
 }
 
 void DtkAdapter::finishDownload(DownloadJob *job)

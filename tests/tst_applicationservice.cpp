@@ -598,6 +598,157 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void restoredSpaceCheckKeepsSelectedSizeAndDirectConsent()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        qint64 free = 80;
+        auto probe = [&](const QString &) { return VolumeSpace{"shared", free}; };
+        const auto direct = douyin::urlOnlyEntry(kDouyinUrl);
+        auto video = candidate();
+        video.tierFormats[QualityTier::BestAvailable].sizeBytes = 90;
+        FakeBackendAdapter specialized(BackendId::DouyinDownloader, kDouyinHost, data.path());
+        specialized.holdDownload(true);
+        {
+            MainSeam first;
+            first.service.addAdapter(&specialized);
+            first.service.setSpaceProbe(probe);
+            first.service.restoreQueue(path);
+            QVERIFY(first.service.download(video, {}));
+            QVERIFY(first.service.download(direct, {}, BackendId::DouyinDownloader));
+            QVERIFY(first.service.spaceBlocked());
+        }
+        MainSeam next;
+        next.service.addAdapter(&specialized);
+        next.service.setSpaceProbe(probe);
+        next.adapter.holdDownload(true);
+        QCOMPARE(next.service.restoreQueue(path).size(), 2);
+        next.service.continueRestoredDownloads();
+        QVERIFY(next.service.spaceBlocked());
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        free = 90;
+        next.service.continueAfterSpace();
+        QCOMPARE(next.adapter.startedDownloads(), 1);
+        QCOMPARE(specialized.startedDownloads(), 0);
+        QCOMPARE(next.service.activeDownloads().value(dedupeKey(direct)), ActiveDownload::Paused);
+    }
+
+    void conversionStillNeedsSpaceAfterReleasingDownloadSlot()
+    {
+        FormatSeam seam;
+        qint64 free = 100;
+        seam.service.setSpaceProbe([&](const QString &) { return VolumeSpace{"one", free}; });
+        QVERIFY(seam.service.download(candidate(), {}, {}, {ContainerFormat::Mp4}));
+        QCOMPARE(seam.transcoder.jobs.size(), 1);
+        free = 20;
+        auto next = candidate("next", {}, "next");
+        next.sizeBytes = 12;
+        QVERIFY(seam.service.download(next, {}));
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        QVERIFY(seam.service.spaceBlocked());
+        seam.transcoder.finishNext(false);
+        seam.service.continueAfterSpace();
+        QCOMPARE(seam.adapter.startedDownloads(), 2);
+    }
+
+    void diskFullErrorStopsEvenUnknownDownloads()
+    {
+        MainSeam seam;
+        auto &service = seam.service;
+        service.setSpaceProbe([](const QString &) { return VolumeSpace{"one", 10}; });
+        service.setMaxConcurrentDownloads(1);
+        seam.adapter.holdDownload(true);
+        QSignalSpy failures(&service, &ApplicationService::downloadFailed);
+        const auto next = candidate("next", {}, "next");
+        service.downloadBatch(requestsFor({candidate(), next}), {});
+        emit seam.adapter.downloadFailed(ytdlp::downloadFailure(
+            u"ERROR: [Errno 28] No space left on device", candidate()));
+        QCOMPARE(failures.size(), 1);
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        QVERIFY(service.spaceBlocked());
+        service.continueAfterSpace();
+        QCOMPARE(seam.adapter.startedDownloads(), 2);
+        QCOMPARE(seam.adapter.lastRequestedEntry()->contentId, next.contentId);
+    }
+
+    void spaceStopKeepsQueuedTasksUntilExplicitContinue()
+    {
+        MainSeam seam;
+        QTemporaryDir other;
+        auto &service = seam.service;
+        service.restoreQueue(seam.stagingDir.filePath("queue.jsonl"), seam.stagingDir.path());
+        qint64 staging = 100;
+        qint64 library = 39;
+        service.setSpaceProbe([&](const QString &path) {
+            if (path == seam.stagingDir.path())
+                return VolumeSpace{"temp", staging};
+            return VolumeSpace{"library", path == other.path() ? 100 : library};
+        });
+        service.setMaxConcurrentDownloads(1);
+        seam.adapter.holdDownload(true);
+        auto first = candidate();
+        auto next = candidate("next", {}, "next");
+        next.sizeBytes = 40;
+        auto paused = candidate("paused", {}, "paused");
+        const auto estimate = service.previewSpace({next}, {}, {ContainerFormat::Mkv});
+        QVERIFY(!estimate.sharedVolume);
+        QCOMPARE(estimate.libraryAvailable, 39);
+        QCOMPARE(estimate.stagingBytes, 80);
+        QVERIFY(estimate.insufficient());
+
+        QSignalSpy failures(&service, &ApplicationService::downloadFailed);
+        QCOMPARE(service.downloadBatch(requestsFor({first, next, paused}), {}).size(), 3);
+        QCOMPARE(seam.adapter.startedDownloads(), 1); // 未知大小可以下载。
+        QVERIFY(service.pauseDownload(paused.platform, paused.contentId));
+        seam.adapter.completeNextDownload();
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        QVERIFY(service.spaceBlocked());
+        QCOMPARE(service.activeDownloads().value(dedupeKey(next)), ActiveDownload::Queued);
+        staging = 39;
+        service.setLibraryDirectory(other.path());
+        QVERIFY(!service.previewSpace({next}, {}, {}).sharedVolume);
+        service.continueAfterSpace();
+        QVERIFY(service.spaceBlocked());
+        staging = 40;
+        service.setMaxConcurrentDownloads(3);
+        QCOMPARE(seam.adapter.startedDownloads(), 1);
+        service.continueAfterSpace();
+        QVERIFY(!service.spaceBlocked());
+        QCOMPARE(seam.adapter.startedDownloads(), 2);
+        QCOMPARE(seam.adapter.lastRequestedEntry()->contentId, next.contentId);
+        QCOMPARE(service.activeDownloads().value(dedupeKey(paused)), ActiveDownload::Paused);
+        QVERIFY(failures.isEmpty());
+    }
+
+    void previewUsesSelectedTierAndOneSharedVolume()
+    {
+        QTemporaryDir data;
+        qint64 free = 149;
+        ApplicationService service(MediaLibrary{data.path()});
+        service.setSpaceProbe([&](const QString &) { return VolumeSpace{"shared", free}; });
+        auto video = candidate();
+        video.sizeBytes = 200;
+        video.tierFormats[QualityTier::Resolution720].sizeBytes = 60;
+        auto second = candidate("second", {}, "2");
+        second.sizeBytes = 30;
+        auto unknown = candidate("unknown", {}, "3");
+        const auto requests = requestsFor({video, second, unknown});
+        const TierSelection tier{MediaType::Video, QualityTier::Resolution720};
+        const auto estimate = service.previewSpace(requests, tier, {ContainerFormat::Mp4});
+        QCOMPARE(estimate.unknownCount, 1);
+        QCOMPARE(estimate.libraryBytes, 90);
+        // 串行转换，最大的一条多留一份成品。入库同卷移动，不再多占一份。
+        QCOMPARE(estimate.stagingBytes, 150);
+        QVERIFY(estimate.sharedVolume);
+        QVERIFY(estimate.insufficient());
+        free = 150;
+        QVERIFY(!service.previewSpace(requests, tier, {ContainerFormat::Mp4}).insufficient());
+        const auto reduced = service.previewSpace({video}, tier, {});
+        QCOMPARE(reduced.unknownCount, 0);
+        QCOMPARE(reduced.stagingBytes, 60);
+        QCOMPARE(reduced.stagingAvailable, 150);
+    }
+
     void transientFailuresBackOffAndStopAfterThreeRetries()
     {
         QTemporaryDir data;

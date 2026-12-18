@@ -261,6 +261,11 @@ QString failureReason(QStringView backendOutput)
 DownloadFailure downloadFailure(QStringView backendOutput, const MediaEntry &entry)
 {
     DownloadFailure failure{entry.platform, entry.contentId};
+    if (reportsDiskFull(backendOutput)) {
+        failure.reason = QStringLiteral("磁盘空间不足。请腾出空间后重试。");
+        failure.diskFull = true;
+        return failure;
+    }
     failure.reason = translateFailure(backendOutput, failure.loginRequired);
     return failure;
 }

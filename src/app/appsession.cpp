@@ -224,6 +224,12 @@ AppSession::AppSession(QObject *parent)
 {
     // 解析窗的默认勾选不用于主列表，队列单独管理多选。
     m_model.setSelectionEnabled(false);
+    connect(&m_service, &ApplicationService::spaceBlockedChanged, this, &AppSession::spaceBlockedChanged);
+    for (auto changed : {&AppSession::resolveWindowChanged, &AppSession::tierChanged,
+                         &AppSession::formatChanged, &AppSession::libraryDirectoryChanged,
+                         &AppSession::embedSubtitlesChanged, &AppSession::subtitleSelectionChanged,
+                         &AppSession::subtitlePresetChanged, &AppSession::smartModeChanged})
+        connect(this, changed, this, &AppSession::spacePreviewChanged);
     connect(&m_queueActions, &QueueActions::reported, this, [this](const QString &summary) {
         setNotice(summary, QStringLiteral("accent"));
     });
@@ -774,6 +780,33 @@ QString AppSession::searchText() const
 int AppSession::selectedCount() const
 {
     return m_batchModel.selectedCount();
+}
+
+QVariantMap AppSession::spacePreview() const
+{
+    if (!resolveWindowVisible() || !selectedCount())
+        return {{"text", QString()}, {"insufficient", false}};
+    auto requests = m_batchModel.selectedRequests();
+    for (auto &request : requests)
+        request.entry.requestedSubtitles = subtitleRequestsFor(request.entry);
+    const auto space = m_service.previewSpace(requests, m_tier, m_format);
+    auto available = [](qint64 bytes) {
+        return bytes < 0 ? tr("未知") : formatBytes(bytes);
+    };
+    QStringList parts;
+    if (space.libraryBytes > 0) {
+        parts << tr("预计入库 %1").arg(formatBytes(space.libraryBytes));
+        if (!space.sharedVolume || space.stagingBytes != space.libraryBytes)
+            parts << tr("临时峰值约 %1").arg(formatBytes(space.stagingBytes));
+    }
+    if (space.unknownCount)
+        parts << tr("%1 项大小未知").arg(space.unknownCount);
+    if (space.sharedVolume)
+        parts << tr("同卷可用 %1").arg(available(space.stagingAvailable));
+    else
+        parts << tr("临时区可用 %1").arg(available(space.stagingAvailable))
+              << tr("库可用 %1").arg(available(space.libraryAvailable));
+    return {{"text", parts.join(tr(" · "))}, {"insufficient", space.insufficient()}};
 }
 
 int AppSession::selectableRowCount() const

@@ -58,6 +58,7 @@ TestCase {
                 property bool allVisibleSelected: true
                 property bool someVisibleSelected: true
                 property int selectedCount: 3
+                property var spacePreview: ({ text: "预计峰值 3 GB · 可用 2 GB · 1 项大小未知", insufficient: true })
                 property int selectableRowCount: 3
                 property int selectedDirectCount: 1
                 property int submissions: 0
@@ -90,6 +91,24 @@ TestCase {
                 }
             }
         }
+    }
+
+    function test_spaceWarningAllowsChangingSelectionAndSubmitting() {
+        const preview = createTemporaryObject(previewFixture, testCase)
+        tryVerify(() => preview.visible)
+        const hint = findChild(preview.contentItem, "spacePreview")
+        verify(hint && hint.visible)
+        verify(hint.text.includes("大小未知") && hint.text.includes("调整选择"))
+        verify(hint.contentWidth <= hint.width)
+        const submit = findChild(preview.contentItem, "downloadSelected")
+        verify(submit.enabled)
+        preview.session.spacePreview = { text: "预计峰值 1 GB · 可用 2 GB", insufficient: false }
+        compare(hint.text, "预计峰值 1 GB · 可用 2 GB")
+        mouseClick(submit)
+        compare(preview.session.submissions, 1)
+        preview.session.spacePreview = { text: "", insufficient: false }
+        verify(!hint.visible)
+        preview.close()
     }
 
     function test_groupedPreviewRequiresConfirmation() {

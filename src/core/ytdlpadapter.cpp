@@ -431,7 +431,7 @@ void YtDlpAdapter::download(const MediaEntry &entry, const TierSelection &tier)
                         && report.backendOutput.contains(QRegularExpression(
                             QStringLiteral(R"((?i)(?:fragment \d+ (?:not found|unavailable)|unable to download (?:video )?fragment|giving up after .*fragment))")));
                     auto failure = ytdlp::downloadFailure(report.backendOutput, entry);
-                    if (missingFragment || skipped)
+                    if ((missingFragment || skipped) && !failure.diskFull)
                         failure = {entry.platform, entry.contentId,
                                    QStringLiteral("视频分片下载失败，无法保存完整视频。请重试或重新获取视频。")};
                     emit downloadFailed(failure);

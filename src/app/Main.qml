@@ -451,6 +451,28 @@ Window {
             wrapMode: Text.Wrap
         }
 
+        RowLayout {
+            visible: app.spaceBlocked
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space4
+            Layout.rightMargin: Theme.space4
+            Layout.topMargin: Theme.space2
+            spacing: Theme.space3
+
+            Text {
+                Layout.fillWidth: true
+                text: qsTr("临时区或媒体库空间不足，已停止派发新任务。请腾出空间后继续。")
+                color: Theme.dangerFg
+                font.pixelSize: Theme.fontSizeMeta
+                font.contextFontMerging: true
+                wrapMode: Text.Wrap
+            }
+            Button {
+                text: qsTr("重新检查并继续")
+                onClicked: app.continueAfterSpace()
+            }
+        }
+
         // ---- 分类 tabs 与搜索 ----
         //
         // tab 行的底与下沿边框由这个容器出（TabBar 自己不画底，见 src/ui/TabBar.qml）：

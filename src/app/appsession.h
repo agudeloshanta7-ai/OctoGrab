@@ -112,6 +112,8 @@ class AppSession : public QObject
     // 分成两个布尔给界面，让它自己拼 checkState——传一个 0/1/2 的下标过去，
     // 界面上就得再抄一份「哪个数字是哪个态」的对照表。
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap spacePreview READ spacePreview NOTIFY spacePreviewChanged)
+    Q_PROPERTY(bool spaceBlocked READ spaceBlocked NOTIFY spaceBlockedChanged)
     Q_PROPERTY(int selectedDirectCount READ selectedDirectCount NOTIFY selectionChanged)
     Q_PROPERTY(bool groupedPreview READ groupedPreview NOTIFY resolveWindowChanged)
     // 「本次 N 条 · 已选 M 条」里的 N（票 15）。两个数同一个作用域——全部可勾的行、
@@ -287,6 +289,9 @@ public:
     QStringList sortLabels() const;
     int sortOrderIndex() const;
     int selectedCount() const;
+    QVariantMap spacePreview() const;
+    bool spaceBlocked() const { return m_service.spaceBlocked(); }
+    Q_INVOKABLE void continueAfterSpace() { m_service.continueAfterSpace(); }
     int selectedDirectCount() const { return m_batchModel.selectedDirectCount(); }
     bool groupedPreview() const { return m_service.resolveGroups().size() > 1; }
     Q_INVOKABLE void toggleGroup(int row) { m_batchModel.toggleGroup(row); }
@@ -516,6 +521,8 @@ signals:
     void formatSupportChanged();
     // 转发批次模型的 selectionChanged：QML 绑的是这一层的属性，模型自己不发通知给它。
     void selectionChanged();
+    void spacePreviewChanged();
+    void spaceBlockedChanged();
     void smartModeChanged();
     void autoResumeDownloadsChanged();
     // 字幕候选 / 勾选 / 摘要共用一个通知（它们在批次与勾选边界上一起变）；
