@@ -231,9 +231,9 @@ AppSession::AppSession(QObject *parent)
     connect(&m_tray, &SystemTray::exitRequested, this, &AppSession::trayExitRequested);
     connect(&m_tray, &SystemTray::pauseRequested, &m_queueActions, &QueueActions::pauseAll);
     connect(&m_tray, &SystemTray::resumeRequested, &m_queueActions, &QueueActions::resumeAll);
-    connect(&m_service, &ApplicationService::queueFinished, this, [this](int ok, int failed, int attention) {
+    connect(&m_service, &ApplicationService::queueFinished, this, [this](QueueResult result) {
         if (m_queueNotifications)
-            m_tray.notify(ok, failed, attention);
+            m_tray.notify(result);
     });
     connect(&m_service, &ApplicationService::spaceBlockedChanged, this, &AppSession::spaceBlockedChanged);
     connect(&m_model, &EntryListModel::queueChanged, this, &AppSession::queueSummaryChanged);

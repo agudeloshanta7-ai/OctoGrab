@@ -75,7 +75,7 @@ Dialog {
                 if (dialog.chosen)
                     lines.push(qsTr("网页嗅探还有 %1 项已选资源未提交，退出后将清空选择。").arg(dialog.chosen))
                 if (dialog.offerTray && !dialog.trayReady)
-                    lines.push(qsTr("系统托盘不可用，请保持窗口打开或保存退出。"))
+                    lines.push(qsTr("系统托盘不可用。请保持窗口打开或保存退出。"))
                 if (dialog.saveFailed)
                     lines.push(qsTr("未能保存下载队列。请检查磁盘空间和写入权限后重试。直接退出可能丢失任务和进度。"))
                 if (!lines.length)

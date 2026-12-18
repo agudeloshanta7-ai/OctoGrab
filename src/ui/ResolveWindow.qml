@@ -32,7 +32,7 @@ Window {
     minimumHeight: 480
     title: session ? session.resolveWindowTitle : ""
     color: Theme.canvasDefault
-    visible: session ? session.resolveWindowVisible : false
+    visible: !!session && session.resolveWindowVisible && (!hostWindow || hostWindow.visible)
 
     // 关即藏：关闭只是藏起窗口，批次留在内存里（ADR-0011 否决了「关即丢」——
     // 重新解析不是免费的，误关的代价不该挂在一次手滑上）。
@@ -54,11 +54,15 @@ Window {
     }
 
     // 置前与显隐分开：显隐由 resolveWindowVisible 驱动，置前是单独一个动作——
-    // 解析结果到达时无条件执行（票 18 取代票 15 的滚动），芯片点击也走它。
+    // 主窗口在托盘时只留结果与芯片，恢复主窗口后仍能打开原批次。
     Connections {
         target: session
 
         function onResolveWindowRaiseRequested() {
+            if (hostWindow && !hostWindow.visible) {
+                session.hideResolveWindow()
+                return
+            }
             resolveWindow.raise()
             resolveWindow.requestActivate()
         }

@@ -48,12 +48,16 @@ bool SystemTray::ensureIcon()
     m_registered = Shell_NotifyIconW(NIM_ADD, &data);
     if (m_registered) {
         data.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, &data);
+        // 只有 v4 才按下方的 NIN_SELECT / WM_CONTEXTMENU 约定回调。
+        if (!Shell_NotifyIconW(NIM_SETVERSION, &data)) {
+            Shell_NotifyIconW(NIM_DELETE, &data);
+            m_registered = false;
+        }
     }
     return m_registered;
 }
 
-void SystemTray::notify(int succeeded, int failed, int needsAttention)
+void SystemTray::notify(QueueResult result)
 {
     if (!ensureIcon())
         return;
@@ -61,8 +65,11 @@ void SystemTray::notify(int succeeded, int failed, int needsAttention)
     data.uFlags = NIF_INFO;
     data.dwInfoFlags = NIIF_INFO;
     wcscpy_s(data.szInfoTitle, L"OctoGrab · 下载队列");
-    const auto text = tr("成功 %1 · 失败 %2 · 需处理 %3\n点击查看下载队列")
-                          .arg(succeeded).arg(failed).arg(needsAttention);
+    auto text = tr("成功 %1 · 失败 %2 · 需处理 %3")
+                    .arg(result.succeeded).arg(result.failed).arg(result.needsAttention);
+    if (result.skipped)
+        text += tr(" · 跳过 %1").arg(result.skipped);
+    text += tr("\n点击查看下载队列");
     wcscpy_s(data.szInfo, text.toStdWString().c_str());
     Shell_NotifyIconW(NIM_MODIFY, &data);
 }
@@ -70,10 +77,10 @@ void SystemTray::notify(int succeeded, int failed, int needsAttention)
 QString SystemTray::status() const
 {
     const auto summary = m_service.queueSummary();
-    const auto speed = summary.bytesPerSecond ? formatBytes(qint64(*summary.bytesPerSecond)) + "/s"
-                                              : QStringLiteral("—");
-    return tr("下载中 %1 · 等待中 %2 · 总速度 %3")
-        .arg(summary.downloading).arg(summary.waiting).arg(speed);
+    auto text = tr("下载中 %1 · 等待中 %2").arg(summary.downloading).arg(summary.waiting);
+    if (summary.bytesPerSecond)
+        text += tr(" · 总速度 %1/s").arg(formatBytes(qint64(*summary.bytesPerSecond)));
+    return text;
 }
 
 void SystemTray::showMenu()

@@ -827,7 +827,7 @@ private slots:
         QVERIFY(failures.isEmpty());
         seam.adapter.completeNextDownload();
         QTRY_COMPARE(results.size(), 1);
-        QCOMPARE(results.first(), QVariantList({2, 0, 1}));
+        QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{2, 0, 1}));
     }
 
     void previewUsesSelectedTierAndOneSharedVolume()
@@ -898,7 +898,7 @@ private slots:
         QCOMPARE(failed.size(), 1);
         QCOMPARE(failed.first().first().value<DownloadFailure>().reason, timeout.reason);
         QTRY_COMPARE(results.size(), 1);
-        QCOMPARE(results.first(), QVariantList({0, 1, 0}));
+        QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{0, 1, 0}));
         QVERIFY(service.activeDownloads().isEmpty());
         // 即使用户拿原始请求手动重试，也不能把已用完的自动重试次数清零。
         const auto manual = service.downloadBatch(original, {});
@@ -1737,7 +1737,7 @@ private slots:
         QVERIFY(results.isEmpty());
         seam.adapter.completeNextDownload();
         QTRY_COMPARE(results.size(), 1);
-        QCOMPARE(results.first(), QVariantList({1, 1, 2}));
+        QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{1, 1, 2}));
         QVERIFY(service.resumeDownload(kPlatform, "d"));
         QVERIFY(service.cancelDownload(kPlatform, "d"));
         QCoreApplication::processEvents();
@@ -3681,11 +3681,14 @@ void TstApplicationService::anEmptyRunTheBackendDoesNotCallAFailureSaysSoInstead
     const QSignalSpy failed{&seam.service, &ApplicationService::downloadFailed};
     const QSignalSpy producedNothing{&seam.service,
                                      &ApplicationService::downloadProducedNothing};
+    const QSignalSpy results{&seam.service, &ApplicationService::queueFinished};
     QVERIFY(seam.service.download(seam.service.resolvedEntries().first().entry, TierSelection{}));
 
     QCOMPARE(failed.size(), 0);
     QCOMPARE(producedNothing.size(), 1);
     QCOMPARE(producedNothing.first().at(0).toString(), notice);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 300);
+    QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{0, 0, 0, 1}));
     // 一条都没入库，而载体行照样消失。
     QCOMPARE(seam.service.library().entries().size(), 0);
     QCOMPARE(seam.service.resolvedEntries().size(), 0);
@@ -5167,7 +5170,7 @@ void TstApplicationService::wechatArtifactConvertsBeforeIngest()
     QCOMPARE(libraryChanged.size(), 1);
     QCOMPARE(service.queueSummary().running, 0);
     QTRY_COMPARE(results.size(), 1);
-    QCOMPARE(results.first(), QVariantList({1, 0, 0}));
+    QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{1, 0, 0}));
     QCOMPARE(service.library().entries().size(), qsizetype{1});
     QCOMPARE(QFileInfo(service.library().entries().first().libraryPath).suffix(),
              QStringLiteral("mkv"));
@@ -6462,7 +6465,7 @@ void TstApplicationService::synchronousFailuresDrainInOrder()
     for (qsizetype i = 0; i < batch.size(); ++i)
         QCOMPARE(failures.at(i), batch.at(i).contentId);
     QTRY_COMPARE(results.size(), 1);
-    QCOMPARE(results.first(), QVariantList({0, 256, 0}));
+    QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{0, 256, 0}));
 }
 
 QTEST_GUILESS_MAIN(TstApplicationService)

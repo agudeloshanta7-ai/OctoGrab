@@ -189,12 +189,14 @@ ApplicationService::ApplicationService(MediaLibrary library,
     });
     connect(&m_completionCheck, &QTimer::timeout, this, [this] {
         if (m_shuttingDown || !m_running.isEmpty() || !m_pendingRuns.isEmpty() || !m_queued.isEmpty()
-            || (!m_ingestedTasks && m_batchFailures.isEmpty()))
+            || (!m_batchResult.succeeded && !m_batchResult.skipped && m_batchFailures.isEmpty()))
             return;
         const int attention = std::ranges::count(m_batchFailures, true);
-        const int failed = m_batchFailures.size() - attention;
+        auto result = std::exchange(m_batchResult, {});
+        result.failed = m_batchFailures.size() - attention;
+        result.needsAttention = attention + m_paused.size();
         m_batchFailures.clear();
-        emit queueFinished(std::exchange(m_ingestedTasks, 0), failed, attention + m_paused.size());
+        emit queueFinished(result);
     });
 
     // 首帧图落盘（票 20）：登记到对应条目上再通知界面刷新那一行。条目在抽帧期间被删了
@@ -1050,7 +1052,9 @@ void ApplicationService::finalizeRun(int runId)
         emit ingestFailed(reason);
     } else {
         if (succeeded)
-            ++m_ingestedTasks;
+            ++m_batchResult.succeeded;
+        else
+            ++m_batchResult.skipped;
         saveQueue();
     }
 

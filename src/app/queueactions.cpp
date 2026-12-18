@@ -13,12 +13,12 @@ QueueActions::QueueActions(EntryListModel &model, ApplicationService &service)
 
 void QueueActions::pauseAll()
 {
-    execute(m_model.queuePlan("pause", {}, true));
+    execute(m_model.queuePlan("pause", {}, EntryListModel::QueueScope::All));
 }
 
 void QueueActions::resumeAll()
 {
-    execute(m_model.queuePlan("resume", {}, true));
+    execute(m_model.queuePlan("resume", {}, EntryListModel::QueueScope::All));
 }
 
 void QueueActions::move(const QString &key, const QString &destination)

@@ -141,6 +141,21 @@ TestCase {
         preview.close()
     }
 
+    function test_backgroundPreviewKeepsResultWithoutOpeningWindow() {
+        const preview = createTemporaryObject(previewFixture, testCase, {hostWindow: {visible: false}})
+        const session = preview.session
+        session.resolveWindowRaiseRequested()
+        verify(!preview.visible)
+        verify(!session.resolveWindowVisible)
+        verify(!session.cleared)
+        compare(session.selectedCount, 3)
+        preview.hostWindow = null
+        session.resolveWindowVisible = true
+        session.resolveWindowRaiseRequested()
+        tryCompare(preview, "visible", true)
+        preview.close()
+    }
+
     function test_previewReopensAndRespectsPasteFocus() {
         const preview = createTemporaryObject(previewFixture, testCase)
         const session = preview.session

@@ -56,10 +56,7 @@ Window {
     }
 
     function showWeb(address = "", key = "") {
-        if (visibility === Window.Minimized)
-            showNormal()
-        raise()
-        requestActivate()
+        restoreWindow()
         web.expand()
         web.item.present(address, key)
     }

@@ -5,6 +5,7 @@
 namespace octograb {
 
 class ApplicationService;
+struct QueueResult;
 
 // 独立的隐藏窗口接收 Windows 托盘消息，主窗口隐藏或重建时回调地址不变。
 class SystemTray : public QWindow
@@ -14,7 +15,7 @@ public:
     explicit SystemTray(ApplicationService &service);
     ~SystemTray() override;
     bool ensureIcon();
-    void notify(int succeeded, int failed, int needsAttention);
+    void notify(QueueResult result);
 
 signals:
     void openRequested(bool showQueue);
