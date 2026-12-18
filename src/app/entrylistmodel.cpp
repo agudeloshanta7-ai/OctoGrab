@@ -302,7 +302,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
                            {"missingSource", task.missingSource()},
                            {"confirmDirect", options.confirmDirect},
                            {"submissionUncertain", options.submissionUncertain},
-                           {"web", !options.localProcessing && task.entry.web.has_value()},
+                           {"web", task.entry.web.has_value()},
                            {"failure", row.failureReason},
                            {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
@@ -344,6 +344,8 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
     case PreviewStatusRole:
         return row.previewStatus;
     case TitleRole:
+        if (row.direct && row.task && row.task->options && row.task->options->localProcessing)
+            return tr("抖音直投（本地处理）");
         if (row.direct && entry.missingSource())
             return tr("抖音直投（需补回链接）");
         if (row.direct)
@@ -1256,8 +1258,7 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
 QVariantMap EntryListModel::webRecoveryInfo(const QString &key) const
 {
     for (const auto &row : m_rows) {
-        if (!row.task || !row.task->entry.web || (row.task->options && row.task->options->localProcessing)
-            || dedupeKey(row.task->entry) != key)
+        if (!row.task || !row.task->entry.web || dedupeKey(row.task->entry) != key)
             continue;
         const auto &entry = row.task->entry;
         return {{"title", entry.title}, {"domain", entry.platform},

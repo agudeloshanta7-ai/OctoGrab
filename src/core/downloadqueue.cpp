@@ -72,6 +72,21 @@ QString safeTaskSource(const MediaEntry &entry)
     return url.toString(QUrl::FullyEncoded);
 }
 
+void QueueRecord::markLocalProcessing()
+{
+    request.options->localProcessing = true;
+    request.options->confirmDirect = false;
+    request.options->submissionUncertain = false;
+    // 列表和批量操作用 web 标记提示从头下载。产物到达后不再需要原会话或远端任务。
+    if (request.entry.web) {
+        request.entry.sourceUrl = QUrl(safeTaskSource(request.entry));
+        request.entry.web.reset();
+    }
+    request.entry.provenance = products.first().provenance;
+    remote.reset();
+    stagingToken.clear();
+}
+
 namespace {
 
 const QMap<QString, QueueState> states{
@@ -144,12 +159,32 @@ QString checksum(const QJsonObject &row)
         QJsonDocument(row).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
 }
 
+// 临时区文件名可能含作品标题。敏感片段只存摘要，按父目录逐级匹配。
+// '?' 不能出现在 Windows 文件名里，找不到原件时仍能保留扩展名用于核对已移动的文件。
+QString encodedName(const QString &name)
+{
+    if (safeFailureReason(name) == name)
+        return name;
+    const auto digest = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256);
+    QString result = "?" + QString::fromLatin1(digest.toHex());
+    const auto language = subtitleLanguageFromFileName(name);
+    if (audioLanguage.match(language).hasMatch() && safeFailureReason(language) == language)
+        result += "." + language;
+    const auto suffix = QFileInfo(name).suffix();
+    if (!suffix.isEmpty() && suffix.size() <= 8 && safeFailureReason(suffix) == suffix)
+        result += "." + suffix;
+    return result;
+}
+
 QJsonObject encodeFile(const IngestFile &file)
 {
     const auto path = QDir(QDir::tempPath()).relativeFilePath(file.path);
-    if (path.startsWith("../") || QDir::isAbsolutePath(path) || safeFailureReason(path) != path)
+    if (path.startsWith("../") || QDir::isAbsolutePath(path))
         return {};
-    return {{"file", path}, {"digest", QString::fromLatin1(file.sha256.toHex())}};
+    auto parts = path.split('/');
+    for (auto &part : parts)
+        part = encodedName(part);
+    return {{"file", parts.join('/')}, {"digest", QString::fromLatin1(file.sha256.toHex())}};
 }
 
 IngestFile decodeFile(const QJsonValue &value, const QDir &staging)
@@ -167,13 +202,20 @@ IngestFile decodeFile(const QJsonValue &value, const QDir &staging)
     if (QFileInfo(parent).isJunction() || QFileInfo(parent).isSymLink())
         return {};
     for (const auto &part : relative.split('/')) {
-        parent += "/" + part;
+        QString name = part;
+        if (part.startsWith('?')) {
+            const auto names = QDir(parent).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+            const auto found = std::ranges::find_if(names, [&](const auto &n) { return encodedName(n) == part; });
+            if (found != names.end())
+                name = *found;
+        }
+        parent = QDir(parent).filePath(name);
         const QFileInfo info(parent);
         if (part.endsWith('.') || part.endsWith(' ') || info.isSymLink() || info.isJunction())
             return {};
     }
     const auto digest = QByteArray::fromHex(obj["digest"].toString().toLatin1());
-    return {absolute, digest.size() == 32 ? digest : QByteArray{}};
+    return {parent, digest.size() == 32 ? digest : QByteArray{}};
 }
 
 QJsonArray encodeProducts(const QList<IngestProduct> &products)
@@ -181,6 +223,11 @@ QJsonArray encodeProducts(const QList<IngestProduct> &products)
     QJsonArray result;
     for (const auto &product : products) {
         auto entry = product.entry;
+        // 直投缺少作品号时可能退回整段文件名。标明这一件待核对，保留同批其他产物。
+        if (!validIdentity(entry)) {
+            result.append(QJsonObject{{"unverified", true}});
+            continue;
+        }
         entry.sourceUrl = QUrl(safeTaskSource(entry));
         entry.thumbnailUrl.clear();
         entry.title = safeFailureReason(entry.title);
@@ -197,8 +244,7 @@ QJsonArray encodeProducts(const QList<IngestProduct> &products)
             item.insert("destination", QString::fromLatin1(product.destinationHash.toHex()));
             item.insert("copy", product.copyNumber);
         }
-        if (validIdentity(entry))
-            item.insert("metadata", sidecarObjectFor(entry, product.provenance, "staged"));
+        item.insert("metadata", sidecarObjectFor(entry, product.provenance, "staged"));
         if (entry.requestedAudioFormat)
             item.insert("audio", audioFormatName(*entry.requestedAudioFormat));
         result.append(item);
@@ -340,6 +386,10 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     task.failure = safeFailureReason(row["failure"].toString());
     for (const auto &value : row["products"].toArray()) {
         const auto item = value.toObject();
+        if (item["unverified"].toBool()) {
+            task.products.append(IngestProduct{{}, {*backend}, {}});
+            continue;
+        }
         auto product = entryFromSidecarObject(item["metadata"].toObject());
         if (!product || !validIdentity(*product))
             return std::nullopt;
@@ -357,10 +407,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
             local.subtitles.append(decodeFile(file, staging));
         task.products.append(local);
     }
-    if (!task.products.isEmpty()) {
-        task.request.options->localProcessing = true;
-        task.request.options->confirmDirect = false;
-    } else if (entry.missingSource() && task.state != QueueState::Paused)
+    if (task.products.isEmpty() && entry.missingSource() && task.state != QueueState::Paused)
         task.state = QueueState::Failed;
     task.started = row["started"].toBool();
     if (row.contains("downloadId") || row.contains("endpointHash")) {
@@ -374,6 +421,8 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
         task.failure = dtk::uncertainSubmissionReason();
     }
     task.stagingToken = row["staging"].toString();
+    if (!task.products.isEmpty())
+        task.markLocalProcessing();
     if (row.contains("total"))
         task.totalBytes = row["total"].toInteger();
     return task;

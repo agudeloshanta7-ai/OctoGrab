@@ -21,6 +21,8 @@ struct QueueRecord {
     QString stagingToken;
     std::optional<dtk::RemoteDownload> remote;
     QList<IngestProduct> products;
+
+    void markLocalProcessing();
 };
 
 struct QueueLoad {

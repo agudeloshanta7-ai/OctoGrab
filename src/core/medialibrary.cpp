@@ -417,16 +417,25 @@ void MediaLibrary::rebuild()
 
 namespace {
 
+QByteArray pathHash(const QString &path)
+{
+    return QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256);
+}
+
 QString destinationFor(const QDir &library, const IngestProduct &product)
 {
     const QString tail = product.copyNumber == 1 ? QString() : QStringLiteral(" (%1)").arg(product.copyNumber);
     const QString stem = libraryBaseName(product.entry, tail.size()) + tail;
-    return library.absoluteFilePath(fileNameFor(stem, QFileInfo(product.ready->path).suffix()));
-}
-
-QByteArray pathHash(const QString &path)
-{
-    return QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256);
+    const auto path = library.absoluteFilePath(fileNameFor(stem, QFileInfo(product.ready->path).suffix()));
+    if (product.destinationHash.isEmpty() || pathHash(path) == product.destinationHash)
+        return path;
+    // 队列中的标题和作者可能已脱敏，不能依赖它们还原原文件名。
+    const auto files = library.entryInfoList(QDir::Files | QDir::NoSymLinks);
+    for (const auto &file : files) {
+        if (pathHash(file.absoluteFilePath()) == product.destinationHash)
+            return file.absoluteFilePath();
+    }
+    return {};
 }
 
 QString metadataPath(const QString &destination)
@@ -478,12 +487,12 @@ std::optional<MediaEntry> MediaLibrary::ingest(const MediaEntry &candidate,
     return prepareIngest(product) ? ingest(product) : std::nullopt;
 }
 
-std::optional<MediaEntry> MediaLibrary::ingest(const IngestProduct &product)
+std::optional<MediaEntry> MediaLibrary::ingest(IngestProduct &product, bool restoring)
 {
     if (!product.ready)
         return std::nullopt;
     const auto destination = destinationFor(QDir(m_libraryDirectory), product);
-    if (pathHash(destination) != product.destinationHash)
+    if (destination.isEmpty() || pathHash(destination) != product.destinationHash)
         return std::nullopt;
     const auto &media = *product.ready;
     const auto sidecarPath = metadataPath(destination);
@@ -499,13 +508,18 @@ std::optional<MediaEntry> MediaLibrary::ingest(const IngestProduct &product)
     entry.subtitleLanguages.clear();
     entry.libraryPath = destination;
     entry.provenance = product.provenance;
+    QList<IngestFile> available;
     for (const auto &subtitle : product.subtitles) {
         const QString language = languageOf(subtitle);
         const auto path = librarySubtitlePath(destination, language);
+        // 首次入库沿用字幕尽力附带的约定。恢复时必须核对已登记的整组附件。
+        if (!restoring && (language.isEmpty() || !subtitle.matches(subtitle.path)))
+            continue;
         if (language.isEmpty() || entry.subtitleLanguages.contains(language, Qt::CaseInsensitive)
-            || !subtitle.matches(QFileInfo::exists(path) ? path : subtitle.path))
+            || (restoring && !subtitle.matches(QFileInfo::exists(path) ? path : subtitle.path)))
             return std::nullopt;
         entry.subtitleLanguages.append(language);
+        available.append(subtitle);
     }
 
     if (committed) {
@@ -524,20 +538,34 @@ std::optional<MediaEntry> MediaLibrary::ingest(const IngestProduct &product)
 
     if (!moved && !moveFile(media.path, destination))
         return std::nullopt;
-    for (const auto &subtitle : product.subtitles) {
+    QList<IngestFile> copied;
+    for (const auto &subtitle : std::as_const(available)) {
         const auto path = librarySubtitlePath(destination, languageOf(subtitle));
-        if (!QFileInfo::exists(path) && !QFile::copy(subtitle.path, path))
+        if (restoring && QFileInfo::exists(path))
+            continue;
+        if (QFile::copy(subtitle.path, path))
+            copied.append(subtitle);
+        else if (restoring)
             return std::nullopt;
+        else
+            entry.subtitleLanguages.removeOne(languageOf(subtitle));
     }
     if (!committed && !writeSidecar(sidecarPath, entry, product.provenance, fileName)) {
         // 只回滚本次移动的媒体。不动已存在的文件，重试会再次核对两端。
         if (!moved && !QFileInfo::exists(media.path))
             moveFile(destination, media.path);
+        for (const auto &subtitle : std::as_const(copied)) {
+            if (subtitle.matches(subtitle.path))
+                QFile::remove(librarySubtitlePath(destination, languageOf(subtitle)));
+        }
         return std::nullopt;
     }
 
+    if (!restoring)
+        product.subtitles = copied;
     for (const auto &subtitle : product.subtitles) {
-        if (subtitle.matches(subtitle.path))
+        if (QFileInfo(subtitle.path) != QFileInfo(librarySubtitlePath(destination, languageOf(subtitle)))
+            && subtitle.matches(subtitle.path))
             QFile::remove(subtitle.path);
     }
     discoverLocalThumbnail(entry);

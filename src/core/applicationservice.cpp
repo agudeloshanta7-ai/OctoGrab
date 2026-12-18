@@ -159,8 +159,11 @@ RoutedEntry ApplicationService::restoredEntry(const DownloadRequest &request) co
     const auto &entry = request.entry;
     if (!request.backend || !request.options)
         return RoutedEntry{entry};
-    if (request.options->localProcessing)
-        return RoutedEntry{entry, {{*request.backend}}};
+    if (request.options->localProcessing) {
+        RoutedEntry row{entry, {entry.provenance.value_or(Provenance{*request.backend})}};
+        row.urlOnly = *request.backend == BackendId::DouyinDownloader;
+        return row;
+    }
     auto *adapter = adapterWithId(*request.backend);
     if (!adapter)
         return RoutedEntry{entry};
@@ -361,9 +364,9 @@ void ApplicationService::addAdapter(BackendAdapter *adapter)
                                                                         | QUrl::RemoveQuery | QUrl::RemoveFragment);
                         }
                     }
-                    IngestProduct local{product, outcome.provenance, IngestFile::capture(artifact.stagedFilePath)};
+                    IngestProduct local{product, outcome.provenance, {artifact.stagedFilePath}};
                     for (const auto &subtitle : artifact.subtitleFiles)
-                        local.subtitles.append(IngestFile::capture(subtitle));
+                        local.subtitles.append(IngestFile{subtitle});
                     task.products.append(local);
                 }
                 if (task.products.isEmpty())
@@ -455,7 +458,7 @@ void ApplicationService::addWeChatAdapter(WeChatAdapter *adapter)
                 request.options = TaskOptions{{}, m_format, m_embedSubtitles, QDateTime::currentDateTime(),
                                               0, artifact.provenance.backend};
                 QueueRecord task{request, QueueState::Running};
-                task.products.append({entry, artifact.provenance, IngestFile::capture(artifact.stagedFilePath)});
+                task.products.append({entry, artifact.provenance, {artifact.stagedFilePath}});
                 processProducts(std::move(task));
             });
 }
@@ -664,27 +667,41 @@ int ApplicationService::newRun(const QString &platform,
 
 void ApplicationService::processProducts(QueueRecord task, bool restoring)
 {
-    task.request.options->localProcessing = true;
+    task.markLocalProcessing();
     const auto &entry = task.request.entry;
     const bool carrier = std::ranges::none_of(task.products, [&](const auto &product) {
         return dedupeKey(product.entry) == dedupeKey(entry);
     });
     const int runId = newRun(entry.platform, entry.contentId, carrier, task.products.size());
     m_pendingRuns[runId].task = task;
-    const bool saved = saveQueue();
+    // 大批媒体计算摘要可能耗时。先登记整批归属，校验期间退出也不能再派发网络下载。
+    // 没有完整摘要的记录按无法核验处理，不凭同名文件补认。
+    bool saved = saveQueue();
+    if (saved && !restoring) {
+        for (auto &product : task.products) {
+            product.original = IngestFile::capture(product.original.path);
+            for (auto &subtitle : product.subtitles)
+                subtitle = IngestFile::capture(subtitle.path);
+            product.subtitles.removeIf([](const auto &file) { return file.sha256.isEmpty(); });
+        }
+        m_pendingRuns[runId].task = task;
+        saved = saveQueue();
+    }
     for (qsizetype i = 0; i < task.products.size(); ++i) {
         const auto &product = task.products.at(i);
         if (!saved) {
             finishArtifact(runId);
         } else if (product.ready) {
-            ingestArtifact({runId, i}, product.ready->path);
+            ingestArtifact({runId, i, restoring}, product.ready->path);
         } else if (product.original.sha256.isEmpty()
                    || (restoring && !product.original.matches(product.original.path))
-                   || !std::ranges::all_of(product.subtitles, [](const auto &s) { return s.matches(s.path); })
+                   || (restoring && !std::ranges::all_of(product.subtitles, [](const auto &s) {
+                          return s.matches(s.path);
+                      }))
                    || m_pendingConversions.contains(product.original.path)) {
             finishArtifact(runId);
         } else {
-            beginIngest({runId, i});
+            beginIngest({runId, i, restoring});
         }
     }
 }
@@ -771,8 +788,9 @@ void ApplicationService::ingestArtifact(PendingArtifact artifact, const QString 
     // 成品与入库落点必须先落盘，之后才允许移动文件。库不可写时仍记住已完成转换。
     const bool prepared = m_library.prepareIngest(product);
     if (saveQueue() && prepared) {
-        if (const auto ingested = m_library.ingest(product)) {
-            if (path != product.original.path && product.original.matches(product.original.path))
+        if (const auto ingested = m_library.ingest(product, artifact.restoring)) {
+            if (path != product.original.path && QFileInfo(ingested->libraryPath) != QFileInfo(product.original.path)
+                && product.original.matches(product.original.path))
                 QFile::remove(product.original.path);
             ++run.ingested;
             queueThumbnailFor(*ingested);
@@ -1435,8 +1453,15 @@ void ApplicationService::pumpQueue()
     if (m_pumping)
         return;
     QScopedValueRollback<bool> pumping(m_pumping, true);
-    while (m_running.size() < m_maxConcurrentDownloads && !m_queued.isEmpty()) {
-        Attempt next = m_queued.takeFirst();
+    while (!m_queued.isEmpty()) {
+        auto available = m_queued.begin();
+        if (m_running.size() >= m_maxConcurrentDownloads) {
+            available = std::ranges::find_if(m_queued, [](const auto &task) { return !task.products.isEmpty(); });
+            if (available == m_queued.end())
+                break;
+        }
+        Attempt next = std::move(*available);
+        m_queued.erase(available);
         if (!next.products.isEmpty()) {
             processProducts(next.record(QueueState::Running), true);
             continue;

@@ -598,6 +598,79 @@ class TstApplicationService : public QObject
     Q_OBJECT
 
 private slots:
+    void unverifiedDirectIdentityDoesNotLoseOtherProducts()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::DouyinDownloader, kDouyinHost, data.path());
+        const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
+        adapter.scriptProducts({douyinProduct("1001", "可核实"), douyinProduct("name@private", "无作品号")});
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            QVERIFY(first.download(carrier, {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+        }
+        ApplicationService next{MediaLibrary(library)};
+        next.addAdapter(&adapter);
+        const auto tasks = next.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QSignalSpy failed(&next, &ApplicationService::ingestFailed);
+        next.continueRestoredDownloads();
+        QCOMPARE(adapter.startedDownloads(), 1);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(next.library().entries().size(), 1);
+        QVERIFY(next.library().contains(kDouyinPlatform, "1001"));
+        QVERIFY(QFileInfo::exists(data.filePath("name@private.mp4")));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("@private"));
+    }
+
+    void missingOptionalSubtitleDoesNotBlockFirstIngest()
+    {
+        FormatSeam seam;
+        seam.adapter.scriptSubtitles({"en", "zh"});
+        QVERIFY(seam.service.download(candidate(), {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+        QVERIFY(QFile::remove(seam.stagingDir.filePath(kContentId + ".zh.srt")));
+        seam.transcoder.finishNext(false);
+        QCOMPARE(seam.service.library().entries().size(), 1);
+        const auto &item = seam.service.library().entries().first();
+        QCOMPARE(item.subtitleLanguages, QStringList{"en"});
+        QVERIFY(QFileInfo::exists(librarySubtitlePath(item.libraryPath, "en")));
+    }
+
+    void localProcessingDoesNotWaitForNetworkCapacity()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        const auto library = data.filePath("library");
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        {
+            FakeTranscoder converter;
+            ApplicationService first(MediaLibrary(library), nullptr, {}, &converter);
+            first.addAdapter(&adapter);
+            first.setFfmpegPath("fake");
+            first.restoreQueue(path);
+            QVERIFY(first.download(candidate(), {}, {}, {ContainerFormat::Mkv, VideoCodec::H265}));
+        }
+        FakeTranscoder converter;
+        ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
+        next.addAdapter(&adapter);
+        next.setFfmpegPath("fake");
+        next.setMaxConcurrentDownloads(1);
+        QCOMPARE(next.restoreQueue(path).size(), 1);
+        adapter.holdDownload(true);
+        QVERIFY(next.download(candidate("下载", {}, "other", kOtherYouTubeUrl), {}));
+        next.continueRestoredDownloads();
+        QCOMPARE(adapter.startedDownloads(), 2);
+        QCOMPARE(converter.jobs.size(), 1);
+        QCOMPARE(converter.jobs.first().inputPath, data.filePath(kContentId + ".mp4"));
+    }
+
     void localRecoveryRejectsFilesOutsideConfiguredStaging()
     {
         QTemporaryDir data;
@@ -719,7 +792,7 @@ private slots:
         const auto library = data.filePath("library");
         FakeBackendAdapter adapter(BackendId::DouyinDownloader, kDouyinHost, data.path());
         const auto carrier = douyin::urlOnlyEntry(kDouyinUrl);
-        adapter.scriptProducts({douyinProduct("1001", "已提交"), douyinProduct("1002", "已移动"),
+        adapter.scriptProducts({douyinProduct("1001", "Episode: One"), douyinProduct("1002", "作者 @name"),
                                 douyinProduct("1003", "等待转换")});
         adapter.scriptSubtitles({"en", "zh"});
         QString moved;
@@ -752,6 +825,7 @@ private slots:
             const auto tasks = next.restoreQueue(path);
             QCOMPARE(tasks.size(), 1);
             QVERIFY(!tasks.first().request.options->confirmDirect);
+            QVERIFY(next.restoredEntry(tasks.first().request).urlOnly);
             QSignalSpy retired(&next, &ApplicationService::resolvedEntryRetired);
             next.continueRestoredDownloads();
             QCOMPARE(adapter.startedDownloads(), 1);
@@ -828,7 +902,7 @@ private slots:
         const auto path = data.filePath("queue.jsonl");
         const auto library = data.filePath("library");
         const FormatSelection format{ContainerFormat::Mkv, VideoCodec::H265};
-        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.path());
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, data.filePath("作者@private"));
         QStringList inputs;
         {
             FakeTranscoder converter;
@@ -846,6 +920,10 @@ private slots:
             QVERIFY(partial.open(QIODevice::WriteOnly));
             partial.write("half");
         }
+        QFile queue(path);
+        QVERIFY(queue.open(QIODevice::ReadOnly));
+        QVERIFY(!queue.readAll().contains("@private"));
+        queue.close();
         FakeTranscoder converter;
         ApplicationService next(MediaLibrary(library), nullptr, {}, &converter);
         next.addAdapter(&adapter);

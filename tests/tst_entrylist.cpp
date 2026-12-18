@@ -154,6 +154,7 @@ private slots:
         ApplicationService service{MediaLibrary(library)};
         const auto tasks = service.restoreQueue(path);
         QCOMPARE(tasks.size(), 1);
+        QVERIFY(!tasks.first().request.entry.web);
         EntryListModel model;
         model.sync({service.restoredEntry(tasks.first().request)}, {});
         model.restoreTasks(tasks);

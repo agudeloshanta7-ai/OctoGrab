@@ -262,6 +262,7 @@ private:
     struct PendingArtifact {
         int runId = 0;
         qsizetype index = 0;
+        bool restoring = false;
     };
 
     // 路由顺序：路由表选定的那个在前，其余能接这条链接的按注册顺序跟在后面。

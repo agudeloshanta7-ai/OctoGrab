@@ -84,7 +84,7 @@ public:
 
     // 持久队列在这两步之间保存落点。重复执行时只认同一落点、媒体和整组字幕。
     bool prepareIngest(IngestProduct &product) const;
-    std::optional<MediaEntry> ingest(const IngestProduct &product);
+    std::optional<MediaEntry> ingest(IngestProduct &product, bool restoring = false);
 
     // 不带持久队列的单文件入口。
     std::optional<MediaEntry> ingest(const MediaEntry &candidate,
