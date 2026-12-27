@@ -77,6 +77,12 @@ public:
     // 换库目录。只改指向、清空索引：文件一个都不动，新目录里有什么要靠 rebuild() 去读。
     void setDirectory(const QString &libraryDirectory);
 
+    // 命名模板（v0.6 票 03）。入库时按当前模板渲染主名；默认 = 现行命名，升级零感知。
+    // 设置入口归票 05、目录段组装归票 04。非法模板不生效（返回 false、保留原模板）。
+    // 已 prepareIngest 落盘 destinationHash 的任务按原落点恢复，不随模板漂移（ADR-0017）。
+    bool setNamingPattern(const QString &pattern);
+    QString namingPattern() const;
+
     // 递归扫描库目录（不跟随符号链接）、读同主名 sidecar，重建内存索引（启动时由服务层调用）。
     // 全局按 sidecar 修改时间排序，最近入库在前。
     // 没有 sidecar 的文件不进索引；sidecar 读不懂、或它指的媒体文件已经不在了，同样不进索引。
@@ -106,6 +112,7 @@ public:
 
 private:
     QString m_libraryDirectory;
+    QString m_namingPattern;
     QList<MediaEntry> m_entries;
 };
 

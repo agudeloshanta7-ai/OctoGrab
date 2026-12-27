@@ -1,0 +1,285 @@
+#include <QDate>
+#include <QString>
+
+#include <QtTest>
+
+#include <core/mediaentry.h>
+#include <core/namingtemplate.h>
+
+using namespace octograb;
+
+namespace {
+
+MediaEntry entry(const QString &title = QStringLiteral("Never Gonna Give You Up"),
+                 const QString &author = QStringLiteral("Rick Astley"))
+{
+    return MediaEntry{
+        .platform = QStringLiteral("youtube"),
+        .contentId = QStringLiteral("dQw4w9WgXcQ"),
+        .title = title,
+        .author = author,
+    };
+}
+
+// 各字段齐全的条目：日期、分辨率、合集 ID 与序号都报全。
+MediaEntry fullEntry()
+{
+    MediaEntry scripted = entry();
+    scripted.uploadDate = QDate{2009, 10, 25};
+    scripted.resolutionHeight = 1080;
+    scripted.collection = Collection{CollectionKind::Playlist, QStringLiteral("My Playlist"),
+                                     QStringLiteral("PL123"), 3};
+    return scripted;
+}
+
+} // namespace
+
+class TstNamingTemplate : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void defaultPatternReproducesTheLegacyName();
+    void defaultOmitsMissingAuthorByteIdentical();
+    void defaultOmitsBothFieldsByteIdentical();
+    void everyPlaceholderTakesItsValue();
+    void missingAuthorOmitsJoinSeparator();
+    void missingTitleOmitsJoinSeparator();
+    void bothMissingLeavesNothing();
+    void missingDateOmitsSegment();
+    void missingResolutionOmitsSegment();
+    void missingCollectionOmitsSegment();
+    void missingIndexOmitsSegment();
+    void indexZeroTreatedAsMissing();
+    void resolutionFormatsHeightWithP();
+    void dateUsesIsoFormat();
+    void illegalCharactersAreSanitized();
+    void titleCappedAt80();
+    void authorCappedAt40();
+    void platformAndIdNeverTruncated();
+    void baseNameBudgetCutsTitleFirst();
+    void reservedLengthShrinksBudget();
+    void emptyTemplateIsInvalid();
+    void whitespaceTemplateIsInvalid();
+    void unknownPlaceholderIsInvalid();
+    void unclosedBraceIsInvalid();
+    void strayClosingBraceIsInvalid();
+    void pureIllegalLiteralIsInvalid();
+    void validTemplatesPassValidation();
+    void invalidRenderProducesNoName();
+    void presetsAllContainIdAndValidate();
+};
+
+// 默认预设必须与现行 libraryBaseName 逐字节一致（升级零感知）。期望值取自既有
+// 应用服务命名用例里钉死的字面量，是独立于引擎实现的真相源。
+void TstNamingTemplate::defaultPatternReproducesTheLegacyName()
+{
+    QCOMPARE(renderNamingPattern(entry(), defaultNamingPattern()),
+             QStringLiteral("[youtube] Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ]"));
+}
+
+// 缺作者：连同 " - " 整段省略，与现行 libraryBaseName 逐字节一致。
+void TstNamingTemplate::defaultOmitsMissingAuthorByteIdentical()
+{
+    QCOMPARE(renderNamingPattern(entry(QStringLiteral("Never Gonna Give You Up"), QString()),
+                                 defaultNamingPattern()),
+             QStringLiteral("[youtube] Never Gonna Give You Up [dQw4w9WgXcQ]"));
+}
+
+// 作者与标题都缺：现行实现留下「] 」与「 [」两个结构空格（中间双空格），
+// 引擎必须一字不差地复现，而不是顺手简化成单空格。
+void TstNamingTemplate::defaultOmitsBothFieldsByteIdentical()
+{
+    QCOMPARE(renderNamingPattern(entry(QString(), QString()), defaultNamingPattern()),
+             QStringLiteral("[youtube]  [dQw4w9WgXcQ]"));
+}
+
+void TstNamingTemplate::everyPlaceholderTakesItsValue()
+{
+    QCOMPARE(renderNamingPattern(fullEntry(),
+                                 QStringLiteral("{title} {author} {platform} {id} {date} "
+                                                "{resolution} {collection} {index}")),
+             QStringLiteral("Never Gonna Give You Up Rick Astley youtube dQw4w9WgXcQ "
+                            "2009-10-25 1080p My Playlist 3"));
+}
+
+void TstNamingTemplate::missingAuthorOmitsJoinSeparator()
+{
+    QCOMPARE(renderNamingPattern(entry(QStringLiteral("Never Gonna Give You Up"), QString()),
+                                 QStringLiteral("{author} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::missingTitleOmitsJoinSeparator()
+{
+    QCOMPARE(renderNamingPattern(entry(QString(), QStringLiteral("Rick Astley")),
+                                 QStringLiteral("{author} - {title}")),
+             QStringLiteral("Rick Astley"));
+}
+
+void TstNamingTemplate::bothMissingLeavesNothing()
+{
+    QCOMPARE(renderNamingPattern(entry(QString(), QString()),
+                                 QStringLiteral("{author} - {title}")),
+             QString());
+}
+
+void TstNamingTemplate::missingDateOmitsSegment()
+{
+    QCOMPARE(renderNamingPattern(entry(), QStringLiteral("{date} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::missingResolutionOmitsSegment()
+{
+    QCOMPARE(renderNamingPattern(entry(), QStringLiteral("{resolution} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::missingCollectionOmitsSegment()
+{
+    QCOMPARE(renderNamingPattern(entry(), QStringLiteral("{collection} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::missingIndexOmitsSegment()
+{
+    QCOMPARE(renderNamingPattern(entry(), QStringLiteral("{index} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::indexZeroTreatedAsMissing()
+{
+    MediaEntry scripted = entry();
+    scripted.collection = Collection{CollectionKind::Playlist, QStringLiteral("My Playlist"),
+                                     QStringLiteral("PL123"), 0};
+    QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{index} - {title}")),
+             QStringLiteral("Never Gonna Give You Up"));
+}
+
+void TstNamingTemplate::resolutionFormatsHeightWithP()
+{
+    MediaEntry scripted = entry();
+    scripted.resolutionHeight = 720;
+    QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{resolution}")),
+             QStringLiteral("720p"));
+}
+
+void TstNamingTemplate::dateUsesIsoFormat()
+{
+    MediaEntry scripted = entry();
+    scripted.uploadDate = QDate{2021, 1, 2};
+    QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{date}")),
+             QStringLiteral("2021-01-02"));
+}
+
+void TstNamingTemplate::illegalCharactersAreSanitized()
+{
+    QCOMPARE(renderNamingPattern(entry(QStringLiteral("Give:You*Up?")),
+                                 QStringLiteral("{title}")),
+             QStringLiteral("Give You Up"));
+}
+
+void TstNamingTemplate::titleCappedAt80()
+{
+    QCOMPARE(renderNamingPattern(entry(QString(300, u'a')), QStringLiteral("{title}")).size(),
+             qsizetype{80});
+}
+
+void TstNamingTemplate::authorCappedAt40()
+{
+    QCOMPARE(renderNamingPattern(entry(QStringLiteral("t"), QString(200, u'b')),
+                                 QStringLiteral("{author}")).size(),
+             qsizetype{40});
+}
+
+void TstNamingTemplate::platformAndIdNeverTruncated()
+{
+    MediaEntry scripted = entry();
+    scripted.platform = QString(200, u'p');
+    scripted.contentId = QString(200, u'i');
+    QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{platform} {id}")).size(),
+             qsizetype{401});
+}
+
+// 主名超预算先砍标题段，内容 ID 一字不动。期望值独立算出：80 标题 + " [" + 100 ID
+// + "]" = 183，超 150 共 33，标题砍到 47。
+void TstNamingTemplate::baseNameBudgetCutsTitleFirst()
+{
+    MediaEntry scripted = entry(QString(300, u'a'));
+    scripted.contentId = QString(100, u'x');
+    const QString result = renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"));
+    QCOMPARE(result.size(), qsizetype{150});
+    QCOMPARE(result, QString(47, u'a') + QStringLiteral(" [") + QString(100, u'x')
+                         + QStringLiteral("]"));
+}
+
+void TstNamingTemplate::reservedLengthShrinksBudget()
+{
+    MediaEntry scripted = entry(QString(300, u'a'));
+    scripted.contentId = QString(100, u'x');
+    const QString result =
+        renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"), 4);
+    QCOMPARE(result.size(), qsizetype{146});
+    QVERIFY(result.endsWith(QStringLiteral(" [") + QString(100, u'x') + QStringLiteral("]")));
+}
+
+void TstNamingTemplate::emptyTemplateIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QString()).has_value());
+}
+
+void TstNamingTemplate::whitespaceTemplateIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QStringLiteral("   ")).has_value());
+}
+
+void TstNamingTemplate::unknownPlaceholderIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QStringLiteral("{foo}")).has_value());
+}
+
+void TstNamingTemplate::unclosedBraceIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QStringLiteral("{title")).has_value());
+}
+
+void TstNamingTemplate::strayClosingBraceIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QStringLiteral("title}")).has_value());
+}
+
+void TstNamingTemplate::pureIllegalLiteralIsInvalid()
+{
+    QVERIFY(validateNamingPattern(QStringLiteral("???")).has_value());
+    QVERIFY(validateNamingPattern(QStringLiteral("<>:")).has_value());
+}
+
+void TstNamingTemplate::validTemplatesPassValidation()
+{
+    QVERIFY(!validateNamingPattern(QStringLiteral("{title}")).has_value());
+    QVERIFY(!validateNamingPattern(QStringLiteral("myfile")).has_value());
+    QVERIFY(!validateNamingPattern(defaultNamingPattern()).has_value());
+}
+
+void TstNamingTemplate::invalidRenderProducesNoName()
+{
+    QCOMPARE(renderNamingPattern(entry(), QStringLiteral("{foo}")), QString());
+    QCOMPARE(renderNamingPattern(entry(), QString()), QString());
+}
+
+void TstNamingTemplate::presetsAllContainIdAndValidate()
+{
+    const QList<NamingPreset> &presets = namingPresets();
+    QVERIFY(!presets.isEmpty());
+    QCOMPARE(presets.first().pattern, defaultNamingPattern());
+    for (const NamingPreset &preset : presets) {
+        QVERIFY2(preset.pattern.contains(QStringLiteral("{id}")),
+                 preset.pattern.toUtf8().constData());
+        QVERIFY2(!validateNamingPattern(preset.pattern).has_value(),
+                 preset.pattern.toUtf8().constData());
+    }
+}
+
+QTEST_GUILESS_MAIN(TstNamingTemplate)
+#include "tst_namingtemplate.moc"

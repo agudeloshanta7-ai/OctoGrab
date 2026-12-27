@@ -28,6 +28,7 @@
 #include <core/douyinoutput.h>
 #include <core/dtkadapter.h>
 #include <core/medialibrary.h>
+#include <core/namingtemplate.h>
 #include <core/platform.h>
 #include <core/routedentry.h>
 #include <core/thumbnailextractor.h>
@@ -152,6 +153,20 @@ void plantFirstFrameJpeg(const QString &libraryPath)
     QVERIFY(jpeg.open(QIODevice::WriteOnly));
     jpeg.write("fake-jpeg-bytes");
     jpeg.close();
+}
+
+// 写一个临时区文件，返回绝对路径（命名模板撞名用例造媒体与字幕原件）。
+QString writeStagedFile(const QString &directory, const QString &name, const QByteArray &bytes)
+{
+    const QString path = QDir(directory).absoluteFilePath(name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        QTest::qFail("临时区文件创建失败", __FILE__, __LINE__);
+        return {};
+    }
+    file.write(bytes);
+    file.close();
+    return path;
 }
 
 // v0.6 票 01：把一条已入库条目连同同主名附件整体搬进库的某个子目录，构造分层库，
@@ -2115,6 +2130,9 @@ private slots:
     void charactersWindowsRejectsAreSanitized();
     void longFieldsAreTruncatedWithinTheBaseNameBudget();
     void secondVersionOfSameContentGetsItsOwnName();
+    void customTemplateWithoutIdNumbersCollidingVideos();
+    void customTemplateCollisionChecksAllFourLandingPoints();
+    void invalidNamingPatternIsRejectedAndKeepsDefault();
     void duplicateAttemptsAreRejectedUntilCompletion();
     void synchronousFailuresDrainInOrder();
     void sidecarSitsBesideMediaFileWithSameStem();
@@ -2830,6 +2848,93 @@ void TstApplicationService::secondVersionOfSameContentGetsItsOwnName()
     QVERIFY(QFileInfo::exists(QDir(seam.libraryDir.path())
                                   .filePath(QStringLiteral("[youtube] Rick Astley - Never Gonna "
                                                            "Give You Up [dQw4w9WgXcQ] (2).json"))));
+}
+
+// v0.6 票 03：自定义模板不含 {id} 时，同一作者两条同名视频靠撞名序号共存——
+// 引擎只产主名，" (N)" 仍由 MediaLibrary 接上，四落点各自关联不串。
+void TstApplicationService::customTemplateWithoutIdNumbersCollidingVideos()
+{
+    MainSeam seam;
+    QVERIFY(seam.library.setNamingPattern(QStringLiteral("{author} - {title}")));
+
+    const Provenance provenance{BackendId::YtDlp, true};
+    const QString base = QStringLiteral("Rick Astley - Never Gonna Give You Up");
+
+    const auto first = seam.library.ingest(
+        candidate(kTitle, kAuthor, QStringLiteral("idOne")),
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("one.mp4"), "video-one"),
+        provenance,
+        {writeStagedFile(seam.stagingDir.path(), QStringLiteral("one.en.srt"), "1")});
+    QVERIFY(first.has_value());
+    QCOMPARE(QFileInfo(first->libraryPath).fileName(), base + QStringLiteral(".mp4"));
+    plantFirstFrameJpeg(first->libraryPath);
+
+    const auto second = seam.library.ingest(
+        candidate(kTitle, kAuthor, QStringLiteral("idTwo")),
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("two.mp4"), "video-two"),
+        provenance,
+        {writeStagedFile(seam.stagingDir.path(), QStringLiteral("two.en.srt"), "2")});
+    QVERIFY(second.has_value());
+    QCOMPARE(QFileInfo(second->libraryPath).fileName(), base + QStringLiteral(" (2).mp4"));
+    plantFirstFrameJpeg(second->libraryPath);
+
+    // 四落点（媒体/sidecar/jpg/srt）两条各齐，第一条不被第二条盖掉。
+    for (const MediaEntry &entry : {*first, *second}) {
+        QVERIFY(QFileInfo::exists(entry.libraryPath));
+        QVERIFY(QFileInfo::exists(sidecarPathFor(entry.libraryPath)));
+        QVERIFY(QFileInfo::exists(firstFramePathFor(entry.libraryPath)));
+        QVERIFY(QFileInfo::exists(librarySubtitlePath(entry.libraryPath, QStringLiteral("en"))));
+    }
+    QCOMPARE(seam.library.entries().size(), qsizetype{2});
+}
+
+// 撞名冲突检测在自定义模板下照常覆盖四个落点：任一槽位被占，本次就顺延 " (2)"。
+void TstApplicationService::customTemplateCollisionChecksAllFourLandingPoints()
+{
+    const QString base = QStringLiteral("Rick Astley - Never Gonna Give You Up");
+    const Provenance provenance{BackendId::YtDlp, true};
+    const QStringList landingSlots{QStringLiteral("mp4"), QStringLiteral("json"),
+                                   QStringLiteral("jpg"), QStringLiteral("en.srt")};
+    for (const QString &extension : landingSlots) {
+        QTemporaryDir libraryDir;
+        QTemporaryDir stagingDir;
+        QVERIFY(libraryDir.isValid());
+        MediaLibrary library(libraryDir.path());
+        QVERIFY(library.setNamingPattern(QStringLiteral("{author} - {title}")));
+
+        QFile occupant(QDir(libraryDir.path()).filePath(base + u'.' + extension));
+        QVERIFY(occupant.open(QIODevice::WriteOnly));
+        occupant.write("occupant");
+        occupant.close();
+
+        const QString staged =
+            writeStagedFile(stagingDir.path(), QStringLiteral("src.mp4"), "video");
+        QStringList subtitles;
+        if (extension == QStringLiteral("en.srt"))
+            subtitles.append(writeStagedFile(stagingDir.path(), QStringLiteral("src.en.srt"), "1"));
+
+        const auto ingested = library.ingest(candidate(kTitle, kAuthor, QStringLiteral("idx")),
+                                             staged, provenance, subtitles);
+        QVERIFY(ingested.has_value());
+        const QByteArray why = extension.toUtf8();
+        QVERIFY2(QFileInfo(ingested->libraryPath).fileName() == base + QStringLiteral(" (2).mp4"),
+                 why.constData());
+    }
+}
+
+// 非法模板不生效：setNamingPattern 返回 false、保留默认，入库仍按现行命名。
+void TstApplicationService::invalidNamingPatternIsRejectedAndKeepsDefault()
+{
+    MainSeam seam;
+    QCOMPARE(seam.library.namingPattern(), defaultNamingPattern());
+    QVERIFY(!seam.library.setNamingPattern(QStringLiteral("{unknown}")));
+    QVERIFY(!seam.library.setNamingPattern(QString()));
+    QCOMPARE(seam.library.namingPattern(), defaultNamingPattern());
+
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).fileName(),
+             QStringLiteral("[youtube] Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ].mp4"));
 }
 
 void TstApplicationService::sidecarSitsBesideMediaFileWithSameStem()

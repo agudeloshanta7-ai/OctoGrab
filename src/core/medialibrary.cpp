@@ -14,6 +14,7 @@
 #include <QUrl>
 
 #include <core/backendid.h>
+#include <core/namingtemplate.h>
 
 namespace octograb {
 
@@ -77,12 +78,6 @@ void discoverLocalThumbnail(MediaEntry &entry)
         entry.localThumbnailPath = thumbnailPath;
 }
 
-// 主名各段的长度上限。平台与内容 ID 是去重键的两半，任何情况下都不截；
-// 超出总上限的部分从标题上砍，作者先截到 40 免得它把标题的预算吃光。
-constexpr int kMaxTitleLength = 80;
-constexpr int kMaxAuthorLength = 40;
-constexpr int kMaxBaseNameLength = 150;
-
 const QString kSidecarSuffix = QStringLiteral("json");
 
 // sidecar 的键名，写与读共用这一组常量。两边各抄一遍字面量的话，对不上时重建不报错，
@@ -109,59 +104,6 @@ const QString kKeyCollectionTitle = QStringLiteral("title");
 const QString kKeyCollectionId = QStringLiteral("id");
 const QString kKeyCollectionIndex = QStringLiteral("index");
 const QString kKeySubtitleLanguages = QStringLiteral("subtitleLanguages");
-
-// Windows 会静默吃掉文件名末尾的点与空格，留着就会与 sidecar 的主名对不上。
-void stripTrailingDotsAndSpaces(QString &text)
-{
-    while (!text.isEmpty() && (text.endsWith(u'.') || text.endsWith(u' ')))
-        text.chop(1);
-}
-
-QString sanitizeComponent(const QString &component)
-{
-    QString text = component;
-    // 非法字符换成空格而不是删掉：删掉会把「标题: 副标题」粘成「标题副标题」。
-    for (QChar &character : text) {
-        if (character.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(character))
-            character = u' ';
-    }
-    text = text.simplified();
-    stripTrailingDotsAndSpaces(text);
-    return text;
-}
-
-QString truncateComponent(const QString &component, int maxLength)
-{
-    if (component.size() <= maxLength)
-        return component;
-    QString text = component;
-    text.truncate(maxLength);
-    stripTrailingDotsAndSpaces(text);
-    return text;
-}
-
-// 库目录里的统一命名模板：[平台] 作者 - 标题 [内容ID]。
-// 作者缺失时连同分隔符整段省略——分隔符只在两侧都有值时存在。
-// reservedLength 是给撞名后缀 " (2)" 预留的位置：后缀是截断之后才接上去的，
-// 不预留就会把主名顶出总上限。
-QString libraryBaseName(const MediaEntry &entry, int reservedLength = 0)
-{
-    const QString prefix = QStringLiteral("[%1] ").arg(sanitizeComponent(entry.platform));
-    const QString suffix = QStringLiteral(" [%1]").arg(sanitizeComponent(entry.contentId));
-    const QString author =
-        truncateComponent(sanitizeComponent(entry.author), kMaxAuthorLength);
-    const QString title = truncateComponent(sanitizeComponent(entry.title), kMaxTitleLength);
-
-    QString middle;
-    if (!author.isEmpty() && !title.isEmpty())
-        middle = author + QStringLiteral(" - ") + title;
-    else
-        middle = author.isEmpty() ? title : author;
-
-    const int middleBudget =
-        qMax(0, kMaxBaseNameLength - prefix.size() - suffix.size() - reservedLength);
-    return prefix + truncateComponent(middle, middleBudget) + suffix;
-}
 
 QString fileNameFor(const QString &stem, const QString &suffix)
 {
@@ -375,6 +317,7 @@ std::optional<MediaEntry> entryFromSidecar(const QFileInfo &sidecarFile)
 
 MediaLibrary::MediaLibrary(QString libraryDirectory)
     : m_libraryDirectory(std::move(libraryDirectory))
+    , m_namingPattern(defaultNamingPattern())
 {
 }
 
@@ -388,6 +331,19 @@ void MediaLibrary::setDirectory(const QString &libraryDirectory)
     m_libraryDirectory = libraryDirectory;
     // 索引是旧目录的，留着就成了"库里有其实不在库里的条目"。
     m_entries.clear();
+}
+
+bool MediaLibrary::setNamingPattern(const QString &pattern)
+{
+    if (validateNamingPattern(pattern))
+        return false; // 非法不生效，保留原模板
+    m_namingPattern = pattern;
+    return true;
+}
+
+QString MediaLibrary::namingPattern() const
+{
+    return m_namingPattern;
 }
 
 const QList<MediaEntry> &MediaLibrary::entries() const
@@ -475,10 +431,10 @@ QByteArray pathHash(const QString &path)
     return QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256);
 }
 
-QString destinationFor(const QDir &library, const IngestProduct &product)
+QString destinationFor(const QDir &library, const IngestProduct &product, const QString &pattern)
 {
     const QString tail = product.copyNumber == 1 ? QString() : QStringLiteral(" (%1)").arg(product.copyNumber);
-    const QString stem = libraryBaseName(product.entry, tail.size()) + tail;
+    const QString stem = renderNamingPattern(product.entry, pattern, tail.size()) + tail;
     const auto path = library.absoluteFilePath(fileNameFor(stem, QFileInfo(product.ready->path).suffix()));
     if (product.destinationHash.isEmpty() || pathHash(path) == product.destinationHash)
         return path;
@@ -510,12 +466,12 @@ bool MediaLibrary::prepareIngest(IngestProduct &product) const
         return false;
     const QDir library(m_libraryDirectory);
     if (!product.destinationHash.isEmpty())
-        return pathHash(destinationFor(library, product)) == product.destinationHash;
+        return pathHash(destinationFor(library, product, m_namingPattern)) == product.destinationHash;
     if (!library.mkpath("."))
         return false;
     // 不占用无主附件，也不把同一个内容 ID 的另一个版本认作本次结果。
     for (;; ++product.copyNumber) {
-        const auto path = destinationFor(library, product);
+        const auto path = destinationFor(library, product, m_namingPattern);
         if (QFileInfo::exists(path) || QFileInfo::exists(metadataPath(path))
             || QFileInfo::exists(libraryThumbnailPath(path)))
             continue;
@@ -544,7 +500,7 @@ std::optional<MediaEntry> MediaLibrary::ingest(IngestProduct &product, bool rest
 {
     if (!product.ready)
         return std::nullopt;
-    const auto destination = destinationFor(QDir(m_libraryDirectory), product);
+    const auto destination = destinationFor(QDir(m_libraryDirectory), product, m_namingPattern);
     if (destination.isEmpty() || pathHash(destination) != product.destinationHash)
         return std::nullopt;
     const auto &media = *product.ready;

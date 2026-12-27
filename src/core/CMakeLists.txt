@@ -14,6 +14,7 @@ qt_add_library(octograb_core STATIC
     include/core/mediaentry.h
     include/core/medialibrary.h
     include/core/mediatranscoder.h
+    include/core/namingtemplate.h
     include/core/applicationservice.h
     include/core/networktransfer.h
     include/core/platform.h
@@ -40,6 +41,7 @@ qt_add_library(octograb_core STATIC
     linkprobe.cpp
     medialibrary.cpp
     mediatranscoder.cpp
+    namingtemplate.cpp
     networktransfer.cpp
     platform.cpp
     processshutdown.cpp

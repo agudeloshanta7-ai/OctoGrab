@@ -1,0 +1,270 @@
+#include <core/namingtemplate.h>
+
+#include <QDate>
+#include <QHash>
+
+namespace octograb {
+
+namespace {
+
+// 主名各段的长度上限。平台与内容 ID 是去重键的两半，任何情况下都不截；
+// 超出总上限的部分先砍标题，再作者、再合集标题（与标题同档）。
+constexpr int kMaxTitleLength = 80;
+constexpr int kMaxAuthorLength = 40;
+constexpr int kMaxCollectionLength = 80;
+constexpr int kMaxBaseNameLength = 150;
+
+// Windows 会静默吃掉文件名末尾的点与空格，留着就会与 sidecar 的主名对不上。
+void stripTrailingDotsAndSpaces(QString &text)
+{
+    while (!text.isEmpty() && (text.endsWith(u'.') || text.endsWith(u' ')))
+        text.chop(1);
+}
+
+QString sanitizeComponent(const QString &component)
+{
+    QString text = component;
+    // 非法字符换成空格而不是删掉：删掉会把「标题: 副标题」粘成「标题副标题」。
+    for (QChar &character : text) {
+        if (character.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(character))
+            character = u' ';
+    }
+    text = text.simplified();
+    stripTrailingDotsAndSpaces(text);
+    return text;
+}
+
+QString truncateComponent(const QString &component, int maxLength)
+{
+    if (component.size() <= maxLength)
+        return component;
+    QString text = component;
+    text.truncate(maxLength);
+    stripTrailingDotsAndSpaces(text);
+    return text;
+}
+
+// 模板字面量里的非法字符同样换空格，但不做 simplified / 去尾——「] 」这类结构
+// 空格是默认命名逐字节一致的一部分，不能被洗掉。
+QString sanitizeLiteral(const QString &literal)
+{
+    QString text = literal;
+    for (QChar &character : text) {
+        if (character.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(character))
+            character = u' ';
+    }
+    return text;
+}
+
+// 分隔符字符：空白与常见连接标点。方括号/圆括号是结构字符不算分隔符——
+// 「] 」「 [」要在缺值时保留，「 - 」要在任一侧缺值时整段带走。
+bool isSeparatorChar(QChar character)
+{
+    if (character.isSpace())
+        return true;
+    return QStringLiteral("-_.·–—~/+=,;:").contains(character);
+}
+
+bool isSeparatorOnly(const QString &text)
+{
+    if (text.isEmpty())
+        return false;
+    for (QChar character : text) {
+        if (!isSeparatorChar(character))
+            return false;
+    }
+    return true;
+}
+
+bool isKnownPlaceholder(const QString &name)
+{
+    static const QStringList known{QStringLiteral("title"),      QStringLiteral("author"),
+                                   QStringLiteral("platform"),   QStringLiteral("id"),
+                                   QStringLiteral("date"),       QStringLiteral("resolution"),
+                                   QStringLiteral("collection"), QStringLiteral("index")};
+    return known.contains(name);
+}
+
+struct Token {
+    bool placeholder = false;
+    QString text; // 字面量原文，或占位符名
+};
+
+// 解析模板为字面量/占位符序列。非法返回错误描述，合法返回 nullopt 并填 tokens。
+std::optional<QString> parsePattern(const QString &pattern, QList<Token> &tokens)
+{
+    tokens.clear();
+    if (pattern.trimmed().isEmpty())
+        return QStringLiteral("模板不能为空");
+
+    QString literal;
+    bool anyPlaceholder = false;
+    int i = 0;
+    while (i < pattern.size()) {
+        const QChar character = pattern.at(i);
+        if (character == u'{') {
+            if (!literal.isEmpty()) {
+                tokens.append({false, literal});
+                literal.clear();
+            }
+            const int close = pattern.indexOf(u'}', i + 1);
+            if (close < 0)
+                return QStringLiteral("占位符未闭合：{");
+            const QString name = pattern.mid(i + 1, close - i - 1);
+            if (!isKnownPlaceholder(name))
+                return QStringLiteral("未知占位符：{%1}").arg(name);
+            tokens.append({true, name});
+            anyPlaceholder = true;
+            i = close + 1;
+        } else if (character == u'}') {
+            return QStringLiteral("多余的 }");
+        } else {
+            literal += character;
+            ++i;
+        }
+    }
+    if (!literal.isEmpty())
+        tokens.append({false, literal});
+
+    // 纯非法字面量：没有任何占位符，字面量洗完后空无一物。
+    if (!anyPlaceholder) {
+        QString combined;
+        for (const Token &token : tokens)
+            combined += sanitizeLiteral(token.text);
+        if (combined.trimmed().isEmpty())
+            return QStringLiteral("模板只含非法字符");
+    }
+    return std::nullopt;
+}
+
+// 占位符取值：sanitize + 各段截断预算。缺值返回空串（渲染时整段省略）。
+QString placeholderValue(const QString &name, const MediaEntry &entry)
+{
+    if (name == QStringLiteral("title"))
+        return truncateComponent(sanitizeComponent(entry.title), kMaxTitleLength);
+    if (name == QStringLiteral("author"))
+        return truncateComponent(sanitizeComponent(entry.author), kMaxAuthorLength);
+    if (name == QStringLiteral("platform"))
+        return sanitizeComponent(entry.platform);
+    if (name == QStringLiteral("id"))
+        return sanitizeComponent(entry.contentId);
+    if (name == QStringLiteral("date"))
+        return entry.uploadDate && entry.uploadDate->isValid()
+                   ? entry.uploadDate->toString(Qt::ISODate)
+                   : QString();
+    if (name == QStringLiteral("resolution"))
+        return entry.resolutionHeight && *entry.resolutionHeight > 0
+                   ? QString::number(*entry.resolutionHeight) + QStringLiteral("p")
+                   : QString();
+    if (name == QStringLiteral("collection"))
+        return entry.collection
+                   ? truncateComponent(sanitizeComponent(entry.collection->title),
+                                       kMaxCollectionLength)
+                   : QString();
+    if (name == QStringLiteral("index"))
+        return entry.collection && entry.collection->index && *entry.collection->index > 0
+                   ? QString::number(*entry.collection->index)
+                   : QString();
+    return {};
+}
+
+// 按 tokens 与当前取值组装主名：空占位符整段省略，相邻的纯分隔符字面量一起带走。
+QString assemble(const QList<Token> &tokens, const QHash<QString, QString> &values)
+{
+    const auto emptyPlaceholder = [&](int index) {
+        return tokens.at(index).placeholder && values.value(tokens.at(index).text).isEmpty();
+    };
+    const auto nearestPlaceholder = [&](int from, int step) {
+        for (int k = from + step; k >= 0 && k < tokens.size(); k += step) {
+            if (tokens.at(k).placeholder)
+                return k;
+        }
+        return -1;
+    };
+
+    QString result;
+    for (int k = 0; k < tokens.size(); ++k) {
+        const Token &token = tokens.at(k);
+        if (token.placeholder) {
+            result += values.value(token.text);
+            continue;
+        }
+        const QString literal = sanitizeLiteral(token.text);
+        if (isSeparatorOnly(literal)) {
+            const int before = nearestPlaceholder(k, -1);
+            const int after = nearestPlaceholder(k, +1);
+            if ((before >= 0 && emptyPlaceholder(before))
+                || (after >= 0 && emptyPlaceholder(after)))
+                continue; // 缺值带走相邻分隔符
+        }
+        result += literal;
+    }
+    result = result.trimmed();
+    stripTrailingDotsAndSpaces(result);
+    return result;
+}
+
+} // namespace
+
+const QList<NamingPreset> &namingPresets()
+{
+    static const QList<NamingPreset> presets{
+        {QStringLiteral("默认（平台 + 作者 + 标题）"),
+         QStringLiteral("[{platform}] {author} - {title} [{id}]")},
+        {QStringLiteral("日期前置"), QStringLiteral("{date} {title} [{id}]")},
+        {QStringLiteral("作者前置"), QStringLiteral("{author} - {title} [{id}]")},
+        {QStringLiteral("纯标题"), QStringLiteral("{title} [{id}]")},
+        {QStringLiteral("合集序号"),
+         QStringLiteral("{collection} {index} - {title} [{id}]")},
+    };
+    return presets;
+}
+
+QString defaultNamingPattern()
+{
+    return namingPresets().first().pattern;
+}
+
+std::optional<QString> validateNamingPattern(const QString &pattern)
+{
+    QList<Token> tokens;
+    return parsePattern(pattern, tokens);
+}
+
+QString renderNamingPattern(const MediaEntry &entry, const QString &pattern, int reservedLength)
+{
+    QList<Token> tokens;
+    if (parsePattern(pattern, tokens))
+        return {}; // 非法模板不生效
+
+    QHash<QString, QString> values;
+    for (const Token &token : tokens) {
+        if (token.placeholder && !values.contains(token.text))
+            values.insert(token.text, placeholderValue(token.text, entry));
+    }
+
+    QString result = assemble(tokens, values);
+    const int budget = kMaxBaseNameLength - reservedLength;
+    // 超预算先砍标题段，再作者、再合集；平台与内容 ID 永不截断（撑满也不截，
+    // 与现行政策一致）。每轮按当前溢出量从右侧砍一段，重组装直到落入预算。
+    const QStringList truncatable{QStringLiteral("title"), QStringLiteral("author"),
+                                  QStringLiteral("collection")};
+    while (result.size() > budget) {
+        bool reduced = false;
+        for (const QString &name : truncatable) {
+            const QString value = values.value(name);
+            if (value.isEmpty())
+                continue;
+            const int overflow = result.size() - budget;
+            values.insert(name, truncateComponent(value, qMax(0, value.size() - overflow)));
+            reduced = true;
+            break;
+        }
+        if (!reduced)
+            break;
+        result = assemble(tokens, values);
+    }
+    return result;
+}
+
+} // namespace octograb

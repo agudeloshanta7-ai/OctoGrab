@@ -264,7 +264,19 @@ target_link_libraries(tst_pastedlink PRIVATE
     Qt6::Test
 )
 
-foreach(test IN ITEMS tst_applicationservice tst_ytdlpadapter tst_coverfetcher tst_mediatranscoder tst_douyinadapter tst_dtkadapter tst_proxyprobe tst_provisioning tst_douyinenvironment tst_wechatoutput tst_wechatadapter tst_backendstatus tst_entrylist tst_uifont tst_pastedlink)
+# 命名模板引擎（v0.6 票 03）。纯函数、只依赖 QtCore，无 GUI：逐占位符取值、缺值
+# 省略带分隔符、sanitize、截断预算与无效模板校验都在这里测；盘上落点与撞名那半边
+# 由 tst_applicationservice 经 MediaLibrary 接缝盯。
+qt_add_executable(tst_namingtemplate
+    tst_namingtemplate.cpp
+)
+
+target_link_libraries(tst_namingtemplate PRIVATE
+    Qt6::Test
+    octograb_core
+)
+
+foreach(test IN ITEMS tst_applicationservice tst_ytdlpadapter tst_coverfetcher tst_mediatranscoder tst_douyinadapter tst_dtkadapter tst_proxyprobe tst_provisioning tst_douyinenvironment tst_wechatoutput tst_wechatadapter tst_backendstatus tst_entrylist tst_uifont tst_pastedlink tst_namingtemplate)
     add_test(NAME ${test} COMMAND ${test})
 
     # Qt 在 stderr 不是控制台时会丢弃 QTest 的输出，ctest 里失败的测试就会一点诊断信息都没有。
