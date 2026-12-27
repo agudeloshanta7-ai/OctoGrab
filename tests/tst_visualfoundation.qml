@@ -497,6 +497,27 @@ TestCase {
     SignalSpy { id: recoverySpy; target: overlayRowPending; signalName: "recoveryClicked" }
     SignalSpy { id: overlayPlaySpy; target: overlayRowLibrary; signalName: "playClicked" }
 
+    // ---- v0.6 票 07：合集封面卡片 ----
+    // 无封面（source 空）停骨架；长标题单行省略。领域数据纯属性注入，照 CollectionRow 先例。
+    CollectionCard {
+        id: coverCard
+        y: Theme.entryRowHeight * 6
+        width: Theme.collectionCardWidth
+        title: "Never Gonna Give You Up"
+        count: 3
+        coverSource: ""
+    }
+    CollectionCard {
+        id: longTitleCard
+        x: Theme.collectionCardWidth + Theme.space4
+        y: Theme.entryRowHeight * 6
+        width: Theme.collectionCardWidth
+        title: "一个非常非常长的合集标题，单行放不下，必须按主题契约在卡片右缘省略而不是溢出或换行"
+        count: 12
+        coverSource: ""
+    }
+    SignalSpy { id: cardOpenSpy; target: coverCard; signalName: "opened" }
+
     Item { id: ringTarget; width: 100; height: Theme.controlHeight }
     FocusRing { id: ring; anchors.fill: ringTarget; cornerRadius: Theme.radiusMd }
 
@@ -1041,6 +1062,8 @@ TestCase {
         compare(Theme.iconPause, "\ue769", "暂停 E769（v0.3 票 09），与 E768 播放同族，字形经两族栅格化比对")
         compare(Theme.iconCancel, "\ue711", "取消 E711（v0.3 票 09），字形经两族栅格化比对")
         compare(Theme.iconMore, "\ue712", "任务菜单 E712，两族均为水平三点")
+        compare(Theme.iconGrid, "\ue80a", "封面网格 E80A（v0.6 票 07），两族栅格化比对为九宫格")
+        compare(Theme.iconList, "\ue8fd", "列表 E8FD（v0.6 票 07），两族栅格化比对为带点列表")
     }
 
     // Smart Mode 开关（v0.3 票 03）：轨道 40×20 全圆、拇指 16；开态绿轨道白拇指、
@@ -1275,6 +1298,64 @@ TestCase {
 
         mouseClick(libraryOverlay, libraryOverlay.width / 2, libraryOverlay.height / 2)
         compare(overlayPlaySpy.count, 1, "点叠层应递 playClicked")
+    }
+
+    // ---- v0.6 票 07：合集封面卡片契约 ----
+
+    // 认 Thumbnail：progress / source / durationText 三件齐才是它（Image 只有 source）。
+    function findThumbnail(item) {
+        for (var i = 0; i < item.children.length; ++i) {
+            var c = item.children[i]
+            if (c.progress !== undefined && c.source !== undefined && c.durationText !== undefined)
+                return c
+            var deep = findThumbnail(c)
+            if (deep)
+                return deep
+        }
+        return null
+    }
+
+    function test_collection_card_shape_and_placeholder() {
+        compare(coverCard.width, Theme.collectionCardWidth)
+        compare(coverCard.height, Theme.collectionCardHeight)
+
+        var cover = findThumbnail(coverCard)
+        verify(cover !== null, "卡片封面应复用 Thumbnail（骨架占位政策与实体行一致）")
+        compare(cover.width, Theme.collectionCardWidth, "封面铺满卡宽")
+        compare(cover.height, Theme.collectionCardCoverHeight)
+        compare(cover.width * 9, cover.height * 16, "封面 16:9")
+        verify(findColoredRect(cover, Theme.neutralMuted) !== null,
+               "无封面停骨架（neutralMuted 底），不闪白不留空洞")
+
+        var title = findText(coverCard, "Never Gonna Give You Up")
+        verify(title !== null, "卡片应显示合集标题")
+        compare(title.elide, Text.ElideRight)
+        compare(title.font.pixelSize, Theme.fontSizeBody)
+        verify(Qt.colorEqual(title.color, Theme.fgDefault))
+        compare(title.lineHeight, Theme.lineHeightBody)
+
+        var longTitle = findText(longTitleCard, longTitleCard.title)
+        verify(longTitle !== null)
+        verify(longTitle.implicitWidth > longTitle.width, "长标题自然宽应超出卡宽（省略真在发生）")
+        verify(longTitle.width <= longTitleCard.width, "长标题不许溢出卡片")
+
+        var count = findText(coverCard, "3 条")
+        verify(count !== null, "卡片应显示库条目计数")
+        compare(count.font.pixelSize, Theme.fontSizeMeta)
+        verify(Qt.colorEqual(count.color, Theme.fgMuted))
+        compare(count.font.features.tnum, 1, "计数是数字列，取等宽字形")
+    }
+
+    function test_collection_card_opens_by_mouse_and_keyboard() {
+        verify(coverCard.activeFocusOnTab, "卡片必须能 Tab 聚焦（键盘路径）")
+        mouseClick(coverCard, coverCard.width / 2, coverCard.height / 2)
+        compare(cardOpenSpy.count, 1, "点卡片应递 opened")
+        coverCard.forceActiveFocus(Qt.TabFocusReason)
+        verify(coverCard.activeFocus)
+        keyClick(Qt.Key_Return)
+        compare(cardOpenSpy.count, 2, "Enter 进详情")
+        keyClick(Qt.Key_Space)
+        compare(cardOpenSpy.count, 3, "空格进详情")
     }
 
     // ---- 票 22：格式下拉与子菜单箭头 ----

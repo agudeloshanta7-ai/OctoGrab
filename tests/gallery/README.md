@@ -48,6 +48,9 @@ cd build\msvc-ninja\tests\shots
 | `ticket07-cards-<主题>.png` | 票 07 的三张后端状态卡（更新态 / 自备目录缺项 / 托管下载中），douyin 卡上带票 17 的直投预告行 |
 | `ticket08-proxy-<主题>.png` | 票 08 的代理常驻芯片四态 + 微信状态卡上的起停那一行（停止态 / 运行态） |
 | `ticket08-dialog-<主题>.png` | 票 08 的启动代理确认对话框（提权与改系统代理走对话框那一档） |
+| `v06ticket07-grid-<主题>.png` | v0.6 票 07 的封面网格卡片列：有封面 / 骨架 / 长标题省略 / 焦点环，四列两行 |
+| `v06ticket07-grid-narrow-<主题>.png` | v0.6 票 07 窄窗态：640 窗内容宽 608 落两列，卡片不溢出不截断 |
+| `v06ticket07-view-menu-<主题>.png` | v0.6 票 07 视图切换钮的菜单弹出层：列表 / 封面网格两可勾项 |
 | `page-<主题>.png` | 整页截图，看密度与对齐 |
 
 状态名固定五个：`rest / hover / active / focus / disabled`。ProgressBar 与 ScrollBar 没有

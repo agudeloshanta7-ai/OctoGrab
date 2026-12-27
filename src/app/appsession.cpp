@@ -44,6 +44,7 @@ const QLatin1StringView kKeyLibraryDirectory{"library/directory"};
 const QLatin1StringView kKeyNamingPattern{"library/namingPattern"};
 const QLatin1StringView kKeyDirectoryRule{"library/directoryRule"};
 const QLatin1StringView kKeyThemeMode{"appearance/themeMode"};
+const QLatin1StringView kKeyCollectionGridView{"appearance/collectionGridView"};
 const QLatin1StringView kKeyRoutePrefix{"route/"};
 // 默认档位（票 06）。存的是名字（"audio" / "1080p"）而不是下拉里的下标：
 // 与 sidecar 的 mediaType、路由表的后端名同一条规则——下标一改顺序，已存的偏好就指错档。
@@ -608,6 +609,21 @@ void AppSession::exitCollection()
     m_collectionScope.reset();
     m_model.setCollectionScope(std::nullopt);
     emit collectionDetailChanged();
+}
+
+bool AppSession::collectionGridView() const
+{
+    return m_collectionGridView;
+}
+
+void AppSession::setCollectionGridView(bool grid)
+{
+    if (m_collectionGridView == grid)
+        return;
+
+    m_collectionGridView = grid;
+    QSettings().setValue(QString::fromLatin1(kKeyCollectionGridView), grid);
+    emit collectionGridViewChanged();
 }
 
 bool AppSession::resolving() const
@@ -2593,6 +2609,10 @@ void AppSession::loadPersistedSettings()
 {
     m_themeMode = qBound(0, QSettings().value(QString::fromLatin1(kKeyThemeMode), 0).toInt(), 2);
     applyThemeMode(m_themeMode);
+
+    // 合集视图偏好（v0.6 票 07）：没存过默认列表；两个合集 tab 共用这一个键。
+    m_collectionGridView =
+        QSettings().value(QString::fromLatin1(kKeyCollectionGridView), false).toBool();
 
     // 「智能模式」默认开（票 16；v0.3 票 03）：没存过就是第一次用，按 ADR-0009 的默认走直下。
     // 旧键一次性迁移：读旧写新、删旧键——旧键留着会让注册表终态验收分不清哪份是真相。

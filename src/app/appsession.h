@@ -115,6 +115,9 @@ class AppSession : public QObject
     Q_PROPERTY(QAbstractItemModel *collections READ collections CONSTANT)
     Q_PROPERTY(bool collectionDetailActive READ collectionDetailActive NOTIFY collectionDetailChanged)
     Q_PROPERTY(QString collectionDetailTitle READ collectionDetailTitle NOTIFY collectionDetailChanged)
+    // 列表 / 封面网格切换（v0.6 票 07）：两个合集 tab 共用一个偏好，QSettings 持久化、
+    // 下次打开沿用。详情保持列表形态，不受偏好影响。
+    Q_PROPERTY(bool collectionGridView READ collectionGridView NOTIFY collectionGridViewChanged)
 
     // ---- 批量勾选（票 05，票 18 移进解析窗）----
 
@@ -290,6 +293,8 @@ public:
     // 点合集实体行进详情（row 是合集模型的可见行号）；返回导航退出详情、tab 状态保留。
     Q_INVOKABLE void enterCollection(int row);
     Q_INVOKABLE void exitCollection();
+    bool collectionGridView() const;
+    Q_INVOKABLE void setCollectionGridView(bool grid);
     bool resolving() const;
     QString webProxyUrl() const;
     Q_INVOKABLE QString clipboardUrl() const;
@@ -580,6 +585,7 @@ signals:
     void sortOrderIndexChanged();
     // 合集详情显隐与标题共用一个通知（进出详情边界上一起变，照 resolveWindowChanged 先例）。
     void collectionDetailChanged();
+    void collectionGridViewChanged();
     // 工具条上那两个下拉（票 06）：选择变了与可用性变了分成两个通知——
     // 用户换一次档只该动选中项，不该让下拉把整份列表重建一遍。
     void tierChanged();
@@ -739,6 +745,8 @@ private:
     EntryListModel m_batchModel;
     // 合集实体行模型（v0.6 票 06）：「播放列表」「频道」tab 的封面 / 标题 / 计数行。
     CollectionListModel m_collectionModel;
+    // 列表 / 封面网格偏好（v0.6 票 07）：默认列表，启动时从 QSettings 读回。
+    bool m_collectionGridView = false;
     // 当前详情过滤的合集身份（v0.6 票 06）：nullopt = 不在详情。镜像递给 m_model。
     std::optional<CollectionScope> m_collectionScope;
     // 被下载领走或导入（v0.3 票 07）、还没入库的行（票 18）。它们离开批次、住主列表，走既有

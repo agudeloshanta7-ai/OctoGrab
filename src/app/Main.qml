@@ -601,7 +601,7 @@ Window {
                 Text {
                     Layout.alignment: Qt.AlignVCenter
                     text: qsTr("%1 条").arg(window.inQueue ? app.entries.queueResultCount
-                                          : window.inCollectionList ? collectionList.count : entryList.count)
+                                          : window.inCollectionList ? listArea.collectionCount : entryList.count)
                     color: Theme.fgMuted
                     font.pixelSize: Theme.fontSizeMeta
                     font.weight: Theme.fontWeightRegular
@@ -639,6 +639,41 @@ Window {
                                 checked: app.sortOrderIndex === index
                                 onTriggered: app.setSortOrderIndex(index)
                             }
+                        }
+                    }
+                }
+
+                // 列表 / 封面网格切换（v0.6 票 07）：只服务于合集实体行这一级，
+                // 照排序钮 + 菜单的现成模式；偏好共用一个、QSettings 持久化（AppSession）。
+                // 详情保持列表形态，切换钮随实体行列表一起隐。
+                IconButton {
+                    id: viewButton
+
+                    visible: window.inCollectionList
+
+                    Layout.alignment: Qt.AlignVCenter
+                    glyph: app.collectionGridView ? Theme.iconList : Theme.iconGrid
+                    text: qsTr("视图")
+                    hint: text
+                    onClicked: viewMenu.open()
+
+                    Menu {
+                        id: viewMenu
+
+                        x: 0
+                        y: viewButton.height + Theme.space1
+
+                        MenuItem {
+                            text: qsTr("列表")
+                            checkable: true
+                            checked: !app.collectionGridView
+                            onTriggered: app.setCollectionGridView(false)
+                        }
+                        MenuItem {
+                            text: qsTr("封面网格")
+                            checkable: true
+                            checked: app.collectionGridView
+                            onTriggered: app.setCollectionGridView(true)
                         }
                     }
                 }
@@ -742,16 +777,43 @@ Window {
                 }
 
                 // 合集实体行列表（v0.6 票 06）：封面 + 标题 + 库条目计数，点击进详情。
+                // 列表 / 网格二选一（v0.6 票 07）：藏的那份模型置空，不白养一屏委托。
                 ListView {
                     id: collectionList
 
                     anchors.fill: parent
                     clip: true
-                    visible: window.inCollectionList
-                    model: window.inCollectionList ? app.collections : null
+                    visible: window.inCollectionList && !app.collectionGridView
+                    model: window.inCollectionList && !app.collectionGridView ? app.collections : null
 
                     delegate: CollectionRow {
                         width: collectionList.width
+                        title: model.title
+                        count: model.count
+                        coverSource: model.coverSource
+                        onOpened: app.enterCollection(index)
+                    }
+
+                    T.ScrollBar.vertical: ScrollBar {}
+                }
+
+                // 合集封面网格（v0.6 票 07）：与实体行列表共用同一聚合模型，不重复计算；
+                // 卡片点击进详情，与列表行同一导航。单元格 = 卡片 + 间隙（Theme 契约）。
+                GridView {
+                    id: collectionGrid
+
+                    anchors.fill: parent
+                    clip: true
+                    visible: window.inCollectionList && app.collectionGridView
+                    model: window.inCollectionList && app.collectionGridView ? app.collections : null
+                    cellWidth: Theme.collectionCardWidth + Theme.collectionGridGap
+                    cellHeight: Theme.collectionCardHeight + Theme.collectionGridGap
+                    leftMargin: Theme.space4
+                    rightMargin: Theme.space4
+                    topMargin: Theme.space2
+
+                    delegate: CollectionCard {
+                        width: Theme.collectionCardWidth
                         title: model.title
                         count: model.count
                         coverSource: model.coverSource
@@ -769,6 +831,9 @@ Window {
                 // 表与下标声明在这个 Item 上、用 id 取：QML 的裸名字查找只走「本对象 → 文件根」，
                 // 不走对象父子链，写在 EmptyState 里直接读会 ReferenceError、空态整块不画
                 //（票 03 落地时就是这个样子，票 05 加回两个常空的 tab 时才在真窗口暴露）。
+                // 合集行数：列表 / 网格共用同一模型，取当前上屏那份的计数（v0.6 票 07）。
+                readonly property int collectionCount: app.collectionGridView ? collectionGrid.count
+                                                                              : collectionList.count
                 readonly property int emptyKind: app.searchText.trim().length > 0 ? 1
                                                  : app.categoryIndex > 0 ? 2 : 0
                 readonly property var emptyTitles: [qsTr("库里还没有条目"),
@@ -781,7 +846,7 @@ Window {
                 EmptyState {
                     anchors.fill: parent
                     visible: !window.inQueue
-                             && (window.inCollectionList ? collectionList.count : entryList.count) === 0
+                             && (window.inCollectionList ? listArea.collectionCount : entryList.count) === 0
                     // categoryIndex 0 是「全部」：只有它还空着才是真的空库。
                     title: listArea.emptyTitles[listArea.emptyKind]
                     hint: listArea.emptyHints[listArea.emptyKind]

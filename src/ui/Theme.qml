@@ -99,6 +99,10 @@ QtObject {
     readonly property string iconPause: "\ue769"
     readonly property string iconCancel: "\ue711"
     readonly property string iconMore: "\ue712"
+    // 合集视图切换（v0.6 票 07）：E80A 九宫格、E8FD 带点列表，两族栅格化比对确认字形
+    // （2026-12-27，build/probe/icons.png），钉死断言在 tst_visualfoundation.qml。
+    readonly property string iconGrid: "\ue80a"
+    readonly property string iconList: "\ue8fd"
 
     // ---- 字号五档 / 字重两档 / 行高 ----
 
@@ -167,6 +171,14 @@ QtObject {
     readonly property int thumbnailHeight: 54
     // 进度压在缩略图下沿的 overlay 厚度，契约写死 3px。
     readonly property int thumbnailProgressThickness: 3
+    // 合集封面卡片（v0.6 票 07）：封面铺满卡宽 16:9，标题单行省略、计数独占一行。
+    // 卡宽 224 + 网格间隙 16 = 单元格 240：窄窗 640 扣左右 space4 剩 608 落两列，
+    // 1280 落四列。高 = 封面 + space2 + 标题行 + space1 + 计数行 + space3 底留白。
+    readonly property int collectionCardWidth: 224
+    readonly property int collectionCardCoverHeight: 126
+    readonly property int collectionCardHeight: collectionCardCoverHeight + space2
+                                                + lineHeightBody + space1 + lineHeightMeta + space3
+    readonly property int collectionGridGap: space4
     // 元数据数值列的固定列宽。ui.md 屏幕骨架 5：超宽屏上的扫读靠固定列位右对齐，不靠居中。
     readonly property int metadataColumnWidth: 64
     // 帧率列（v0.3 票 01）：最坏「240fps」12px 等宽数字约 40，留 4 余量。

@@ -2215,6 +2215,123 @@ TestCase {
         }
     }
 
+    // v0.6 票 07：合集封面网格。卡片契约用真 GridView + ListModel 铺（GridView 是 QtQuick
+    // 原生类型，不依赖 AppSession）；视图切换钮 + 菜单照排序钮模式用基础组件拼，整体组合
+    // 由真窗口验收兜。封面样图是内联 16:9 纯色 PNG（data URI），不新增资产；骨架态递空 source。
+    readonly property url sampleCoverBlue: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAH0lEQVR4nGNwy9tCU8QwasGoBaMWjFowasGoBfSwAADrGSouduAkXQAAAABJRU5ErkJggg=="
+    readonly property url sampleCoverGreen: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAH0lEQVR4nGNwm5ZCU8QwasGoBaMWjFowasGoBfSwAACjK9AfEI8W6gAAAABJRU5ErkJggg=="
+    readonly property url sampleCoverPurple: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAH0lEQVR4nGNoilpFU8QwasGoBaMWjFowasGoBfSwAADFom2uDNGsFwAAAABJRU5ErkJggg=="
+
+    function sampleCover(key) {
+        if (key === "blue")
+            return sampleCoverBlue
+        if (key === "green")
+            return sampleCoverGreen
+        if (key === "purple")
+            return sampleCoverPurple
+        return ""
+    }
+
+    ListModel {
+        id: gridSampleModel
+        ListElement { title: "Never Gonna Give You Up"; count: 3; cover: "blue" }
+        ListElement { title: "Rick Astley 合集"; count: 12; cover: "green" }
+        ListElement { title: "频道日常"; count: 1; cover: "purple" }
+        ListElement { title: "无封面合集"; count: 2; cover: "" }
+        ListElement { title: "一个非常非常长的合集标题，单行放不下，必须按主题契约在卡片右缘省略"; count: 5; cover: "blue" }
+        ListElement { title: "另一个骨架"; count: 4; cover: "" }
+        ListElement { title: "短标题"; count: 8; cover: "green" }
+        ListElement { title: "聚焦看我"; count: 6; cover: "purple" }
+    }
+
+    Column {
+        id: v06ticket07Demos
+        x: -8200
+        y: 60
+        spacing: Theme.space3
+
+        // 四列两行：有封面 / 骨架 / 长标题省略 / 焦点环（抓前真聚焦第一张）。
+        // 列数 = floor(宽 / cellWidth)，末列间隙也占位：四列要整 4×cellWidth，不减间隙。
+        Strip {
+            id: ticket07GridStrip
+            width: 4 * (Theme.collectionCardWidth + Theme.collectionGridGap) + Theme.space4 * 2
+            height: 2 * (Theme.collectionCardHeight + Theme.collectionGridGap) + Theme.space3 * 2
+
+            GridView {
+                id: ticket07Grid
+                x: Theme.space4
+                y: Theme.space3
+                width: parent.width - Theme.space4 * 2
+                height: parent.height - Theme.space3 * 2
+                cellWidth: Theme.collectionCardWidth + Theme.collectionGridGap
+                cellHeight: Theme.collectionCardHeight + Theme.collectionGridGap
+                model: gridSampleModel
+                interactive: false
+
+                delegate: CollectionCard {
+                    width: Theme.collectionCardWidth
+                    title: model.title
+                    count: model.count
+                    coverSource: testCase.sampleCover(model.cover)
+                }
+            }
+        }
+
+        // 窄窗态：640 窗扣左右 space4 剩 608，两列不溢出不截断。
+        Strip {
+            id: ticket07GridNarrowStrip
+            width: 608 + Theme.space4 * 2
+            height: 2 * (Theme.collectionCardHeight + Theme.collectionGridGap) + Theme.space3 * 2
+
+            GridView {
+                x: Theme.space4
+                y: Theme.space3
+                width: 608
+                height: parent.height - Theme.space3 * 2
+                cellWidth: Theme.collectionCardWidth + Theme.collectionGridGap
+                cellHeight: Theme.collectionCardHeight + Theme.collectionGridGap
+                model: gridSampleModel
+                interactive: false
+
+                delegate: CollectionCard {
+                    width: Theme.collectionCardWidth
+                    title: model.title
+                    count: model.count
+                    coverSource: testCase.sampleCover(model.cover)
+                }
+            }
+        }
+
+    }
+
+    // 视图切换钮 + 菜单（照排序钮模式）：弹层挂 Overlay，单独抓整窗。宿主平时离屏，
+    // 抓前挪上屏（照 v0.3 票 09 先例），不然弹层被夹到窗角看不出就地展开的形状。
+    Strip {
+        id: ticket07ViewMenuHost
+        x: -8600
+        y: 60
+        width: 200
+        height: Theme.controlHeight + Theme.space3 * 2
+
+        IconButton {
+            id: ticket07ViewButton
+            x: Theme.space4
+            y: Theme.space3
+            glyph: Theme.iconGrid
+            text: "视图"
+            hint: text
+            onClicked: ticket07ViewMenu.open()
+
+            Menu {
+                id: ticket07ViewMenu
+                x: 0
+                y: ticket07ViewButton.height + Theme.space1
+                MenuItem { text: "列表"; checkable: true; checked: true }
+                MenuItem { text: "封面网格"; checkable: true }
+            }
+        }
+    }
+
     Column {
         id: ticket02Demos
         x: -5000
@@ -2507,6 +2624,25 @@ TestCase {
             grabItem(ticket05ArchiveCustomStrip, "v06ticket05-archive-custom-" + schemes[s].name + ".png")
             grabItem(ticket05ArchiveNarrowStrip, "v06ticket05-archive-narrow-" + schemes[s].name + ".png")
 
+            // v0.6 票 07：封面网格卡片契约（有封面 / 骨架 / 长标题 / 焦点环）+ 窄窗两列；
+            // 视图切换菜单弹出层单独抓整窗（挂 Overlay，宿主挪上屏才看得出就地展开）。
+            wait(300)
+            ticket07Grid.itemAtIndex(0).forceActiveFocus(Qt.TabFocusReason)
+            // 焦点环上屏要等一帧场景图同步：活渲染线程下 grabToImage 抓的是当前节点树。
+            wait(150)
+            grabItem(ticket07GridStrip, "v06ticket07-grid-" + schemes[s].name + ".png")
+            grabItem(ticket07GridNarrowStrip, "v06ticket07-grid-narrow-" + schemes[s].name + ".png")
+            ticket07ViewMenuHost.x = Theme.space4
+            ticket07ViewMenuHost.y = 300
+            ticket07ViewMenu.open()
+            wait(500)
+            grabItem(testCase.Window.window.contentItem,
+                     "v06ticket07-view-menu-" + schemes[s].name + ".png")
+            ticket07ViewMenu.close()
+            wait(300)
+            ticket07ViewMenuHost.x = -8600
+            ticket07ViewMenuHost.y = 60
+
             // v0.3 票 09：行内暂停/恢复/取消三形整列 + 灰掉原因 tooltip 整窗
             //（弹层挂在钮上，样张临时挪上屏才抓得到，抓完挪回离屏区）。
             grabItem(v03ticket09Demos, "v03ticket09-pause-rows-" + schemes[s].name + ".png")
@@ -2540,7 +2676,7 @@ TestCase {
         Qt.styleHints.colorScheme = Qt.ColorScheme.Unknown
 
         // 每张图都必须真存盘：存盘失败会让样张变成"跑过但什么都没留下"的假绿。
-        var expected = 78  // 每主题三十九张：combobox 弹出层、菜单弹出层、整页、
+        var expected = 84  // 每主题四十二张：combobox 弹出层、菜单弹出层、整页、
                            // 票 03 控件列、票 03 对话框、票 04 控件列、票 05 批量列、
                            // 票 06 档位列、票 06 类型弹出层、票 06 档位弹出层、票 07 状态卡、
                            // 票 08 芯片与状态卡列、票 08 确认对话框、票 19 路径列、票 19 提示弹出层、
@@ -2550,7 +2686,8 @@ TestCase {
                            // v0.3 票 03 Smart Mode 开关三态、v0.3 票 04 增强档位列与撑宽弹层、
                            // v0.3 票 05 字幕下拉两形与多选弹层、v0.3 票 06 音频格式两态与单级菜单、
                            // v0.3 票 08 连接卡两态、v0.3 票 09 暂停三形与灰掉原因 tooltip、
-                           // 2026-12-13 工具条三颗统一宽、v0.6 票 05 归档设置卡两态与窄窗态
+                           // 2026-12-13 工具条三颗统一宽、v0.6 票 05 归档设置卡两态与窄窗态、
+                           // v0.6 票 07 封面网格卡片列与窄窗两列、视图切换菜单弹出层
         for (var e = 0; e < matrix.length; ++e)
             expected += matrix[e].cells.length * 2
         compare(savedCount, expected)
