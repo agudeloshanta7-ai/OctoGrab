@@ -34,3 +34,15 @@ Blocked by: None (can start immediately)
 **全量**：MSVC 全量构建，CTest 18/18 通过，耗时 145.11 秒。
 
 **留观**：文件符号链接用例在权限不足的机器上会 QSKIP（ junction 用例不依赖权限，恒跑）；本机实测未触发跳过。
+
+### 2026-12-27 — 复查修正
+
+code-review 两轴（固定点 85fac56）。Standards 无硬违规；Spec 无缺失、无 scope creep。
+
+- **修**：跨目录同名同时间（用户复制条目）原比较器视为等价，std::sort 次序未定义——补完整路径末级打平，新增确定性用例。应用服务 220 项。
+- **修**：测试夹具 moveEntrySet 手写同主名形状与既有 helper 重复、三处测试重复构造新路径——改为复用 sidecarPathFor/firstFramePathFor/librarySubtitlePath 取文件名并返回搬移后媒体路径（QVERIFY 不适用于非 void 函数，改 QTest::qFail）。
+- **驳回（Spec 疑点 1，毫秒粒度）**：复查指旧 QDir::Time 用 msecsTo 毫秒截断、新比较器全精度会破坏平铺次序。核 Qt 6.8.3 qdir.cpp 源码（QDirSortItemComparator::operator()）：lastModified 返回的 QDateTime 本身毫秒精度，msecsTo 与 != 在 API 边界等价；时区参数只影响显示不影响比较；打平回退为大小写敏感文件名比较，与现实现一致。既有同时间（含仅大小写不同名字）回归用例已钉死该等价。
+- **留观（Spec 疑点 3）**：junction 用例无 Q_OS_WIN 守卫——项目仅 Windows 构建（AGENTS.md 技术栈），仓库既有测试同样依赖 Windows 语义（占用句柄删文件等），不加守卫。
+- destinationFor 平铺兜底属票 04 范围，两轴均确认判断正确。
+
+修正后全量重编，CTest 18/18 通过，耗时 145.54 秒。

@@ -427,13 +427,17 @@ void MediaLibrary::rebuild()
     // 媒体文件的时间会被移动、复制与用户改动带偏。
     QList<QFileInfo> sidecars;
     collectSidecars(QDir(m_libraryDirectory), sidecars);
-    // 同时间按文件名排，与平铺时代 QDir::Time 的次序一致（平铺库结果一字不变）。
+    // 同时间按文件名排，与平铺时代 QDir::Time 的次序一致（平铺库结果一字不变；
+    // QDateTime 是毫秒精度，与 QDir 内部的 msecsTo 比较等价）。跨目录可能同名同时间
+    //（用户复制了条目），再按完整路径打平，保证次序确定。
     std::sort(sidecars.begin(), sidecars.end(), [](const QFileInfo &a, const QFileInfo &b) {
         const QDateTime timeA = a.lastModified();
         const QDateTime timeB = b.lastModified();
         if (timeA != timeB)
             return timeA > timeB;
-        return a.fileName() < b.fileName();
+        if (a.fileName() != b.fileName())
+            return a.fileName() < b.fileName();
+        return a.absoluteFilePath() < b.absoluteFilePath();
     });
 
     QList<MediaEntry> rebuilt;
