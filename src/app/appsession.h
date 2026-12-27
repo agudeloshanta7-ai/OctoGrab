@@ -526,6 +526,9 @@ public:
     // 自定义模板提交（A 案）：复用票 03 校验，非法返回 false + namingPatternError 红字，
     // 不生效不持久化、保留上次合法值；合法即存并清错，经 syncModels 刷新任务详情预计路径。
     Q_INVOKABLE bool commitNamingPattern(const QString &text);
+    // 编辑框每键入一次的活预览草稿：只刷新预览与红字（当场提示），不提交不持久化。
+    // 草稿合法时预览跟草稿走（实时），非法时预览保持上次合法值、不产出半截路径。
+    Q_INVOKABLE void previewNamingDraft(const QString &text);
     // 分目录规则单选：下标映射 directoryRules()，即时生效并持久化（存名字不存下标）。
     Q_INVOKABLE void setDirectoryRuleIndex(int index);
     // fromSettingsWindow 只决定「文件没跟着搬」那句提示说给哪个面：设置窗改的留在设置窗，
@@ -773,6 +776,8 @@ private:
     // 非法模板红字（A 案：非法输入不落生效值）。生效的模板与规则住 m_service.library()，
     // 这一层只持红字与递属性，不另存一份模板/规则真相。
     QString m_namingPatternError;
+    // 编辑框当前草稿（活预览用）：合法时预览跟它走，非法时预览回落生效值。空 = 还没键入。
+    QString m_namingDraft;
 
     // ---- 解析窗的状态（票 18）----
     // 当前 / 最近一次解析是不是「拥有窗口的」那种（非直投）。直投不开窗，芯片也不出现。

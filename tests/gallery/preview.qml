@@ -2194,6 +2194,25 @@ TestCase {
                 sparsePreview: "Sample Video [abc123]"
             }
         }
+
+        // 窄窗态：480 卡宽窄于最小窗（720）右 pane 内容宽（约 496），验路径换行不溢出。
+        Strip {
+            id: ticket05ArchiveNarrowStrip
+            width: ticket05ArchiveNarrowCard.width + Theme.space4 * 2
+            height: ticket05ArchiveNarrowCard.implicitHeight + Theme.space3 * 2
+
+            ArchiveCard {
+                id: ticket05ArchiveNarrowCard
+                x: Theme.space4
+                y: Theme.space3
+                width: 480
+                presetLabel: "作者前置"
+                pattern: "{author} - {title} [{id}]"
+                ruleLabel: "按作者"
+                fullPreview: "Rick Astley\\Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ]"
+                sparsePreview: "Sample Video [abc123]"
+            }
+        }
     }
 
     Column {
@@ -2483,9 +2502,10 @@ TestCase {
             grabItem(ticket08ConfiguredStrip, "v03ticket08-connection-configured-" + schemes[s].name + ".png")
             grabItem(ticket08UnconfiguredStrip, "v03ticket08-connection-unconfigured-" + schemes[s].name + ".png")
 
-            // v0.6 票 05：归档设置卡两态（默认平铺 / 按作者 + 作者前置）。
+            // v0.6 票 05：归档设置卡两态（默认平铺 / 按作者 + 作者前置）+ 窄窗态。
             grabItem(ticket05ArchiveDefaultStrip, "v06ticket05-archive-default-" + schemes[s].name + ".png")
             grabItem(ticket05ArchiveCustomStrip, "v06ticket05-archive-custom-" + schemes[s].name + ".png")
+            grabItem(ticket05ArchiveNarrowStrip, "v06ticket05-archive-narrow-" + schemes[s].name + ".png")
 
             // v0.3 票 09：行内暂停/恢复/取消三形整列 + 灰掉原因 tooltip 整窗
             //（弹层挂在钮上，样张临时挪上屏才抓得到，抓完挪回离屏区）。
@@ -2520,7 +2540,7 @@ TestCase {
         Qt.styleHints.colorScheme = Qt.ColorScheme.Unknown
 
         // 每张图都必须真存盘：存盘失败会让样张变成"跑过但什么都没留下"的假绿。
-        var expected = 76  // 每主题三十八张：combobox 弹出层、菜单弹出层、整页、
+        var expected = 78  // 每主题三十九张：combobox 弹出层、菜单弹出层、整页、
                            // 票 03 控件列、票 03 对话框、票 04 控件列、票 05 批量列、
                            // 票 06 档位列、票 06 类型弹出层、票 06 档位弹出层、票 07 状态卡、
                            // 票 08 芯片与状态卡列、票 08 确认对话框、票 19 路径列、票 19 提示弹出层、
@@ -2530,7 +2550,7 @@ TestCase {
                            // v0.3 票 03 Smart Mode 开关三态、v0.3 票 04 增强档位列与撑宽弹层、
                            // v0.3 票 05 字幕下拉两形与多选弹层、v0.3 票 06 音频格式两态与单级菜单、
                            // v0.3 票 08 连接卡两态、v0.3 票 09 暂停三形与灰掉原因 tooltip、
-                           // 2026-12-13 工具条三颗统一宽、v0.6 票 05 归档设置卡两态
+                           // 2026-12-13 工具条三颗统一宽、v0.6 票 05 归档设置卡两态与窄窗态
         for (var e = 0; e < matrix.length; ++e)
             expected += matrix[e].cells.length * 2
         compare(savedCount, expected)

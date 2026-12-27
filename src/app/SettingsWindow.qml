@@ -628,7 +628,9 @@ Window {
                                 onActivated: {
                                     settingsWindow.session.setNamingPresetIndex(currentIndex)
                                     // 选预设把对应模板串写回编辑框，可继续改（票 05）。
-                                    namingPatternField.text = settingsWindow.session.namingPattern
+                                    // 末项「自定义」是状态不是预设：不覆盖编辑框，框里是什么继续是什么。
+                                    if (currentIndex < settingsWindow.session.namingPresetLabels.length - 1)
+                                        namingPatternField.text = settingsWindow.session.namingPattern
                                 }
                             }
                         }
@@ -650,6 +652,8 @@ Window {
                                 // 初值取一次、editingFinished 提交（照代理字段先例）；选预设时由上面写回。
                                 // A 案：非法模板红字不生效不持久化，保留上次合法值。
                                 Component.onCompleted: text = settingsWindow.session.namingPattern
+                                // 活预览：每键入一次刷新样例与红字（当场提示），提交边界才生效。
+                                onTextChanged: settingsWindow.session.previewNamingDraft(text)
                                 onEditingFinished: settingsWindow.session.commitNamingPattern(text)
                             }
                         }

@@ -1564,8 +1564,12 @@ int AppSession::directoryRuleIndex() const
 
 QVariantList AppSession::archivePreviews() const
 {
-    const QStringList paths = archivePreviewPaths(m_service.library().namingPattern(),
-                                                  m_service.library().directoryRule());
+    // 活预览：草稿合法跟草稿走（键入即时更新），非法回落生效值——不产出半截路径。
+    const QString pattern = validateNamingPattern(m_namingDraft)
+                                ? m_service.library().namingPattern()
+                                : m_namingDraft;
+    const QStringList paths =
+        archivePreviewPaths(pattern, m_service.library().directoryRule());
     return {QVariantMap{{"label", QStringLiteral("字段齐全")}, {"path", paths.value(0)}},
             QVariantMap{{"label", QStringLiteral("缺值")}, {"path", paths.value(1)}}};
 }
@@ -1745,14 +1749,24 @@ bool AppSession::commitNamingPattern(const QString &text)
         return false;
     }
     m_namingPatternError.clear();
+    m_namingDraft = text;
+    // 合法即落盘（即使与生效值相同）：注册表被手改坏时启动回落默认，重提交同值也要写回自愈。
+    storeValue(QString::fromLatin1(kKeyNamingPattern), text);
     if (text != m_service.library().namingPattern()) {
-        storeValue(QString::fromLatin1(kKeyNamingPattern), text);
         m_service.setNamingPattern(text);
         // 任务详情预计路径随命名上下文刷新（票 04 接缝）；已落盘落点的任务不漂移。
         syncModels();
     }
     emit archiveChanged();
     return true;
+}
+
+void AppSession::previewNamingDraft(const QString &text)
+{
+    m_namingDraft = text;
+    // 当场提示：非法草稿即时红字，改合法即清；不提交不持久化（生效值只经 commit 变）。
+    m_namingPatternError = validateNamingPattern(text).value_or(QString());
+    emit archiveChanged();
 }
 
 void AppSession::setDirectoryRuleIndex(int index)
