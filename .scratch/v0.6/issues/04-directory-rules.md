@@ -37,10 +37,15 @@ Blocked by: 01, 03
 
 **预计保存路径**：模型 `setNamingContext(pattern, rule)`（AppSession 在 syncModels 从库注入，变更发 dataChanged 刷 TaskDetailsRole）；TaskDetailsRole 加 `savePath` 键 = 相对库根的「目录段/主名」（QDir::toNativeSeparators）。**扩展名不预猜**（入库时由产物定），故预计路径到主名止。直投载体行（row.direct）savePath 留空。QML `MainEntryRow` 详情行：savePath 非空显「保存位置  <相对路径>」，空显「保存位置  入库时确定」；库根绝对路径仍由工具条 SaveLocationPath 承载，详情行不再重复。
 
-**测试（先红后绿）**：tst_namingtemplate +15（目录规则预设往返、五规则目录段正常/缺值/非法/截断、整路径预算先砍标题、min(150,…) 上限）→ 47 项。tst_applicationservice +16（五规则落点、缺值回落、非法段、超长段、mkpath 失败、同作者同名撞名四落点、中断恢复改设置认回原落点、换库不猜新落点、整路径超预算砍标题、子目录封面转正、子目录删除四件联动）→ 242 项。tst_entrylist +3（预计路径显示、随命名上下文变、直投留空）→ 127 项。tst_visualfoundation 的 test_details 改断言预计路径（含目录段切换），74 项。全量 CTest 19/19，166.30 秒。
+**测试（先红后绿）**：tst_namingtemplate +15（目录规则预设往返、五规则目录段正常/缺值/非法/截断、整路径预算先砍标题、min(150,…) 上限）→ 47 项。tst_applicationservice +17（五规则落点、缺值回落、非法段、超长段、mkpath 失败、同作者同名撞名四落点、中断恢复改设置认回原落点、换库不猜新落点、整路径超预算砍标题、子目录封面转正、子目录删除四件联动、**子目录首帧兜底端到端**——接 fakeffmpeg 真起进程抽帧落同子目录 jpg 并登记本地图）→ 243 项。tst_entrylist +3（预计路径显示、随命名上下文变、直投留空）→ 127 项。tst_visualfoundation 的 test_details 改断言预计路径（含目录段切换），74 项。全量 CTest 19/19。
 
 **真窗口验收（隔离队列播种暂停任务，验后复原）**：浅色与深色两主题下展开任务详情，「保存位置」行均显相对主名 `[youtube] Rick Astley – Never Gonna Give You Up [dQw4w9WgXcQ]`（等宽字体、muted 色），不再显库根绝对路径；主题切换详情行随 Theme token 重绑。注册表终态与基线逐字 **IDENTICAL**（themeMode 复原 0、队列复原空、corrupt 备份删净）——本票 diff 不含任何 QSettings 写入（规则/模板是核心默认值，设置持久化归票 05）。
 
 **文档**：立 [ADR-0018](../../../docs/adr/0018-naming-and-directory-rules.md)（入库时生效、缺值回落、老库不搬、代价）；修订 [ADR-0017](../../../docs/adr/0017-download-queue.md) 落点段（递归兜底 + 指向 0018）；GLOSSARY 加「目录规则」；ui.md 屏幕骨架详情行补预计路径契约。
 
 **留观**：设置窗「归档」分类与规则/模板编辑入口归票 05；本票核心层与服务转发接缝已就位。预计路径只到主名（扩展名入库才定）是有意的诚实口径，不预猜容器。磁盘空间估算核对（立项 Comments）：`volumeSpace` 走 QStorageInfo 卷级查询、按 `m_library.directory()` 库根查可用空间，子目录与库根同卷，分目录不影响估算——无需改动。
+
+**复查留观（code-review 两轴，固定点 44cf13e）**：Standards 无硬违规；Spec 复跑全量绿属实。三条固有边界如实注记，均不扩 scope 重设计：
+- **预计路径是估算**（Spec a2 / Standards 重复项）：模型 `data()` 与 `destinationFor` 各组装一次「目录段+主名」，但预计刻意不带扩展名/撞名序号/整路径预算——这些入库时才定，无法预知。撞名两条预计同名、极深库根下实际主名更短，均属有意；落点组装唯一权威在 `destinationFor`，模型注释已钉住此口径。不为两处共享一个只省两行调用的 helper（不提前抽象）。
+- **搬移前中断 + 改设置**（Spec a1）：destinationHash 单向、原路径未持久化，搬移**前**中断且改了设置时校验分支重算不符、扫描无果→入库失败。这是 ADR-0017 哈希落点机制的固有限制（平铺时代同样），本票「沿用」而非引入；测试钉的是搬移**后**中断（真实风险窗口）认回原落点。要支持搬移前漂移恢复须持久化原路径（队列格式 + ADR-0017 改动），归将来票。
+- **病态深库根**（Spec c）：库根+目录段 overhead≥255 时预算≤0，引擎砍尽标题/作者/合集但平台与 ID 永不截，路径仍可能超 MAX_PATH——「ID 永不截」与「路径可落盘」两政策在极端处冲突。真实库根远不到此深度，测试钉正预算情形；不为此放弃 ID 永不截政策。

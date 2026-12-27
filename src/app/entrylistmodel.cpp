@@ -299,8 +299,10 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
             return QVariantMap{};
         const auto &task = *row.task;
         const auto &options = *task.options;
-        // 预计保存路径（v0.6 票 04）：相对库根的目录段 + 模板主名。扩展名入库时才定，
-        // 不预猜。直投载体行无法预知产出，留空——界面据此显示「入库时确定」。
+        // 预计保存路径（v0.6 票 04）：相对库根的目录段 + 模板主名，是**估算**——扩展名、
+        // 撞名 " (N)" 序号与整路径收紧预算都在入库时才定，这里不预猜（故撞名两条预计同名、
+        // 极深库根下实际主名可能更短，均属有意）。直投载体行无法预知产出，留空——界面据此
+        // 显示「入库时确定」。落点组装的唯一权威在 MediaLibrary::destinationFor。
         QString savePath;
         if (!row.direct) {
             const QString segment = directorySegmentFor(task.entry, m_directoryRule);

@@ -2188,6 +2188,7 @@ private slots:
     void wholePathOverBudgetCutsTitleSegment();
     void subdirectoryIngestPromotesCoverAndCopiesSubtitle();
     void removingSubdirectoryEntryDeletesAllCompanions();
+    void subdirectoryFirstFrameFallbackLandsBesideMedia();
 
     // 票 05：合集信息进 sidecar（「播放列表」「频道」两个分类 tab 的数据源）。
     void collectionInformationIsWrittenToTheSidecar();
@@ -3251,6 +3252,33 @@ void TstApplicationService::removingSubdirectoryEntryDeletesAllCompanions()
     QVERIFY(!QFileInfo::exists(srt));
     QVERIFY(QFileInfo::exists(QFileInfo(media).absolutePath())); // 子目录留着
     QVERIFY(seam.library.entries().isEmpty());
+}
+
+// 子目录落点下首帧兜底全链路（v0.6 票 04）：无封面的视频入库到作者子目录，假 ffmpeg
+// 抽帧产出同主名 jpg 落在同一子目录，条目登记本地图（依赖票 01 递归发现）。
+void TstApplicationService::subdirectoryFirstFrameFallbackLandsBesideMedia()
+{
+    QTemporaryDir ffmpegDir;
+    QVERIFY(ffmpegDir.isValid());
+    const QDir source(QStringLiteral(OCTOGRAB_FAKEFFMPEG_DIR));
+    const QString ffmpeg = ffmpegDir.filePath(QStringLiteral("ffmpeg.exe"));
+    QVERIFY(QFile::copy(source.filePath(QStringLiteral("fakeffmpeg.exe")), ffmpeg));
+
+    MainSeam seam;
+    seam.service.setFfmpegPath(ffmpeg);
+    seam.service.setDirectoryRule(DirectoryRule::Author);
+    // 无远端封面 → 入库后走首帧兜底（needsFirstFrame）。
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    const QString media = ingested->libraryPath;
+    const QString authorDir = QDir(seam.libraryDir.path()).filePath(QStringLiteral("Rick Astley"));
+    QCOMPARE(QFileInfo(media).absolutePath(), authorDir);
+    const QString jpg = firstFramePathFor(media);
+    QCOMPARE(QFileInfo(jpg).absolutePath(), authorDir);
+    // 假 ffmpeg 异步抽帧：等首帧图落盘并登记到库条目。
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(jpg), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!seam.service.library().entries().first().localThumbnailPath.isEmpty(), 5000);
+    QCOMPARE(seam.service.library().entries().first().localThumbnailPath, jpg);
 }
 
 void TstApplicationService::sidecarSitsBesideMediaFileWithSameStem()

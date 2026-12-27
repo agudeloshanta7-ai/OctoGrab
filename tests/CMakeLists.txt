@@ -10,6 +10,11 @@ target_link_libraries(tst_applicationservice PRIVATE
     Qt6::Test
     octograb_core
 )
+# 子目录首帧兜底全链路（v0.6 票 04）起真进程跑，假 ffmpeg 拷出来（照 tst_mediatranscoder 先例）。
+add_dependencies(tst_applicationservice fakeffmpeg)
+target_compile_definitions(tst_applicationservice PRIVATE
+    OCTOGRAB_FAKEFFMPEG_DIR="$<TARGET_FILE_DIR:fakeffmpeg>"
+)
 
 qt_add_executable(tst_ytdlpadapter
     tst_ytdlpadapter.cpp
