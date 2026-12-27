@@ -33,10 +33,6 @@ QVariant CollectionListModel::data(const QModelIndex &index, int role) const
         if (aggregate.coverRemoteUrl.isValid())
             return aggregate.coverRemoteUrl;
         return QUrl();
-    case GroupKeyRole:
-        return collectionScopeKey(aggregate.scope);
-    case PlatformRole:
-        return aggregate.scope.platform;
     }
     return {};
 }
@@ -47,8 +43,6 @@ QHash<int, QByteArray> CollectionListModel::roleNames() const
         {TitleRole, "title"},
         {CountRole, "count"},
         {CoverSourceRole, "coverSource"},
-        {GroupKeyRole, "groupKey"},
-        {PlatformRole, "platform"},
     };
 }
 

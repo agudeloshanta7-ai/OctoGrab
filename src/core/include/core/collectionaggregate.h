@@ -30,31 +30,32 @@ struct CollectionScope {
     // 规范化后的合集 ID；nullopt = 标题兜底组（无 ID，或同名标题桶里有多个 ID 无法归并）。
     std::optional<QString> id;
 
-    // 这一条库条目属不属于这个合集。ID 组收同标题的无 ID 老条目（新老合并为一行），
-    // 排除同标题不同 ID；标题组只收无 ID 的同标题条目。
+    // 这一条库条目属不属于这个合集。ID 组认 ID（同合集改名仍同一行）；无 ID 老条目
+    // 按标题并入（新老合并），排除同标题不同 ID。标题组只收无 ID 的同标题条目。
     bool matches(const MediaEntry &entry) const
     {
         if (!entry.collection)
             return false;
         const Collection &collection = *entry.collection;
-        if (entry.platform != platform || collection.kind != kind || collection.title != title)
+        if (entry.platform != platform || collection.kind != kind)
             return false;
         const auto entryId = collectionId(collection);
         if (id)
-            return !entryId || *entryId == *id;
-        return !entryId;
+            return entryId ? *entryId == *id : collection.title == title;
+        return !entryId && collection.title == title;
     }
 
     friend bool operator==(const CollectionScope &, const CollectionScope &) = default;
 };
 
-// 稳定的行身份键：平台 + 种类 + 标题 + ID（或标题兜底标记）。各段以换行分隔（照 dedupeKey
-// 先例，各段都不含它），ID 组与标题组不会撞键。
+// 稳定的行身份键：ID 组 = 平台 + 种类 + ID（认 ID 不认标题，改名仍同一行）；标题兜底组
+// = 平台 + 种类 + 标题。各段以换行分隔（照 dedupeKey 先例），ID 组与标题组不会撞键。
 inline QString collectionScopeKey(const CollectionScope &scope)
 {
-    return scope.platform + QLatin1Char('\n') + collectionKindName(scope.kind) + QLatin1Char('\n')
-           + scope.title + QLatin1Char('\n')
-           + (scope.id ? QStringLiteral("id:") + *scope.id : QStringLiteral("title"));
+    const QString prefix = scope.platform + QLatin1Char('\n') + collectionKindName(scope.kind)
+                           + QLatin1Char('\n');
+    return scope.id ? prefix + QStringLiteral("id:") + *scope.id
+                    : prefix + QStringLiteral("title:") + scope.title;
 }
 
 // 一个合集实体行聚合出来的内容（v0.6 票 06）。封面取组内最近入库条目：本地封面优先，

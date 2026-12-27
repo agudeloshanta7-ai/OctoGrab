@@ -58,6 +58,7 @@ private slots:
     void samePlatformSameTitleDifferentIdsStaySeparate();
     void entriesWithoutIdFallBackToTitleGrouping();
     void oldAndNewEntriesOfOneCollectionMerge();
+    void sameIdDifferentTitleStaysOneRow();
     void ambiguousTitleOnlyEntriesStaySeparateFromMultipleIdGroups();
     void coverComesFromMostRecentIngestedEntry();
     void kindFilterAndNoCollectionExcluded();
@@ -153,6 +154,23 @@ void TstCollection::oldAndNewEntriesOfOneCollectionMerge()
     QCOMPARE(aggregates.at(0).scope.id, id);
 }
 
+// 分组合键认 ID 不认标题：同一合集改名（同 ID 不同标题）仍聚合成一行（spec：键 = 平台+种类+ID）。
+void TstCollection::sameIdDifferentTitleStaysOneRow()
+{
+    const auto id = QStringLiteral("PLrename");
+    const QList<MediaEntry> entries{
+        libEntry(QStringLiteral("n1"), QStringLiteral("新名条目"), CollectionKind::Playlist, QStringLiteral("改名后"), id),
+        libEntry(QStringLiteral("o1"), QStringLiteral("旧名条目"), CollectionKind::Playlist, QStringLiteral("改名前"), id),
+    };
+    const auto aggregates = aggregateCollections(entries, CollectionKind::Playlist);
+    QCOMPARE(aggregates.size(), 1);
+    QCOMPARE(aggregates.at(0).count, 2);
+    QCOMPARE(aggregates.at(0).scope.id, id);
+    // 详情谓词认 ID：两条改名前后的条目都收。
+    QVERIFY(aggregates.at(0).scope.matches(entries.at(0)));
+    QVERIFY(aggregates.at(0).scope.matches(entries.at(1)));
+}
+
 // 同名标题桶里有多个 ID 时，无 ID 条目不猜归属，自成一标题组。
 void TstCollection::ambiguousTitleOnlyEntriesStaySeparateFromMultipleIdGroups()
 {
@@ -234,7 +252,6 @@ void TstCollection::modelSyncsAggregatesIntoRows()
     QCOMPARE(collectionRoleAt(model, 0, CollectionListModel::CountRole).toInt(), 2);
     QCOMPARE(collectionRoleAt(model, 1, CollectionListModel::TitleRole).toString(), QStringLiteral("列表乙"));
     QCOMPARE(collectionRoleAt(model, 1, CollectionListModel::CountRole).toInt(), 1);
-    QCOMPARE(collectionRoleAt(model, 0, CollectionListModel::PlatformRole).toString(), kPlatform);
 }
 
 void TstCollection::modelCoverSourceIsLocalFirstThenRemoteThenEmpty()

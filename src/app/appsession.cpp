@@ -591,6 +591,13 @@ void AppSession::enterCollection(int row)
         return;
     m_collectionScope = scope;
     m_model.setCollectionScope(scope);
+    // 进详情从头看：清搜索词（合集标题的搜索词不转而过滤条目标题）。词归会话持有，
+    // 框经 searchTextChanged 信号回写（照解析窗先例，不绑 text）——在 C++ 清而非委托
+    // handler 里清：enterCollection 会把合集列表模型置空销毁委托，handler 后续语句不可靠。
+    m_searchText.clear();
+    m_model.setSearchText(QString());
+    m_collectionModel.setSearchText(QString());
+    emit searchTextChanged();
     emit collectionDetailChanged();
 }
 

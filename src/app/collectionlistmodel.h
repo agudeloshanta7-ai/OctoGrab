@@ -17,8 +17,8 @@ namespace octograb {
 // 合集种类：sync 收库条目（最近入库在前），按分组合键聚合成实体行——封面、标题、库条目
 // 计数。进行中任务不在库条目里，自然不计入（票面：仍在「全部」与下载队列可见）。
 //
-// 搜索按合集标题过滤（大小写不算），跨过滤行身份认组键。详情视图复用 EntryListModel
-// 的合集 scope 过滤，scopeAt 把可见行号翻成那个 scope。
+// 搜索按合集标题过滤（大小写不算）。详情视图复用 EntryListModel 的合集 scope 过滤，
+// scopeAt 把可见行号翻成那个 scope。
 //
 // 只依赖 QtCore（QML_ELEMENT 在 AppSession）：无 GUI 的测试直接编 .cpp 跑。
 class CollectionListModel : public QAbstractListModel
@@ -30,8 +30,6 @@ public:
         CountRole,
         // 本地优先、远端兜底、再无则空 QUrl（界面停骨架）——照 EntryListModel.thumbnailUrl 先例。
         CoverSourceRole,
-        GroupKeyRole,
-        PlatformRole,
     };
 
     explicit CollectionListModel(QObject *parent = nullptr);

@@ -178,6 +178,15 @@ Window {
         hostWindow: window
     }
 
+    // 搜索词归会话持有，框 text 不绑 app.searchText（用户一输入绑定就破，照解析窗先例）：
+    // 会话清词（进出合集详情，v0.6 票 06）时经信号回写框，输入经 onTextChanged 上交。
+    Connections {
+        target: app
+        function onSearchTextChanged() {
+            searchField.text = app.searchText
+        }
+    }
+
     // ui.md 无障碍：Ctrl+V 直接触发粘贴（v0.2 票 01，等于点「粘贴链接」）。
     // 搜索框聚焦时不抢——那一下是真粘贴进搜索框。设置窗非模态、有自己的焦点域，
     // 主窗这份快捷键不再因设置而禁。
@@ -679,7 +688,11 @@ Window {
 
                 Button {
                     text: qsTr("返回")
-                    onClicked: app.exitCollection()
+                    onClicked: {
+                        // 两级各自从头看：返回清空搜索词（词归会话，框经信号回写）。
+                        app.exitCollection()
+                        app.setSearchText("")
+                    }
                 }
 
                 Text {
