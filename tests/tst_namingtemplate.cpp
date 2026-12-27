@@ -69,6 +69,21 @@ private slots:
     void validTemplatesPassValidation();
     void invalidRenderProducesNoName();
     void presetsAllContainIdAndValidate();
+    void directoryRulesPresetsNoneFirstAndRoundTrip();
+    void noneRuleHasNoSegment();
+    void authorSegmentTakesAuthor();
+    void authorSegmentMissingFallsBackToEmpty();
+    void authorSegmentSanitizesIllegalChars();
+    void authorSegmentCappedAt40();
+    void collectionSegmentTakesTitle();
+    void collectionSegmentMissingFallsBackToEmpty();
+    void collectionSegmentCappedAt80();
+    void platformSegmentTakesPlatform();
+    void platformSegmentSanitizesAndCaps();
+    void yearSegmentTakesUploadYear();
+    void yearSegmentMissingFallsBackToEmpty();
+    void tighterBaseNameBudgetCutsTitleFirst();
+    void baseNameBudgetNeverExceeds150();
 };
 
 // 默认预设必须与现行 libraryBaseName 逐字节一致（升级零感知）。期望值取自既有
@@ -294,6 +309,113 @@ void TstNamingTemplate::presetsAllContainIdAndValidate()
         QVERIFY2(!validateNamingPattern(preset.pattern).has_value(),
                  preset.pattern.toUtf8().constData());
     }
+}
+
+// 目录规则预设（v0.6 票 04）：首项即默认「不分目录」，五种规则齐全，名字往返一致。
+void TstNamingTemplate::directoryRulesPresetsNoneFirstAndRoundTrip()
+{
+    const QList<DirectoryRulePreset> &rules = directoryRules();
+    QCOMPARE(rules.size(), qsizetype{5});
+    QCOMPARE(rules.first().rule, DirectoryRule::None);
+    QCOMPARE(rules.first().rule, defaultDirectoryRule());
+    for (const DirectoryRulePreset &preset : rules) {
+        QVERIFY(!preset.label.isEmpty());
+        QCOMPARE(directoryRuleForName(directoryRuleName(preset.rule)), preset.rule);
+    }
+    QVERIFY(!directoryRuleForName(QStringLiteral("nonsense")).has_value());
+}
+
+void TstNamingTemplate::noneRuleHasNoSegment()
+{
+    QCOMPARE(directorySegmentFor(fullEntry(), DirectoryRule::None), QString());
+}
+
+void TstNamingTemplate::authorSegmentTakesAuthor()
+{
+    QCOMPARE(directorySegmentFor(entry(), DirectoryRule::Author), QStringLiteral("Rick Astley"));
+}
+
+// 缺值回落库根：目录段为空串，不造「未知」目录。
+void TstNamingTemplate::authorSegmentMissingFallsBackToEmpty()
+{
+    QCOMPARE(directorySegmentFor(entry(QStringLiteral("t"), QString()), DirectoryRule::Author),
+             QString());
+}
+
+void TstNamingTemplate::authorSegmentSanitizesIllegalChars()
+{
+    QCOMPARE(directorySegmentFor(entry(QStringLiteral("t"), QStringLiteral("Give:You*Up?")),
+                                 DirectoryRule::Author),
+             QStringLiteral("Give You Up"));
+}
+
+void TstNamingTemplate::authorSegmentCappedAt40()
+{
+    QCOMPARE(directorySegmentFor(entry(QStringLiteral("t"), QString(200, u'b')),
+                                 DirectoryRule::Author).size(),
+             qsizetype{40});
+}
+
+void TstNamingTemplate::collectionSegmentTakesTitle()
+{
+    QCOMPARE(directorySegmentFor(fullEntry(), DirectoryRule::Collection),
+             QStringLiteral("My Playlist"));
+}
+
+void TstNamingTemplate::collectionSegmentMissingFallsBackToEmpty()
+{
+    QCOMPARE(directorySegmentFor(entry(), DirectoryRule::Collection), QString());
+}
+
+void TstNamingTemplate::collectionSegmentCappedAt80()
+{
+    MediaEntry scripted = entry();
+    scripted.collection = Collection{CollectionKind::Playlist, QString(300, u'c')};
+    QCOMPARE(directorySegmentFor(scripted, DirectoryRule::Collection).size(), qsizetype{80});
+}
+
+void TstNamingTemplate::platformSegmentTakesPlatform()
+{
+    QCOMPARE(directorySegmentFor(entry(), DirectoryRule::Platform), QStringLiteral("youtube"));
+}
+
+void TstNamingTemplate::platformSegmentSanitizesAndCaps()
+{
+    MediaEntry scripted = entry();
+    scripted.platform = QStringLiteral("you:Tube");
+    QCOMPARE(directorySegmentFor(scripted, DirectoryRule::Platform), QStringLiteral("you Tube"));
+    scripted.platform = QString(200, u'p');
+    QCOMPARE(directorySegmentFor(scripted, DirectoryRule::Platform).size(), qsizetype{80});
+}
+
+void TstNamingTemplate::yearSegmentTakesUploadYear()
+{
+    QCOMPARE(directorySegmentFor(fullEntry(), DirectoryRule::Year), QStringLiteral("2009"));
+}
+
+void TstNamingTemplate::yearSegmentMissingFallsBackToEmpty()
+{
+    QCOMPARE(directorySegmentFor(entry(), DirectoryRule::Year), QString());
+}
+
+// 整路径超长先砍标题段（v0.6 票 04）：主名预算收紧到 50 时，标题砍到 36，
+// 内容 ID 与结构字符一字不动。期望独立算出：50 − " ["(2) − ID(11) − "]"(1) = 36。
+void TstNamingTemplate::tighterBaseNameBudgetCutsTitleFirst()
+{
+    MediaEntry scripted = entry(QString(300, u'a'));
+    const QString result =
+        renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"), 0, 50);
+    QCOMPARE(result.size(), qsizetype{50});
+    QCOMPARE(result, QString(36, u'a') + QStringLiteral(" [dQw4w9WgXcQ]"));
+}
+
+// 放宽预算也不超过主名 150 上限：min(150, maxBaseName) 生效，平台与 ID 永不截。
+void TstNamingTemplate::baseNameBudgetNeverExceeds150()
+{
+    MediaEntry scripted = entry(QString(300, u'a'));
+    scripted.contentId = QString(100, u'x');
+    QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"), 0, 500).size(),
+             qsizetype{150});
 }
 
 QTEST_GUILESS_MAIN(TstNamingTemplate)

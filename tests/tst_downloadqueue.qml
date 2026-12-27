@@ -238,9 +238,13 @@ TestCase {
         choose("toggleDetails")
         tryVerify(() => row.height > collapsed)
         const path = findChild(row, "taskDestination")
-        verify(path.text.includes(host.libraryDirectory))
-        host.libraryDirectory = "D:/Downloads/新位置"
-        tryVerify(() => path.text.includes(host.libraryDirectory))
+        // 预计保存路径（v0.6 票 04）：相对库根的目录段 + 模板主名，不再显示库根绝对路径。
+        verify(path.text.includes("纪录片工作室"))
+        verify(path.text.includes("[3]"))
+        verify(!path.text.includes(host.libraryDirectory))
+        // 切「按作者」+ 纯 ID 模板：预计路径变成「作者段\ID」，目录段组装可见。
+        host.entries.predictAuthorDirectory()
+        tryVerify(() => path.text.includes("纪录片工作室") && path.text.endsWith("3"))
         choose("openDestination")
         compare(host.opened, host.libraryDirectory)
         choose("copySource")

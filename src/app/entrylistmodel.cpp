@@ -7,6 +7,7 @@
 #include <cstddef>
 
 #include <QRegularExpression>
+#include <QDir>
 #include <QSet>
 #include <QStringView>
 #include <QUrl>
@@ -298,6 +299,17 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
             return QVariantMap{};
         const auto &task = *row.task;
         const auto &options = *task.options;
+        // 预计保存路径（v0.6 票 04）：相对库根的目录段 + 模板主名。扩展名入库时才定，
+        // 不预猜。直投载体行无法预知产出，留空——界面据此显示「入库时确定」。
+        QString savePath;
+        if (!row.direct) {
+            const QString segment = directorySegmentFor(task.entry, m_directoryRule);
+            const QString stem = renderNamingPattern(task.entry, m_namingPattern);
+            if (!stem.isEmpty())
+                savePath = QDir::toNativeSeparators(segment.isEmpty()
+                                                        ? stem
+                                                        : segment + QLatin1Char('/') + stem);
+        }
         return QVariantMap{{"parameters", taskParameters(task)},
                            {"missingSource", task.missingSource()},
                            {"confirmDirect", options.confirmDirect},
@@ -310,6 +322,7 @@ QVariant EntryListModel::data(const QModelIndex &index, int role) const
                            {"playlist", task.entry.web && !task.entry.web->discovered},
                            {"backend", backendName(options.backend)},
                            {"source", safeTaskSource(task.entry)},
+                           {"savePath", savePath},
                            {"created", options.created.toString("yyyy-MM-dd HH:mm:ss")},
                            {"retries", options.retries}};
     }
@@ -1652,6 +1665,18 @@ void EntryListModel::applyCancelled(const QString &platform, const QString &cont
 void EntryListModel::setPauseCapableBackends(const QList<BackendId> &backends)
 {
     m_pauseCapableBackends = backends;
+}
+
+void EntryListModel::setNamingContext(const QString &pattern, DirectoryRule rule)
+{
+    if (m_namingPattern == pattern && m_directoryRule == rule)
+        return;
+    m_namingPattern = pattern;
+    m_directoryRule = rule;
+    // 预计保存路径变了：刷新任务详情那一格（生产里紧随其后的 sync 会整体重置，这里
+    // 单独改上下文时也要让视图跟上）。
+    if (rowCount() > 0)
+        emit dataChanged(index(0), index(rowCount() - 1), {TaskDetailsRole});
 }
 
 // 直投的占位行收尾（票 17）。只打标记不动行：紧随其后的那一次 sync() 会做完整的模型 reset，

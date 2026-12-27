@@ -346,6 +346,16 @@ QString MediaLibrary::namingPattern() const
     return m_namingPattern;
 }
 
+void MediaLibrary::setDirectoryRule(DirectoryRule rule)
+{
+    m_directoryRule = rule;
+}
+
+DirectoryRule MediaLibrary::directoryRule() const
+{
+    return m_directoryRule;
+}
+
 const QList<MediaEntry> &MediaLibrary::entries() const
 {
     return m_entries;
@@ -376,21 +386,26 @@ bool MediaLibrary::contains(const QString &platform, const QString &contentId) c
 
 namespace {
 
-// 递归收集 sidecar（v0.6 票 01）。NoSymLinks 挡住文件与目录的真符号链接；
+// 递归收集文件（v0.6 票 01 / 04）。NoSymLinks 挡住文件与目录的真符号链接；
 // Windows junction 不被 Qt 认作符号链接（isSymLink 为 false），NoSymLinks 挡不住，
 // 要再按 isJunction 显式跳过——QDirIterator::Subdirectories 会跟进 junction，
 // 所以这里不用它，显式递归。名字过滤器照旧交给 QDir，大小写语义与平铺时代一致。
-void collectSidecars(const QDir &directory, QList<QFileInfo> &sidecars)
+// 空名字过滤器收全部文件（落点兜底扫描用）；sidecar 重建传 "*.json"。
+void collectFiles(const QDir &directory, const QStringList &nameFilters, QList<QFileInfo> &files)
 {
-    sidecars.append(directory.entryInfoList({QStringLiteral("*.") + kSidecarSuffix},
-                                            QDir::Files | QDir::NoSymLinks));
+    files.append(directory.entryInfoList(nameFilters, QDir::Files | QDir::NoSymLinks));
     const QFileInfoList subdirs =
         directory.entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot);
     for (const QFileInfo &subdir : subdirs) {
         if (subdir.isJunction())
             continue;
-        collectSidecars(QDir(subdir.absoluteFilePath()), sidecars);
+        collectFiles(QDir(subdir.absoluteFilePath()), nameFilters, files);
     }
+}
+
+void collectSidecars(const QDir &directory, QList<QFileInfo> &sidecars)
+{
+    collectFiles(directory, {QStringLiteral("*.") + kSidecarSuffix}, sidecars);
 }
 
 } // namespace
@@ -431,15 +446,31 @@ QByteArray pathHash(const QString &path)
     return QCryptographicHash::hash(path.toUtf8(), QCryptographicHash::Sha256);
 }
 
-QString destinationFor(const QDir &library, const IngestProduct &product, const QString &pattern)
+// 整路径上限（v0.6 票 04）：Windows MAX_PATH 260 之下留余量。超长按「先砍标题段」
+// 政策收紧主名预算（引擎在更小预算里重组装），不得产出无法落盘的路径。
+constexpr int kMaxLibraryPathLength = 255;
+
+QString destinationFor(const QDir &library, const IngestProduct &product, const QString &pattern,
+                       DirectoryRule rule)
 {
     const QString tail = product.copyNumber == 1 ? QString() : QStringLiteral(" (%1)").arg(product.copyNumber);
-    const QString stem = renderNamingPattern(product.entry, pattern, tail.size()) + tail;
-    const auto path = library.absoluteFilePath(fileNameFor(stem, QFileInfo(product.ready->path).suffix()));
+    // 目录段（v0.6 票 04）：缺值空串回落库根，不造「未知」目录。
+    const QString segment = directorySegmentFor(product.entry, rule);
+    const QDir targetDir = segment.isEmpty() ? library : QDir(library.filePath(segment));
+    const QString extension = QFileInfo(product.ready->path).suffix();
+    // 整路径预算：库根/目录段与扩展名占去的长度之外，主名（含撞名后缀）还能用多少。
+    const int overhead =
+        targetDir.absolutePath().size() + 1 + (extension.isEmpty() ? 0 : extension.size() + 1);
+    const QString stem =
+        renderNamingPattern(product.entry, pattern, tail.size(), kMaxLibraryPathLength - overhead)
+        + tail;
+    const auto path = targetDir.absoluteFilePath(fileNameFor(stem, extension));
     if (product.destinationHash.isEmpty() || pathHash(path) == product.destinationHash)
         return path;
-    // 队列中的标题和作者可能已脱敏，不能依赖它们还原原文件名。
-    const auto files = library.entryInfoList(QDir::Files | QDir::NoSymLinks);
+    // 队列中的标题和作者可能已脱敏，不能依赖它们还原原文件名。递归扫描（含子目录）
+    // 按落点哈希认回已搬移的文件——子目录落点的中断恢复也走这里（v0.6 票 04）。
+    QList<QFileInfo> files;
+    collectFiles(library, {}, files);
     for (const auto &file : files) {
         if (pathHash(file.absoluteFilePath()) == product.destinationHash)
             return file.absoluteFilePath();
@@ -466,12 +497,13 @@ bool MediaLibrary::prepareIngest(IngestProduct &product) const
         return false;
     const QDir library(m_libraryDirectory);
     if (!product.destinationHash.isEmpty())
-        return pathHash(destinationFor(library, product, m_namingPattern)) == product.destinationHash;
+        return pathHash(destinationFor(library, product, m_namingPattern, m_directoryRule))
+               == product.destinationHash;
     if (!library.mkpath("."))
         return false;
     // 不占用无主附件，也不把同一个内容 ID 的另一个版本认作本次结果。
     for (;; ++product.copyNumber) {
-        const auto path = destinationFor(library, product, m_namingPattern);
+        const auto path = destinationFor(library, product, m_namingPattern, m_directoryRule);
         if (QFileInfo::exists(path) || QFileInfo::exists(metadataPath(path))
             || QFileInfo::exists(libraryThumbnailPath(path)))
             continue;
@@ -479,6 +511,9 @@ bool MediaLibrary::prepareIngest(IngestProduct &product) const
                 return QFileInfo::exists(librarySubtitlePath(path, languageOf(s)));
             }))
             continue;
+        // 子目录建起来（v0.6 票 04）：建失败按现有入库失败语义，整条不入库。
+        if (!QDir(QFileInfo(path).absolutePath()).mkpath("."))
+            return false;
         product.destinationHash = pathHash(path);
         return true;
     }
@@ -500,7 +535,8 @@ std::optional<MediaEntry> MediaLibrary::ingest(IngestProduct &product, bool rest
 {
     if (!product.ready)
         return std::nullopt;
-    const auto destination = destinationFor(QDir(m_libraryDirectory), product, m_namingPattern);
+    const auto destination =
+        destinationFor(QDir(m_libraryDirectory), product, m_namingPattern, m_directoryRule);
     if (destination.isEmpty() || pathHash(destination) != product.destinationHash)
         return std::nullopt;
     const auto &media = *product.ready;
@@ -545,8 +581,13 @@ std::optional<MediaEntry> MediaLibrary::ingest(IngestProduct &product, bool rest
         entry.libraryPath = destination;
     }
 
-    if (!moved && !moveFile(media.path, destination))
-        return std::nullopt;
+    if (!moved) {
+        // 恢复路（prepareIngest 校验分支不 mkpath）也要保证子目录在，再搬移。
+        if (!QDir(QFileInfo(destination).absolutePath()).mkpath("."))
+            return std::nullopt;
+        if (!moveFile(media.path, destination))
+            return std::nullopt;
+    }
     QList<IngestFile> copied;
     for (const auto &subtitle : std::as_const(available)) {
         const auto path = librarySubtitlePath(destination, languageOf(subtitle));

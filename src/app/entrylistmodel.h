@@ -12,6 +12,7 @@
 #include <core/backendadapter.h>
 #include <core/downloadqueue.h>
 #include <core/mediaentry.h>
+#include <core/namingtemplate.h>
 #include <core/routedentry.h>
 
 namespace octograb {
@@ -210,6 +211,9 @@ public:
     void applyCancelled(const QString &platform, const QString &contentId);
     // 支持暂停/恢复/取消的后端集合（v0.3 票 09）：AppSession 启动时从适配器问来注入。
     void setPauseCapableBackends(const QList<BackendId> &backends);
+    // 归档命名上下文（v0.6 票 04）：AppSession 从库注入当前模板与目录规则，任务详情据此
+    // 算预计保存路径（相对库根的目录段 + 主名）。设置变更时随 syncModels 刷新。
+    void setNamingContext(const QString &pattern, DirectoryRule rule);
     // 回退穷尽之后的失败：行上留着原因，用户能就地看懂并再试一次（ui.md 反馈三级：内联）。
     void applyFailure(const DownloadFailure &failure);
     void applyRetry(const QString &platform, const QString &contentId, int seconds,
@@ -362,6 +366,9 @@ private:
     bool m_selectionEnabled = true;
     // 支持暂停/恢复/取消的后端（v0.3 票 09）：pauseSupported 角色查它。
     QList<BackendId> m_pauseCapableBackends;
+    // 归档命名上下文（v0.6 票 04）：任务详情预计保存路径用，默认 = 现行命名 + 不分目录。
+    QString m_namingPattern = defaultNamingPattern();
+    DirectoryRule m_directoryRule = defaultDirectoryRule();
 };
 
 } // namespace octograb

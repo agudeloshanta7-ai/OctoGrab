@@ -133,6 +133,10 @@ public:
     // 换库目录。文件不跟着搬——库目录是唯一事实来源，搬文件等于替用户做一次他没要求的迁移。
     // 换完立刻按新目录重建索引，所以界面上看到的库会整个换掉。
     void setLibraryDirectory(const QString &directory);
+    // 归档命名与分目录（v0.6 票 03 / 04）：转发给库，入库时按当前设置生效。
+    // 设置入口归票 05；已落盘落点的任务不随设置漂移（ADR-0017）。
+    bool setNamingPattern(const QString &pattern);
+    void setDirectoryRule(DirectoryRule rule);
     void setSpaceProbe(std::function<VolumeSpace(const QString &)> probe);
     SpaceEstimate previewSpace(const QList<DownloadRequest> &requests,
                                const TierSelection &tier, const FormatSelection &format) const;

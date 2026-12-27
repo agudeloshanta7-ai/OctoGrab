@@ -12,6 +12,7 @@
 
 #include <core/backendid.h>
 #include <core/mediaentry.h>
+#include <core/namingtemplate.h>
 #include <core/tier.h>
 
 #include "entrylistmodel.h"
@@ -239,6 +240,9 @@ private slots:
     void taskDetailsExcludeSessionAndSignedMedia();
     void discoveredTaskCopiesPublicPageIdentifierOnly();
     void taskDetailsAndRetryFollowAcceptedRequestAcrossViews();
+    void taskDetailsShowPredictedSavePath();
+    void taskDetailsSavePathFollowsNamingContext();
+    void directTaskSavePathIsNotPredicted();
     void changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists();
     void queueSectionsFollowStateAcrossCollapseSearchAndSort();
     void trayActionsIgnoreSearchAndSelection()
@@ -1025,6 +1029,59 @@ void TstEntryList::taskDetailsAndRetryFollowAcceptedRequestAcrossViews()
     QVERIFY(retry->entry.pinTierFormats);
     model.setBackendChoice(1, 0);
     QCOMPARE(model.retryRequestAt(1)->backend, BackendId::DouyinDownloader);
+}
+
+// v0.6 票 04：任务详情显示预计保存路径——相对库根的目录段 + 模板主名（扩展名入库时才定，
+// 不预猜）。按作者规则时落在作者子目录。
+void TstEntryList::taskDetailsShowPredictedSavePath()
+{
+    EntryListModel model;
+    model.setNamingContext(defaultNamingPattern(), DirectoryRule::Author);
+    auto item = entry("video", "A");
+    item.author = QStringLiteral("Rick Astley");
+    model.sync({{item}}, {});
+    DownloadRequest task{item, BackendId::YtDlp};
+    task.options.emplace();
+    model.markQueuedFor({task});
+    const auto details = roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap();
+    QCOMPARE(details.value("savePath").toString(),
+             QDir::toNativeSeparators(QStringLiteral("Rick Astley/[youtube] Rick Astley - A [video]")));
+}
+
+// 预计路径随命名上下文（模板 + 目录规则）变：不分目录时只有主名，换模板与规则跟着换。
+void TstEntryList::taskDetailsSavePathFollowsNamingContext()
+{
+    EntryListModel model;
+    auto item = entry("video", "A");
+    item.author = QStringLiteral("Rick Astley");
+    model.sync({{item}}, {});
+    DownloadRequest task{item, BackendId::YtDlp};
+    task.options.emplace();
+    model.markQueuedFor({task});
+    const auto savePath = [&] {
+        return roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap().value("savePath").toString();
+    };
+    // 默认不分目录：相对路径就是主名。
+    QCOMPARE(savePath(), QStringLiteral("[youtube] Rick Astley - A [video]"));
+    model.setNamingContext(QStringLiteral("{title}"), DirectoryRule::None);
+    QCOMPARE(savePath(), QStringLiteral("A"));
+    model.setNamingContext(QStringLiteral("{title}"), DirectoryRule::Author);
+    QCOMPARE(savePath(), QDir::toNativeSeparators(QStringLiteral("Rick Astley/A")));
+}
+
+// 直投载体行无法预知产出：预计路径为空，界面据此显示「入库时确定」，不虚报。
+void TstEntryList::directTaskSavePathIsNotPredicted()
+{
+    EntryListModel model;
+    model.setNamingContext(defaultNamingPattern(), DirectoryRule::Author);
+    auto direct = withTwoRoutes(entry("hash", "A"));
+    direct.urlOnly = true;
+    model.sync({direct}, {});
+    DownloadRequest task{direct.entry};
+    task.options.emplace();
+    model.markQueuedFor({task});
+    const auto details = roleAt(model, 0, EntryListModel::TaskDetailsRole).toMap();
+    QVERIFY(details.value("savePath").toString().isEmpty());
 }
 
 void TstEntryList::changingLibraryDoesNotFinishTaskWhenAnOlderVersionExists()

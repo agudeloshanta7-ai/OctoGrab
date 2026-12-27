@@ -2172,6 +2172,23 @@ private slots:
     void subdirectorySidecarsKeepTheSkipRules();
     void sameNameSameTimeEntriesInDifferentDirectoriesSortByPath();
 
+    // v0.6 票 04：分目录规则与入库落点。
+    void directoryRuleNoneKeepsFlatLanding();
+    void directoryRuleAuthorLandsInAuthorSubdirectory();
+    void directoryRuleCollectionLandsInCollectionSubdirectory();
+    void directoryRulePlatformLandsInPlatformSubdirectory();
+    void directoryRuleYearLandsInYearSubdirectory();
+    void missingDirectoryFieldFallsBackToLibraryRoot();
+    void illegalDirectorySegmentIsSanitized();
+    void overlongDirectorySegmentIsTruncated();
+    void subdirectoryMkpathFailureFailsIngest();
+    void sameAuthorSameTitleCollideInAuthorSubdirectory();
+    void interruptedIngestRecoversOriginalLandingAfterSettingsChange();
+    void changedLibraryDirectoryDoesNotGuessNewLanding();
+    void wholePathOverBudgetCutsTitleSegment();
+    void subdirectoryIngestPromotesCoverAndCopiesSubtitle();
+    void removingSubdirectoryEntryDeletesAllCompanions();
+
     // 票 05：合集信息进 sidecar（「播放列表」「频道」两个分类 tab 的数据源）。
     void collectionInformationIsWrittenToTheSidecar();
     void rebuiltEntryCarriesItsCollection();
@@ -2935,6 +2952,305 @@ void TstApplicationService::invalidNamingPatternIsRejectedAndKeepsDefault()
     QVERIFY(ingested.has_value());
     QCOMPARE(QFileInfo(ingested->libraryPath).fileName(),
              QStringLiteral("[youtube] Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ].mp4"));
+}
+
+// v0.6 票 04：不分目录（默认）落点与平铺时代逐字一致——库根之下直接是媒体文件。
+void TstApplicationService::directoryRuleNoneKeepsFlatLanding()
+{
+    MainSeam seam;
+    QCOMPARE(seam.library.directoryRule(), DirectoryRule::None);
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).absolutePath());
+}
+
+void TstApplicationService::directoryRuleAuthorLandsInAuthorSubdirectory()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Author);
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("Rick Astley")));
+    QVERIFY(QFileInfo::exists(ingested->libraryPath));
+    QVERIFY(QFileInfo::exists(sidecarPathFor(ingested->libraryPath)));
+}
+
+void TstApplicationService::directoryRuleCollectionLandsInCollectionSubdirectory()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Collection);
+    const auto ingested = seam.ingest(collectionCandidate(CollectionKind::Playlist,
+                                                          QStringLiteral("My Playlist")));
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("My Playlist")));
+}
+
+void TstApplicationService::directoryRulePlatformLandsInPlatformSubdirectory()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Platform);
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("youtube")));
+}
+
+void TstApplicationService::directoryRuleYearLandsInYearSubdirectory()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Year);
+    auto scripted = candidate();
+    scripted.uploadDate = QDate{2009, 10, 25};
+    const auto ingested = seam.ingest(scripted);
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("2009")));
+}
+
+// 缺值回落库根：作者 / 合集 / 年份缺值都不造「未知」目录，落点回到库根。
+void TstApplicationService::missingDirectoryFieldFallsBackToLibraryRoot()
+{
+    {
+        MainSeam seam;
+        seam.service.setDirectoryRule(DirectoryRule::Author);
+        const auto ingested = seam.ingest(candidate(kTitle, QString()));
+        QVERIFY(ingested.has_value());
+        QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+                 QDir(seam.libraryDir.path()).absolutePath());
+    }
+    {
+        MainSeam seam;
+        seam.service.setDirectoryRule(DirectoryRule::Collection);
+        const auto ingested = seam.ingest(candidate()); // 无合集
+        QVERIFY(ingested.has_value());
+        QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+                 QDir(seam.libraryDir.path()).absolutePath());
+    }
+    {
+        MainSeam seam;
+        seam.service.setDirectoryRule(DirectoryRule::Year);
+        const auto ingested = seam.ingest(candidate()); // 无上传日期
+        QVERIFY(ingested.has_value());
+        QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+                 QDir(seam.libraryDir.path()).absolutePath());
+    }
+}
+
+void TstApplicationService::illegalDirectorySegmentIsSanitized()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Author);
+    const auto ingested = seam.ingest(candidate(kTitle, QStringLiteral("Give:You*Up?")));
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("Give You Up")));
+    QVERIFY(QFileInfo::exists(ingested->libraryPath));
+}
+
+void TstApplicationService::overlongDirectorySegmentIsTruncated()
+{
+    MainSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Author);
+    const auto ingested = seam.ingest(candidate(kTitle, QString(200, u'b')));
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QString(40, u'b')));
+    QVERIFY(QFileInfo::exists(ingested->libraryPath));
+}
+
+// 子目录 mkpath 失败按现有入库失败语义：库根下已有一个与目录段同名的文件，
+// 子目录建不起来，prepareIngest 失败、整条不入库（与库根不可写同一条路）。
+void TstApplicationService::subdirectoryMkpathFailureFailsIngest()
+{
+    MainSeam seam;
+    seam.library.setDirectoryRule(DirectoryRule::Author);
+    QFile blocker(QDir(seam.libraryDir.path()).filePath(QStringLiteral("Rick Astley")));
+    QVERIFY(blocker.open(QIODevice::WriteOnly));
+    blocker.write("not a directory");
+    blocker.close();
+
+    const auto ingested = seam.library.ingest(
+        candidate(), writeStagedFile(seam.stagingDir.path(), QStringLiteral("src.mp4"), "video"),
+        Provenance{BackendId::YtDlp, true});
+    QVERIFY(!ingested.has_value());
+    QVERIFY(seam.library.entries().isEmpty());
+}
+
+// 路线图核心验收：同一作者两条同名视频在「按作者」规则下同目录保存，撞名序号与
+// 四落点（媒体/sidecar/jpg/srt）各自关联不串。模板不含 {id}，唯一性靠撞名序号。
+void TstApplicationService::sameAuthorSameTitleCollideInAuthorSubdirectory()
+{
+    MainSeam seam;
+    seam.library.setDirectoryRule(DirectoryRule::Author);
+    QVERIFY(seam.library.setNamingPattern(QStringLiteral("{author} - {title}")));
+    const Provenance provenance{BackendId::YtDlp, true};
+    const QString base = QStringLiteral("Rick Astley - Never Gonna Give You Up");
+    const QString authorDir = QDir(seam.libraryDir.path()).filePath(QStringLiteral("Rick Astley"));
+
+    const auto first = seam.library.ingest(
+        candidate(kTitle, kAuthor, QStringLiteral("idOne")),
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("one.mp4"), "video-one"),
+        provenance,
+        {writeStagedFile(seam.stagingDir.path(), QStringLiteral("one.en.srt"), "1")});
+    QVERIFY(first.has_value());
+    QCOMPARE(QFileInfo(first->libraryPath).absolutePath(), authorDir);
+    QCOMPARE(QFileInfo(first->libraryPath).fileName(), base + QStringLiteral(".mp4"));
+    plantFirstFrameJpeg(first->libraryPath);
+
+    const auto second = seam.library.ingest(
+        candidate(kTitle, kAuthor, QStringLiteral("idTwo")),
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("two.mp4"), "video-two"),
+        provenance,
+        {writeStagedFile(seam.stagingDir.path(), QStringLiteral("two.en.srt"), "2")});
+    QVERIFY(second.has_value());
+    QCOMPARE(QFileInfo(second->libraryPath).absolutePath(), authorDir);
+    QCOMPARE(QFileInfo(second->libraryPath).fileName(), base + QStringLiteral(" (2).mp4"));
+    plantFirstFrameJpeg(second->libraryPath);
+
+    for (const MediaEntry &entry : {*first, *second}) {
+        QVERIFY(QFileInfo::exists(entry.libraryPath));
+        QVERIFY(QFileInfo::exists(sidecarPathFor(entry.libraryPath)));
+        QVERIFY(QFileInfo::exists(firstFramePathFor(entry.libraryPath)));
+        QVERIFY(QFileInfo::exists(librarySubtitlePath(entry.libraryPath, QStringLiteral("en"))));
+    }
+    QCOMPARE(seam.library.entries().size(), qsizetype{2});
+}
+
+// 入库中断恢复：prepareIngest 落盘 destinationHash 后（媒体已搬、sidecar 未写的中断态），
+// 改模板与规则再恢复，任务仍按原落点收尾——递归兜底扫描在子目录里认回原文件。
+void TstApplicationService::interruptedIngestRecoversOriginalLandingAfterSettingsChange()
+{
+    MainSeam seam;
+    seam.library.setDirectoryRule(DirectoryRule::Author);
+    const QString staged =
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("src.mp4"), "video-bytes");
+    IngestProduct product;
+    product.entry = candidate();
+    product.provenance = Provenance{BackendId::YtDlp, true};
+    product.original = IngestFile::capture(staged);
+    product.ready = product.original;
+    QVERIFY(seam.library.prepareIngest(product));
+    QVERIFY(!product.destinationHash.isEmpty());
+
+    // 模拟入库的搬移步已完成、sidecar 尚未写：媒体落在原作者子目录。
+    const QString original =
+        QDir(seam.libraryDir.path())
+            .filePath(QStringLiteral("Rick Astley/[youtube] Rick Astley - Never Gonna Give You "
+                                     "Up [dQw4w9WgXcQ].mp4"));
+    QVERIFY(QFile::rename(staged, original));
+    QVERIFY(!QFileInfo::exists(sidecarPathFor(original)));
+
+    // 改模板与规则：若按当前设置重算落点会漂到库根，恢复必须认回原 destinationHash。
+    seam.library.setDirectoryRule(DirectoryRule::None);
+    QVERIFY(seam.library.setNamingPattern(QStringLiteral("{title}")));
+
+    const auto ingested = seam.library.ingest(product, true);
+    QVERIFY(ingested.has_value());
+    QCOMPARE(ingested->libraryPath, original);
+    QVERIFY(QFileInfo::exists(original));
+    QVERIFY(QFileInfo::exists(sidecarPathFor(original)));
+}
+
+// 换库目录沿用 v0.5 政策：不猜新落点。原落点哈希属于旧库，新库里认不出就不入库。
+void TstApplicationService::changedLibraryDirectoryDoesNotGuessNewLanding()
+{
+    MainSeam seam;
+    const QString staged =
+        writeStagedFile(seam.stagingDir.path(), QStringLiteral("src.mp4"), "video-bytes");
+    IngestProduct product;
+    product.entry = candidate();
+    product.provenance = Provenance{BackendId::YtDlp, true};
+    product.original = IngestFile::capture(staged);
+    product.ready = product.original;
+    QVERIFY(seam.library.prepareIngest(product));
+
+    QTemporaryDir otherLibrary;
+    QVERIFY(otherLibrary.isValid());
+    seam.library.setDirectory(otherLibrary.path());
+    const auto ingested = seam.library.ingest(product, true);
+    QVERIFY(!ingested.has_value());
+}
+
+// 整路径超长先砍标题段：深库根 + 长合集目录段 + 长标题，落点全路径不超过 255，
+// 标题被砍短而合集目录段与内容 ID 保留（平台与 ID 永不截）。
+void TstApplicationService::wholePathOverBudgetCutsTitleSegment()
+{
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+    // 把「库根/合集段」的绝对路径垫到 200 字符：自然主名 94 + 扩展名会让整路径超 255，
+    // 但主名预算仍为正（255 − 200 − 分隔与扩展名），标题可砍短落入预算。
+    const QString segment(80, u'c');
+    const int targetDirLen = 200;
+    const int deepRootLen = targetDirLen - 1 - segment.size();
+    const QString padding(qMax(0, deepRootLen - QDir(root.path()).absolutePath().size() - 1), u'd');
+    const QString deepRoot = QDir(root.path()).filePath(padding);
+    QVERIFY(QDir().mkpath(deepRoot));
+    MediaLibrary library(deepRoot);
+    library.setDirectoryRule(DirectoryRule::Collection);
+    auto scripted = candidate(QString(300, u'a'));
+    scripted.collection = Collection{CollectionKind::Playlist, segment};
+    const auto ingested = library.ingest(
+        scripted, writeStagedFile(root.path(), QStringLiteral("src.mp4"), "video"),
+        Provenance{BackendId::YtDlp, true});
+    QVERIFY(ingested.has_value());
+    QVERIFY2(ingested->libraryPath.size() <= 255,
+             QByteArray::number(ingested->libraryPath.size()).constData());
+    QVERIFY(QFileInfo::exists(ingested->libraryPath));
+    // 目录段（80 个 c）完整保留，标题被砍短（主名小于自然的 94）。
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(deepRoot).filePath(segment));
+    QVERIFY(QFileInfo(ingested->libraryPath).completeBaseName().size() < 94);
+    QVERIFY(QFileInfo(ingested->libraryPath).completeBaseName().endsWith(
+        QStringLiteral(" [dQw4w9WgXcQ]")));
+}
+
+// 子目录落点下封面转正与字幕复制全链路（依赖票 01 递归重建）：入库后封面 jpg 与
+// 字幕 srt 都落在同一子目录、同主名，重建能发现。
+void TstApplicationService::subdirectoryIngestPromotesCoverAndCopiesSubtitle()
+{
+    CoverSeam seam;
+    seam.service.setDirectoryRule(DirectoryRule::Author);
+    auto scripted = candidate();
+    scripted.thumbnailUrl = QUrl{QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxres.jpg")};
+    seam.transfer.script(scripted.thumbnailUrl, coverJpegBytes());
+    const auto ingested = ingestThroughService(seam.service, seam.adapter, scripted);
+    QVERIFY(ingested.has_value());
+    QCOMPARE(QFileInfo(ingested->libraryPath).absolutePath(),
+             QDir(seam.libraryDir.path()).filePath(QStringLiteral("Rick Astley")));
+    QVERIFY(QFileInfo::exists(firstFramePathFor(ingested->libraryPath)));
+    QCOMPARE(ingested->localThumbnailPath, firstFramePathFor(ingested->libraryPath));
+}
+
+// 子目录条目的删除联动：媒体/sidecar/封面/字幕一起删，子目录本身留着（票 01 已钉，
+// 这里经「按作者」规则真实入库再删，确认分目录落点下整条链路一致）。
+void TstApplicationService::removingSubdirectoryEntryDeletesAllCompanions()
+{
+    MainSeam seam;
+    seam.library.setDirectoryRule(DirectoryRule::Author);
+    const Provenance provenance{BackendId::YtDlp, true};
+    const auto ingested = seam.library.ingest(
+        candidate(), writeStagedFile(seam.stagingDir.path(), QStringLiteral("src.mp4"), "video"),
+        provenance,
+        {writeStagedFile(seam.stagingDir.path(), QStringLiteral("src.en.srt"), "1")});
+    QVERIFY(ingested.has_value());
+    plantFirstFrameJpeg(ingested->libraryPath);
+    const QString media = ingested->libraryPath;
+    const QString sidecar = sidecarPathFor(media);
+    const QString jpg = firstFramePathFor(media);
+    const QString srt = librarySubtitlePath(media, QStringLiteral("en"));
+    QVERIFY(QFileInfo::exists(media) && QFileInfo::exists(sidecar)
+            && QFileInfo::exists(jpg) && QFileInfo::exists(srt));
+
+    QVERIFY(seam.library.remove(media));
+    QVERIFY(!QFileInfo::exists(media));
+    QVERIFY(!QFileInfo::exists(sidecar));
+    QVERIFY(!QFileInfo::exists(jpg));
+    QVERIFY(!QFileInfo::exists(srt));
+    QVERIFY(QFileInfo::exists(QFileInfo(media).absolutePath())); // 子目录留着
+    QVERIFY(seam.library.entries().isEmpty());
 }
 
 void TstApplicationService::sidecarSitsBesideMediaFileWithSameStem()

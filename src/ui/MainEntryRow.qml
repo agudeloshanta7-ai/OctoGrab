@@ -153,7 +153,11 @@ EntryRow {
             }
             DetailLine {
                 objectName: "taskDestination"
-                text: qsTr("保存位置  %1").arg(row.session.libraryDirectory)
+                // 预计保存路径（v0.6 票 04）：能估算时显示相对库根的目录段 + 主名，
+                // 直投等无法预知产出的任务显示「入库时确定」，不虚报。
+                text: row.details.savePath
+                      ? qsTr("保存位置  %1").arg(row.details.savePath)
+                      : qsTr("保存位置  入库时确定")
                 font.family: Theme.fontFamilyMono
             }
             DetailLine {

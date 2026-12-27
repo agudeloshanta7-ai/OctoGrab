@@ -13,6 +13,9 @@ constexpr int kMaxTitleLength = 80;
 constexpr int kMaxAuthorLength = 40;
 constexpr int kMaxCollectionLength = 80;
 constexpr int kMaxBaseNameLength = 150;
+// 目录段限长（v0.6 票 04）：平台段套用通用上限（真实平台名都很短），作者与合集标题
+// 沿用各自主名档。年份天然 4 位，无需另设。
+constexpr int kMaxDirectorySegmentLength = 80;
 
 // Windows 会静默吃掉文件名末尾的点与空格，留着就会与 sidecar 的主名对不上。
 void stripTrailingDotsAndSpaces(QString &text)
@@ -233,7 +236,8 @@ std::optional<QString> validateNamingPattern(const QString &pattern)
     return parsePattern(pattern, tokens);
 }
 
-QString renderNamingPattern(const MediaEntry &entry, const QString &pattern, int reservedLength)
+QString renderNamingPattern(const MediaEntry &entry, const QString &pattern, int reservedLength,
+                            int maxBaseNameLength)
 {
     QList<Token> tokens;
     if (parsePattern(pattern, tokens))
@@ -246,7 +250,7 @@ QString renderNamingPattern(const MediaEntry &entry, const QString &pattern, int
     }
 
     QString result = assemble(tokens, values);
-    const int budget = kMaxBaseNameLength - reservedLength;
+    const int budget = qMin(kMaxBaseNameLength, maxBaseNameLength) - reservedLength;
     // 超预算先砍标题段，再作者、再合集；平台与内容 ID 永不截断（撑满也不截，
     // 与现行政策一致）。每轮按当前溢出量从右侧砍一段，重组装直到落入预算。
     const QStringList truncatable{QStringLiteral("title"), QStringLiteral("author"),
@@ -267,6 +271,71 @@ QString renderNamingPattern(const MediaEntry &entry, const QString &pattern, int
         result = assemble(tokens, values);
     }
     return result;
+}
+
+QString directoryRuleName(DirectoryRule rule)
+{
+    switch (rule) {
+    case DirectoryRule::None:
+        return QStringLiteral("none");
+    case DirectoryRule::Author:
+        return QStringLiteral("author");
+    case DirectoryRule::Collection:
+        return QStringLiteral("collection");
+    case DirectoryRule::Platform:
+        return QStringLiteral("platform");
+    case DirectoryRule::Year:
+        return QStringLiteral("year");
+    }
+    return {};
+}
+
+std::optional<DirectoryRule> directoryRuleForName(const QString &name)
+{
+    for (const DirectoryRulePreset &preset : directoryRules()) {
+        if (directoryRuleName(preset.rule) == name)
+            return preset.rule;
+    }
+    return std::nullopt;
+}
+
+const QList<DirectoryRulePreset> &directoryRules()
+{
+    static const QList<DirectoryRulePreset> rules{
+        {QStringLiteral("不分目录"), DirectoryRule::None},
+        {QStringLiteral("按作者"), DirectoryRule::Author},
+        {QStringLiteral("按合集"), DirectoryRule::Collection},
+        {QStringLiteral("按平台"), DirectoryRule::Platform},
+        {QStringLiteral("按年份"), DirectoryRule::Year},
+    };
+    return rules;
+}
+
+DirectoryRule defaultDirectoryRule()
+{
+    return DirectoryRule::None;
+}
+
+QString directorySegmentFor(const MediaEntry &entry, DirectoryRule rule)
+{
+    switch (rule) {
+    case DirectoryRule::None:
+        return {};
+    case DirectoryRule::Author:
+        return truncateComponent(sanitizeComponent(entry.author), kMaxAuthorLength);
+    case DirectoryRule::Collection:
+        return entry.collection
+                   ? truncateComponent(sanitizeComponent(entry.collection->title),
+                                       kMaxCollectionLength)
+                   : QString();
+    case DirectoryRule::Platform:
+        return truncateComponent(sanitizeComponent(entry.platform), kMaxDirectorySegmentLength);
+    case DirectoryRule::Year:
+        return entry.uploadDate && entry.uploadDate->isValid()
+                   ? QString::number(entry.uploadDate->year())
+                   : QString();
+    }
+    return {};
 }
 
 } // namespace octograb

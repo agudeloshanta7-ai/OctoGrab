@@ -40,6 +40,12 @@ public:
         applyStarted("YouTube", "4", {octograb::BackendId::YtDlp, true});
     }
 
+    // v0.6 票 04：切到「按作者」+ 纯 ID 模板，预计路径变成「作者段\ID」，便于断言目录段组装。
+    Q_INVOKABLE void predictAuthorDirectory()
+    {
+        setNamingContext(QStringLiteral("{id}"), octograb::DirectoryRule::Author);
+    }
+
     Q_INVOKABLE void populate(int count)
     {
         using namespace octograb;

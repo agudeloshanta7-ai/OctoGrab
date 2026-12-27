@@ -2680,6 +2680,9 @@ void AppSession::syncModels()
             batchInput.append(routed);
     }
 
+    // 归档命名上下文随每次同步注入（v0.6 票 04）：任务详情据此算预计保存路径，
+    // 票 05 设置变更经此刷新。
+    m_model.setNamingContext(m_service.library().namingPattern(), m_service.library().directoryRule());
     m_model.sync(mainInput, m_service.library().entries(), true, unfinished);
     // 窗口模型不收库行：批次只住窗口，库住主列表（票 18）。
     if (groupedPreview())

@@ -803,6 +803,16 @@ void ApplicationService::setLibraryDirectory(const QString &directory)
     emit libraryChanged();
 }
 
+bool ApplicationService::setNamingPattern(const QString &pattern)
+{
+    return m_library.setNamingPattern(pattern);
+}
+
+void ApplicationService::setDirectoryRule(DirectoryRule rule)
+{
+    m_library.setDirectoryRule(rule);
+}
+
 void ApplicationService::setFfmpegPath(const QString &path)
 {
     // 从缺到有（启动扫盘、或后台供给刚装好）：对存量缺图库行跑一轮补齐。
