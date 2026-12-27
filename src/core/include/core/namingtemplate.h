@@ -34,7 +34,7 @@ QString defaultNamingPattern();
 std::optional<QString> validateNamingPattern(const QString &pattern);
 
 // 渲染主名。reservedLength 是给撞名后缀 " (N)" 预留的字符数（后缀截断后才接上）。
-// 模板非法时返回空串——不生效，调用方据此回落默认模板。
+// 模板非法时返回空串（不生效）；MediaLibrary 经 setNamingPattern 前置校验，只用合法模板。
 QString renderNamingPattern(const MediaEntry &entry, const QString &pattern,
                             int reservedLength = 0);
 

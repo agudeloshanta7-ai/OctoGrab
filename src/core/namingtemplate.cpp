@@ -21,14 +21,19 @@ void stripTrailingDotsAndSpaces(QString &text)
         text.chop(1);
 }
 
-QString sanitizeComponent(const QString &component)
+// 非法字符换成空格而不是删掉：删掉会把「标题: 副标题」粘成「标题副标题」。
+void replaceIllegalChars(QString &text)
 {
-    QString text = component;
-    // 非法字符换成空格而不是删掉：删掉会把「标题: 副标题」粘成「标题副标题」。
     for (QChar &character : text) {
         if (character.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(character))
             character = u' ';
     }
+}
+
+QString sanitizeComponent(const QString &component)
+{
+    QString text = component;
+    replaceIllegalChars(text);
     text = text.simplified();
     stripTrailingDotsAndSpaces(text);
     return text;
@@ -49,10 +54,7 @@ QString truncateComponent(const QString &component, int maxLength)
 QString sanitizeLiteral(const QString &literal)
 {
     QString text = literal;
-    for (QChar &character : text) {
-        if (character.unicode() < 0x20 || QStringLiteral("<>:\"/\\|?*").contains(character))
-            character = u' ';
-    }
+    replaceIllegalChars(text);
     return text;
 }
 

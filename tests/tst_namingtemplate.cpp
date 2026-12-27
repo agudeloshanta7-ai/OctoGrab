@@ -59,6 +59,7 @@ private slots:
     void platformAndIdNeverTruncated();
     void baseNameBudgetCutsTitleFirst();
     void reservedLengthShrinksBudget();
+    void longIdBudgetDropsTitleAndSeparatorCleanly();
     void emptyTemplateIsInvalid();
     void whitespaceTemplateIsInvalid();
     void unknownPlaceholderIsInvalid();
@@ -222,6 +223,20 @@ void TstNamingTemplate::reservedLengthShrinksBudget()
         renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"), 4);
     QCOMPARE(result.size(), qsizetype{146});
     QVERIFY(result.endsWith(QStringLiteral(" [") + QString(100, u'x') + QStringLiteral("]")));
+}
+
+// 超长 ID 把主名预算压到标题整段砍空：标题与相邻分隔符一起干净省略（不留悬空
+// " -" 残段），作者与 ID 一字不动。这是缺值省略政策在截断边界的有意行为——
+// 内容 ID 实际很短，此边界仅为钉住政策、防止回归悬空分隔符。
+void TstNamingTemplate::longIdBudgetDropsTitleAndSeparatorCleanly()
+{
+    MediaEntry scripted = entry(QString(300, u'a'), QString(200, u'b'));
+    scripted.contentId = QString(95, u'x');
+    const QString result = renderNamingPattern(scripted, defaultNamingPattern());
+    QCOMPARE(result, QStringLiteral("[youtube] ") + QString(40, u'b') + QStringLiteral(" [")
+                         + QString(95, u'x') + QStringLiteral("]"));
+    QVERIFY(result.size() <= 150);
+    QVERIFY(result.endsWith(QStringLiteral(" [") + QString(95, u'x') + QStringLiteral("]")));
 }
 
 void TstNamingTemplate::emptyTemplateIsInvalid()

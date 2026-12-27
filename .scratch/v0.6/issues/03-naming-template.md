@@ -53,3 +53,16 @@ Blocked by: 02
 **注册表与真窗口**：本票纯核心引擎 + 测试，diff 不含任何 QSettings / UI 改动，无注册表写入（验收项「本票不应有注册表写入」由构造满足）；无界面变化，浅深两主题真窗口验收不适用（设置页 UI 归票 05）。
 
 **环境**：沿用票 02 留观，构建全程 `VSLANG=1033` 强制英文工具输出规避 cl 中文前缀破坏 ninja 依赖；未改 devenv.bat（属构建环境票）。
+
+### 2026-12-27 — 复查修正
+
+code-review 两轴（固定点 1f65a5a）。Standards 无硬违规、Spec 无缺失无蔓延。
+
+- **修（Standards Duplicated Code）**：`sanitizeComponent` 与 `sanitizeLiteral` 的非法字符替换循环逐字重复，提取共享 `replaceIllegalChars`，两者共用（差异仅 simplified/去尾，仍各自保留）。
+- **修（Standards 注释误导）**：namingtemplate.h 原称非法返回空串「调用方据此回落默认模板」，但 MediaLibrary 靠 setNamingPattern 前置校验并无回落——改为「MediaLibrary 经 setNamingPattern 前置校验，只用合法模板」。
+- **修（惯例）**：两个新文件补末尾换行（仓库源文件均以 \n 结尾）。
+- **驳回（Standards Repeated Switches）**：占位符名散落 isKnownPlaceholder/placeholderValue/truncatable 三处——8 个、单文件、规模小，复查亦判可接受；收敛为 name→取值 map 属票 04/05 扩展时再议，不在本票提前抽象。
+- **Spec 截断边界（钉住有意行为）**：复查指出超长 ID 把主名预算压到标题砍空时，旧实现截拼好的 middle 会留悬空 " -" 残段，新实现按缺值省略政策干净带走分隔符。核：这是更符合「先砍标题段」政策的有意行为，内容 ID 实际很短（此边界需 ID≈95 字符，不现实）；补 `longIdBudgetDropsTitleAndSeparatorCleanly` 钉住新政策（标题与分隔符干净省略、作者与 ID 一字不动、≤150）。复查另提「标题内 . 后截断旧保留点」前提不成立——旧 `truncateComponent(middle)` 同样去尾点，两侧一致，无需改。
+- **「逐字节一致」口径如实注记**：既有测试输入与现实输入逐字节一致（含缺作者、双缺双空格边界，均有专测）；极端超长 ID 预算压缩按干净省略政策（已钉住），不复刻旧的悬空残段怪癖。验收括号内「既有测试原样过」满足。
+
+修正后引擎 32 项、全量 CTest 19/19，141.98 秒。
