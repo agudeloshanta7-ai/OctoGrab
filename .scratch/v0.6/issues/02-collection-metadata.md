@@ -15,6 +15,7 @@ Blocked by: None (can start immediately)
 - [x] sidecar 写读往返一致：有 ID/序号写全，缺省整段省略不写 null；老 sidecar（无新键）照常索引，collection 字段行为不变。
 - [x] 导出清单带出新键（复用写侧序列化）；导入吸收与去重键行为不变。
 - [x] 认不出的 collection.kind 只丢字段不丢条目的既有政策不变；新键读不懂时同样只丢该键。
+- [x] 队列行 collectionId/collectionIndex 跨重启往返不丢，老队列行（无新键）照常恢复（元数据管线延伸，见落地记）。
 - [x] 测试先红后绿；真窗口核对解析窗合集标题显示不受影响；注册表快照比对。
 
 ## Comments
@@ -34,3 +35,15 @@ Blocked by: None (can start immediately)
 **环境发现（未改，留观）**：本机 cl.exe 输出中文「注意: 包含文件:」前缀，ninja `deps = msvc` 只认英文前缀 → .ninja_deps 零依赖 → 改头文件不触发重编，新旧布局混链崩（本次排查实测：复回头文件即绿、干净重建即绿）。建议 devenv.bat 设 VSLANG=1033 强制英文工具输出（属构建环境票，不在本票范围）。本票全程以干净重建规避。
 
 **操作留观**：设置窗 ComboBox 闭盒聚焦时 Up/Down 直接改索引（Down+Down+Return 会跳两格）；popup 选项的坐标点击与 element_index 点击均落空，键盘路径可靠。
+
+### 2026-12-27 — 复查修正
+
+code-review 两轴（固定点 0ac67ba）。Standards 无硬违规；Spec 无缺失，队列延伸判为合理（D3 + 重启验收依赖恢复任务入库不丢新键）。
+
+- **修**：Spec 疑点「index 门把 1.9 截断成 1 收下，与『只认正整数』字面不符」——核 Qt 6.8 文档 QJsonValue::toInt：「type() 非 Double 或值非整数时返回默认值」，小数实际按没报丢键，与票面「读不懂只丢该键」政策一致，原实现与原措辞均正确，疑点前提不成立。补 fractionalCollectionIndexReadsAsUnreported 钉住小数→nullopt（红→绿：先误信截断假设写断言 2，实测 nullopt，查文档后改断言），注释补 toInt 语义说明。应用服务 224 项。
+- **留观**：id 走 safeFailureReason 与 title 同待遇——含敏感模式的 ID 会被换成摘要，分组合键随之变化；既有政策，非本票新引入。
+- **驳回（Standards Duplicated Code）**：id/index 门在队列 decode 与 sidecar 读侧逐字重复，但沿袭 kind/title 既有的双序列化惯例（队列裸字面量、sidecar kKey 常量，两条独立持久化面），仓库惯例优先于基线 smell，不提取。
+- **驳回（Standards Data Clumps）**：collectionCandidate 五位置参数仅测试夹具，改传 Collection 要动既有调用点，超出本票范围。
+- 队列延伸补勾验收项一行闭环。
+
+修正后全量重编，CTest 18/18 通过，耗时 142.92 秒。

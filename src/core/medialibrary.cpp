@@ -324,8 +324,9 @@ std::optional<MediaEntry> entryFromSidecarObject(const QJsonObject &sidecar)
         kind && !collectionTitle.isEmpty()) {
         Collection collection{*kind, collectionTitle};
         // 新键（v0.6 票 02）读不懂只丢该键，不丢合集更不丢条目——与 kind 同一条政策。
-        // id 只认非空字符串（toString 对非字符串给空串）；index 只认正整数，
-        // 0 按没报（与 fps 同一条门）。老 sidecar 无这两个键，留在 nullopt。
+        // id 只认非空字符串（toString 对非字符串给空串）；index 只认正整数
+        //（toInt 对小数给默认值 0，与 fps 同一条门），0/负数/非数字按没报。
+        // 老 sidecar 无这两个键，留在 nullopt。
         const QString collectionId = collectionObject.value(kKeyCollectionId).toString();
         if (!collectionId.isEmpty())
             collection.id = collectionId;

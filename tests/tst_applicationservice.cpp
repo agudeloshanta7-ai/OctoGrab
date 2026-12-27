@@ -2159,6 +2159,7 @@ private slots:
     void rebuiltEntryCarriesItsCollection();
     void oldSidecarWithoutCollectionIdStillIndexes();
     void unreadableCollectionIdOrIndexDropsOnlyThatKey();
+    void fractionalCollectionIndexReadsAsUnreported();
     void unknownCollectionKindDropsOnlyThatField();
     void zeroFpsInSidecarReadsAsUnreported();
 
@@ -4187,6 +4188,25 @@ void TstApplicationService::unreadableCollectionIdOrIndexDropsOnlyThatKey()
 
     const QByteArray why = warnings.messages().join(QStringLiteral("; ")).toUtf8();
     QVERIFY2(warnings.messages().isEmpty(), why.constData());
+}
+
+// 小数序号按没报（与 fps 同一条门）：QJsonValue::toInt 对非整数给默认值 0（Qt 6.8 文档），
+// 手改 sidecar 写 2.9 读不懂只丢该键——钉住它，免得将来误以为会截断收下。
+void TstApplicationService::fractionalCollectionIndexReadsAsUnreported()
+{
+    MainSeam seam;
+    const auto ingested = seam.ingest(fullyReportedCandidate());
+    QVERIFY(ingested.has_value());
+
+    patchSidecar(ingested->libraryPath, [](QJsonObject &sidecar) {
+        QJsonObject collection = sidecar.value(QStringLiteral("collection")).toObject();
+        collection.insert(QStringLiteral("index"), 2.9);
+        sidecar.insert(QStringLiteral("collection"), collection);
+    });
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QCOMPARE(restarted.library().entries().size(), qsizetype{1});
+    QVERIFY(!restarted.library().entries().first().collection->index.has_value());
 }
 
 // 认不出的合集种类只丢那一个字段，整条照索引。
