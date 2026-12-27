@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -398,13 +399,42 @@ bool MediaLibrary::contains(const QString &platform, const QString &contentId) c
                                });
 }
 
+namespace {
+
+// 递归收集 sidecar（v0.6 票 01）。NoSymLinks 挡住文件与目录的真符号链接；
+// Windows junction 不被 Qt 认作符号链接（isSymLink 为 false），NoSymLinks 挡不住，
+// 要再按 isJunction 显式跳过——QDirIterator::Subdirectories 会跟进 junction，
+// 所以这里不用它，显式递归。名字过滤器照旧交给 QDir，大小写语义与平铺时代一致。
+void collectSidecars(const QDir &directory, QList<QFileInfo> &sidecars)
+{
+    sidecars.append(directory.entryInfoList({QStringLiteral("*.") + kSidecarSuffix},
+                                            QDir::Files | QDir::NoSymLinks));
+    const QFileInfoList subdirs =
+        directory.entryInfoList(QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+    for (const QFileInfo &subdir : subdirs) {
+        if (subdir.isJunction())
+            continue;
+        collectSidecars(QDir(subdir.absoluteFilePath()), sidecars);
+    }
+}
+
+} // namespace
+
 void MediaLibrary::rebuild()
 {
-    // QDir::Time 是「修改时间新的在前」，正好就是最近入库在前。按 sidecar 的时间排而不是
-    // 按媒体文件的时间：sidecar 是入库那一刻写下的新文件，媒体文件的时间会被移动、复制
-    // 与用户改动带偏。
-    const QFileInfoList sidecars = QDir(m_libraryDirectory).entryInfoList(
-        {QStringLiteral("*.") + kSidecarSuffix}, QDir::Files, QDir::Time);
+    // 递归扫描（v0.6 票 01）：子目录里的条目与平铺时代一样被发现。不跟随符号链接。
+    // 全局按 sidecar 修改时间排序，新的在前：sidecar 是入库那一刻写下的新文件，
+    // 媒体文件的时间会被移动、复制与用户改动带偏。
+    QList<QFileInfo> sidecars;
+    collectSidecars(QDir(m_libraryDirectory), sidecars);
+    // 同时间按文件名排，与平铺时代 QDir::Time 的次序一致（平铺库结果一字不变）。
+    std::sort(sidecars.begin(), sidecars.end(), [](const QFileInfo &a, const QFileInfo &b) {
+        const QDateTime timeA = a.lastModified();
+        const QDateTime timeB = b.lastModified();
+        if (timeA != timeB)
+            return timeA > timeB;
+        return a.fileName() < b.fileName();
+    });
 
     QList<MediaEntry> rebuilt;
     rebuilt.reserve(sidecars.size());

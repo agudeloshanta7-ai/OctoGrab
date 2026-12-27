@@ -13,6 +13,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -148,6 +149,25 @@ void plantFirstFrameJpeg(const QString &libraryPath)
     QVERIFY(jpeg.open(QIODevice::WriteOnly));
     jpeg.write("fake-jpeg-bytes");
     jpeg.close();
+}
+
+// v0.6 票 01：把一条已入库条目连同同主名附件整体搬进库的某个子目录，构造分层库。
+// sidecar 的 fileName 只存文件名，同主名约定与目录段无关——整组搬走约定不变。
+void moveEntrySet(const QString &libraryRoot, const MediaEntry &entry, const QString &relDir)
+{
+    const QDir target(QDir(libraryRoot).filePath(relDir));
+    QVERIFY(target.mkpath(QStringLiteral(".")));
+    const QFileInfo media(entry.libraryPath);
+    const QString stem = media.completeBaseName();
+    QStringList names{media.fileName(), stem + QStringLiteral(".json"),
+                      stem + QStringLiteral(".jpg")};
+    for (const QString &language : entry.subtitleLanguages)
+        names.append(stem + u'.' + language + QStringLiteral(".srt"));
+    for (const QString &name : names) {
+        const QString from = media.dir().filePath(name);
+        if (QFileInfo::exists(from))
+            QVERIFY(QFile::rename(from, target.filePath(name)));
+    }
 }
 
 // 入库条目的 sidecar。读不出来就是空对象。
@@ -2109,6 +2129,16 @@ private slots:
     void subtitleSelectionIntersectsPerEntryCandidates();
     void subtitleLanguagesSurviveARebuild();
     void removingAnEntryDeletesItsSubtitlesToo();
+
+    // v0.6 票 01：库目录递归重建与子目录兼容。
+    void rebuildRecursesIntoSubdirectories();
+    void rebuildSortsSubdirectoryEntriesGloballyBySidecarTime();
+    void rebuildDoesNotFollowDirectorySymlinks();
+    void rebuildDoesNotFollowFileSymlinks();
+    void removingASubdirectoryEntryDeletesAllCompanions();
+    void subdirectoryEntriesExportAndDedupeLikeFlatOnes();
+    void flatRebuildOrderMatchesTheOldTimeSort();
+    void subdirectorySidecarsKeepTheSkipRules();
 
     // 票 05：合集信息进 sidecar（「播放列表」「频道」两个分类 tab 的数据源）。
     void collectionInformationIsWrittenToTheSidecar();
@@ -6465,6 +6495,276 @@ void TstApplicationService::synchronousFailuresDrainInOrder()
         QCOMPARE(failures.at(i), batch.at(i).contentId);
     QTRY_COMPARE(results.size(), 1);
     QCOMPARE(results.first().first().value<QueueResult>(), (QueueResult{0, 256, 0}));
+}
+
+// ---- v0.6 票 01：库目录递归重建与子目录兼容 ----
+
+// 分层库：子目录里的条目必须与平铺时代一样被发现。两条入库条目连同同主名附件
+// 整体搬进两级与一级子目录，重启重建后条目齐全、路径指向子目录、封面与字幕
+// 照同主名约定发现。重建只读不写——搬进去的文件原样还在。
+void TstApplicationService::rebuildRecursesIntoSubdirectories()
+{
+    MainSeam seam;
+    seam.adapter.scriptSubtitles({QStringLiteral("en")});
+    const auto nested = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("nestedId")));
+    QVERIFY(nested.has_value());
+    const auto shallow = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("shallowId")));
+    QVERIFY(shallow.has_value());
+    plantFirstFrameJpeg(nested->libraryPath);
+
+    moveEntrySet(seam.libraryDir.path(), *nested, QStringLiteral("作者/合集"));
+    moveEntrySet(seam.libraryDir.path(), *shallow, QStringLiteral("平台"));
+
+    const QString nestedPath =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("作者/合集/")
+                                            + QFileInfo(nested->libraryPath).fileName());
+    const QString shallowPath =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("平台/")
+                                            + QFileInfo(shallow->libraryPath).fileName());
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    const auto &entries = restarted.library().entries();
+    QCOMPARE(entries.size(), qsizetype{2});
+
+    const auto nestedIt = std::ranges::find_if(entries, [](const MediaEntry &entry) {
+        return entry.contentId == QStringLiteral("nestedId");
+    });
+    QVERIFY(nestedIt != entries.end());
+    const MediaEntry nestedEntry = *nestedIt;
+    QCOMPARE(nestedEntry.libraryPath, nestedPath);
+    QCOMPARE(nestedEntry.localThumbnailPath, firstFramePathFor(nestedPath));
+    QCOMPARE(nestedEntry.subtitleLanguages, QStringList({QStringLiteral("en")}));
+    QVERIFY(QFileInfo::exists(
+        QFileInfo(nestedPath).dir().filePath(QFileInfo(nestedPath).completeBaseName()
+                                             + QStringLiteral(".en.srt"))));
+
+    const auto shallowIt = std::ranges::find_if(entries, [](const MediaEntry &entry) {
+        return entry.contentId == QStringLiteral("shallowId");
+    });
+    QVERIFY(shallowIt != entries.end());
+    const MediaEntry shallowEntry = *shallowIt;
+    QCOMPARE(shallowEntry.libraryPath, shallowPath);
+    QVERIFY(shallowEntry.localThumbnailPath.isEmpty());
+}
+
+// 排序全局生效：依据是 sidecar 修改时间，与条目在哪个目录无关。
+// 最新入库的埋在两级子目录里也要排最前，根目录的旧条目不能压住它。
+void TstApplicationService::rebuildSortsSubdirectoryEntriesGloballyBySidecarTime()
+{
+    MainSeam seam;
+    const auto root = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("rootId")));
+    const auto nested = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("nestedId")));
+    const auto shallow = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("shallowId")));
+    QVERIFY(root.has_value() && nested.has_value() && shallow.has_value());
+
+    const QString nestedPath =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("作者/合集/")
+                                            + QFileInfo(nested->libraryPath).fileName());
+    const QString shallowPath =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("平台/")
+                                            + QFileInfo(shallow->libraryPath).fileName());
+    moveEntrySet(seam.libraryDir.path(), *nested, QStringLiteral("作者/合集"));
+    moveEntrySet(seam.libraryDir.path(), *shallow, QStringLiteral("平台"));
+
+    // 三个 sidecar 拨成三个不同的修改时间：nested 最新、root 居中、shallow 最旧。
+    const auto setSidecarTime = [](const QString &mediaPath, const QDateTime &when) {
+        QFile sidecar(sidecarPathFor(mediaPath));
+        QVERIFY(sidecar.open(QIODevice::ReadWrite));
+        QVERIFY(sidecar.setFileTime(when, QFile::FileModificationTime));
+    };
+    const QDateTime now = QDateTime::currentDateTime();
+    setSidecarTime(nestedPath, now);
+    setSidecarTime(root->libraryPath, now.addDays(-1));
+    setSidecarTime(shallowPath, now.addDays(-2));
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QCOMPARE(restarted.library().entries().size(), qsizetype{3});
+    QCOMPARE(restarted.library().entries().at(0).contentId, QStringLiteral("nestedId"));
+    QCOMPARE(restarted.library().entries().at(1).contentId, QStringLiteral("rootId"));
+    QCOMPARE(restarted.library().entries().at(2).contentId, QStringLiteral("shallowId"));
+}
+
+// 符号链接不跟随：指向库外的目录 junction 不把外面的条目带进索引。
+// junction 不需要管理员权限就能造（mklink /J）；Qt 不认它为符号链接，
+// 重建靠 isJunction 显式跳过（见 collectSidecars）。
+void TstApplicationService::rebuildDoesNotFollowDirectorySymlinks()
+{
+    MainSeam seam;
+    const auto inside = seam.ingest(candidate());
+    QVERIFY(inside.has_value());
+
+    // 另一个合法库（里面有条目），用 junction 挂进本库。跟随时会多索引一条。
+    MainSeam outside;
+    const auto external = outside.ingest(candidate(kTitle, kAuthor, QStringLiteral("externalId")));
+    QVERIFY(external.has_value());
+
+    const QString junction = QDir(seam.libraryDir.path()).filePath(QStringLiteral("linked"));
+    QCOMPARE(QProcess::execute(QStringLiteral("cmd"),
+                               {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                                QDir::toNativeSeparators(junction),
+                                QDir::toNativeSeparators(outside.libraryDir.path())}),
+             0);
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QCOMPARE(restarted.library().entries().size(), qsizetype{1});
+    QCOMPARE(restarted.library().entries().first().contentId, kContentId);
+}
+
+// 文件符号链接同样不扫：指向库外合法 sidecar 的链接不进索引。媒体文件特意拷到
+// 链接旁边——若链接被当成真 sidecar 扫到，媒体存在就会索引出一条，断言才分得清。
+// Windows 造文件符号链接需要权限（或开发者模式），造不出就跳过本例。
+void TstApplicationService::rebuildDoesNotFollowFileSymlinks()
+{
+    MainSeam seam;
+    MainSeam outside;
+    const auto external = outside.ingest(candidate(kTitle, kAuthor, QStringLiteral("externalId")));
+    QVERIFY(external.has_value());
+
+    const QString mediaName = QFileInfo(external->libraryPath).fileName();
+    QVERIFY(QFile::copy(external->libraryPath,
+                        QDir(seam.libraryDir.path()).filePath(mediaName)));
+    const QString link = QDir(seam.libraryDir.path()).filePath(QStringLiteral("linked.json"));
+    if (!QFile::link(sidecarPathFor(external->libraryPath), link))
+        QSKIP("造文件符号链接需要权限，本机造不出该场景");
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QVERIFY(restarted.library().entries().isEmpty());
+}
+
+// 子目录条目的删除联动与平铺时代一致：媒体 + sidecar + 首帧图 + 外挂字幕一起删。
+// 索引里是重启重建出来的子目录路径，删除按它走；子目录本身留着（删除只动文件）。
+void TstApplicationService::removingASubdirectoryEntryDeletesAllCompanions()
+{
+    MainSeam seam;
+    seam.adapter.scriptSubtitles({QStringLiteral("en")});
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    plantFirstFrameJpeg(ingested->libraryPath);
+    moveEntrySet(seam.libraryDir.path(), *ingested, QStringLiteral("作者/合集"));
+
+    const QString newPath =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("作者/合集/")
+                                            + QFileInfo(ingested->libraryPath).fileName());
+    const QString subtitlePath =
+        QFileInfo(newPath).dir().filePath(QFileInfo(newPath).completeBaseName()
+                                          + QStringLiteral(".en.srt"));
+
+    ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QCOMPARE(restarted.library().entries().size(), qsizetype{1});
+    QCOMPARE(restarted.library().entries().first().libraryPath, newPath);
+
+    QVERIFY(restarted.removeFromLibrary(newPath));
+    QVERIFY(!QFileInfo::exists(newPath));
+    QVERIFY(!QFileInfo::exists(sidecarPathFor(newPath)));
+    QVERIFY(!QFileInfo::exists(firstFramePathFor(newPath)));
+    QVERIFY(!QFileInfo::exists(subtitlePath));
+    QVERIFY(restarted.library().entries().isEmpty());
+    QVERIFY(QDir(QFileInfo(newPath).absolutePath()).exists());
+
+    // 删掉的东西不能被重建带回来。
+    const ApplicationService again{MediaLibrary{seam.libraryDir.path()}};
+    QVERIFY(again.library().entries().isEmpty());
+}
+
+// 导出清单与去重键不认识目录段：子目录条目照导（fileName 只取文件名、绝对路径不进
+// 产物），contains 照命中——「已处理」标记与微信跳入库两条消费链不因分目录断掉。
+void TstApplicationService::subdirectoryEntriesExportAndDedupeLikeFlatOnes()
+{
+    MainSeam seam;
+    const auto ingested = seam.ingest(candidate());
+    QVERIFY(ingested.has_value());
+    moveEntrySet(seam.libraryDir.path(), *ingested, QStringLiteral("子目录"));
+
+    ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QVERIFY(restarted.library().contains(kPlatform, kContentId));
+    QVERIFY(!restarted.library().contains(kPlatform, QStringLiteral("notInLibrary")));
+
+    const QJsonArray exported = restarted.library().exportedEntries();
+    QCOMPARE(exported.size(), qsizetype{1});
+    const QJsonObject shape = exported.first().toObject();
+    const QString mediaName = QFileInfo(ingested->libraryPath).fileName();
+    QCOMPARE(shape.value(QStringLiteral("fileName")).toString(), mediaName);
+    QCOMPARE(shape.value(QStringLiteral("contentId")).toString(), kContentId);
+    QCOMPARE(shape.value(QStringLiteral("platform")).toString(), kPlatform);
+    QVERIFY(!shape.value(QStringLiteral("fileName")).toString().contains(u'/'));
+}
+
+// 平铺库结果一字不变：修改时间全同时，次序与旧 QDir::Time 扫描一致（含仅大小写
+// 不同的名字打平）。期望次序取 QDir 的公开行为，不手抄排序逻辑。
+void TstApplicationService::flatRebuildOrderMatchesTheOldTimeSort()
+{
+    MainSeam seam;
+    const QStringList ids{QStringLiteral("alpha"), QStringLiteral("Beta"),
+                          QStringLiteral("beta"), QStringLiteral("gamma")};
+    for (const QString &id : ids) {
+        const auto ingested = seam.ingest(candidate(kTitle, kAuthor, id));
+        QVERIFY(ingested.has_value());
+    }
+
+    // 全部 sidecar 拨到同一修改时间，逼出打平分支。
+    const QDateTime sameTime = QDateTime::currentDateTime().addDays(-1);
+    const QFileInfoList sidecars =
+        QDir(seam.libraryDir.path()).entryInfoList({QStringLiteral("*.json")}, QDir::Files);
+    QCOMPARE(sidecars.size(), qsizetype{4});
+    for (const QFileInfo &info : sidecars) {
+        QFile file(info.absoluteFilePath());
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(sameTime, QFile::FileModificationTime));
+    }
+
+    const QFileInfoList expected = QDir(seam.libraryDir.path()).entryInfoList(
+        {QStringLiteral("*.json")}, QDir::Files, QDir::Time);
+    QStringList expectedNames;
+    for (const QFileInfo &info : expected)
+        expectedNames.append(info.fileName());
+
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    QStringList actualNames;
+    for (const MediaEntry &entry : restarted.library().entries())
+        actualNames.append(QFileInfo(sidecarPathFor(entry.libraryPath)).fileName());
+    QCOMPARE(actualNames, expectedNames);
+}
+
+// 三种「不索引」待遇在子目录里不变：没有 sidecar、sidecar 读不懂、媒体文件不在——
+// 都不报错、不猜测，重建只读不写，坏 sidecar 与孤儿媒体原样留着。
+void TstApplicationService::subdirectorySidecarsKeepTheSkipRules()
+{
+    MainSeam seam;
+    const auto good = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("goodId")));
+    const auto broken = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("brokenId")));
+    const auto gone = seam.ingest(candidate(kTitle, kAuthor, QStringLiteral("goneId")));
+    QVERIFY(good.has_value() && broken.has_value() && gone.has_value());
+    moveEntrySet(seam.libraryDir.path(), *good, QStringLiteral("好"));
+    moveEntrySet(seam.libraryDir.path(), *broken, QStringLiteral("坏"));
+    moveEntrySet(seam.libraryDir.path(), *gone, QStringLiteral("丢"));
+
+    const QString brokenPath = QDir(seam.libraryDir.path()).filePath(
+        QStringLiteral("坏/") + QFileInfo(broken->libraryPath).fileName());
+    QFile brokenSidecar(sidecarPathFor(brokenPath));
+    QVERIFY(brokenSidecar.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    brokenSidecar.write("not json at all");
+    brokenSidecar.close();
+
+    const QString gonePath = QDir(seam.libraryDir.path()).filePath(
+        QStringLiteral("丢/") + QFileInfo(gone->libraryPath).fileName());
+    QVERIFY(QFile::remove(gonePath));
+
+    const QString stray =
+        QDir(seam.libraryDir.path()).filePath(QStringLiteral("好/自己拷进来的.mp4"));
+    QFile strayFile(stray);
+    QVERIFY(strayFile.open(QIODevice::WriteOnly));
+    strayFile.write("stray");
+    strayFile.close();
+
+    WarningCollector warnings;
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    const QByteArray why = warnings.messages().join(QStringLiteral("; ")).toUtf8();
+    QVERIFY2(warnings.messages().isEmpty(), why.constData());
+    QCOMPARE(restarted.library().entries().size(), qsizetype{1});
+    QCOMPARE(restarted.library().entries().first().contentId, QStringLiteral("goodId"));
+    QVERIFY(QFileInfo::exists(sidecarPathFor(brokenPath)));
+    QVERIFY(QFileInfo::exists(stray));
+    QVERIFY(QFileInfo::exists(sidecarPathFor(gonePath)));
 }
 
 QTEST_GUILESS_MAIN(TstApplicationService)

@@ -77,7 +77,8 @@ public:
     // 换库目录。只改指向、清空索引：文件一个都不动，新目录里有什么要靠 rebuild() 去读。
     void setDirectory(const QString &libraryDirectory);
 
-    // 扫描库目录、读同主名 sidecar，重建内存索引（启动时由服务层调用）。
+    // 递归扫描库目录（不跟随符号链接）、读同主名 sidecar，重建内存索引（启动时由服务层调用）。
+    // 全局按 sidecar 修改时间排序，最近入库在前。
     // 没有 sidecar 的文件不进索引；sidecar 读不懂、或它指的媒体文件已经不在了，同样不进索引。
     // 三种情况都不报错、不猜测，库目录里的文件一律原样不动——重建只读不写。
     void rebuild();
