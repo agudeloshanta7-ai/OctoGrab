@@ -2032,13 +2032,177 @@ TestCase {
         }
     }
 
+    // v0.6 票 05：归档设置卡两态——默认（不分目录 + 默认预设）与自定义（按作者 + 作者前置）。
+    // 真卡住 app 层（SettingsWindow.qml，依赖 AppSession），进不了只链 UI 模块的样张；
+    // 用基础组件拼同款，整体组合由真窗口验收兜（票 08 连接卡同款先例）。
+    component ArchiveCard: Card {
+        property string presetLabel: "默认（平台 + 作者 + 标题）"
+        property string pattern: "[{platform}] {author} - {title} [{id}]"
+        property string ruleLabel: "不分目录"
+        property string fullPreview: "[youtube] Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ]"
+        property string sparsePreview: "[youtube] Sample Video [abc123]"
+
+        width: 560
+        implicitHeight: archiveBody.implicitHeight + padding * 2
+
+        ColumnLayout {
+            id: archiveBody
+
+            anchors.fill: parent
+            spacing: Theme.space2
+
+            Text {
+                text: "命名模板"
+                color: Theme.fgDefault
+                font.pixelSize: Theme.fontSizeSection
+                font.weight: Theme.fontWeightSemibold
+                font.contextFontMerging: true
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightSection
+            }
+            StripLabel {
+                Layout.fillWidth: true
+                text: "占位符：{title} 标题 · {author} 作者 · {platform} 平台 · {id} 内容ID · "
+                      + "{date} 上传日期 · {resolution} 分辨率 · {collection} 合集 · {index} 合集内序号。"
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                spacing: Theme.space2
+                Text {
+                    text: "预设"
+                    color: Theme.fgDefault
+                    font.pixelSize: Theme.fontSizeBody
+                    font.contextFontMerging: true
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: Theme.lineHeightBody
+                }
+                ComboBox { model: [presetLabel, "自定义"]; currentIndex: 0 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space2
+                Text {
+                    text: "模板"
+                    color: Theme.fgDefault
+                    font.pixelSize: Theme.fontSizeBody
+                    font.contextFontMerging: true
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: Theme.lineHeightBody
+                }
+                TextField {
+                    Layout.fillWidth: true
+                    text: pattern
+                    font.family: Theme.fontFamilyMono
+                    font.pixelSize: Theme.fontSizeMeta
+                }
+            }
+            Text {
+                text: "分目录"
+                color: Theme.fgDefault
+                font.pixelSize: Theme.fontSizeSection
+                font.weight: Theme.fontWeightSemibold
+                font.contextFontMerging: true
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightSection
+                Layout.topMargin: Theme.space3
+            }
+            RowLayout {
+                spacing: Theme.space2
+                Text {
+                    text: "规则"
+                    color: Theme.fgDefault
+                    font.pixelSize: Theme.fontSizeBody
+                    font.contextFontMerging: true
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: Theme.lineHeightBody
+                }
+                ComboBox { model: [ruleLabel]; currentIndex: 0 }
+            }
+            Text {
+                text: "样例预览"
+                color: Theme.fgDefault
+                font.pixelSize: Theme.fontSizeSection
+                font.weight: Theme.fontWeightSemibold
+                font.contextFontMerging: true
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightSection
+                Layout.topMargin: Theme.space3
+            }
+            StripLabel {
+                Layout.fillWidth: true
+                text: "相对库根：D:\\Videos\\OctoGrab"
+                wrapMode: Text.Wrap
+            }
+            StripLabel { text: "字段齐全" }
+            Text {
+                Layout.fillWidth: true
+                text: fullPreview
+                color: Theme.fgDefault
+                font.family: Theme.fontFamilyMono
+                font.pixelSize: Theme.fontSizeMeta
+                font.contextFontMerging: true
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightMeta
+                wrapMode: Text.WrapAnywhere
+            }
+            StripLabel { text: "缺值" }
+            Text {
+                Layout.fillWidth: true
+                text: sparsePreview
+                color: Theme.fgDefault
+                font.family: Theme.fontFamilyMono
+                font.pixelSize: Theme.fontSizeMeta
+                font.contextFontMerging: true
+                lineHeightMode: Text.FixedHeight
+                lineHeight: Theme.lineHeightMeta
+                wrapMode: Text.WrapAnywhere
+            }
+        }
+    }
+
+    Column {
+        id: v06ticket05Demos
+        x: -7400
+        y: 60
+        spacing: Theme.space3
+
+        Strip {
+            id: ticket05ArchiveDefaultStrip
+            width: ticket05ArchiveDefaultCard.width + Theme.space4 * 2
+            height: ticket05ArchiveDefaultCard.implicitHeight + Theme.space3 * 2
+
+            ArchiveCard {
+                id: ticket05ArchiveDefaultCard
+                x: Theme.space4
+                y: Theme.space3
+            }
+        }
+
+        Strip {
+            id: ticket05ArchiveCustomStrip
+            width: ticket05ArchiveCustomCard.width + Theme.space4 * 2
+            height: ticket05ArchiveCustomCard.implicitHeight + Theme.space3 * 2
+
+            ArchiveCard {
+                id: ticket05ArchiveCustomCard
+                x: Theme.space4
+                y: Theme.space3
+                presetLabel: "作者前置"
+                pattern: "{author} - {title} [{id}]"
+                ruleLabel: "按作者"
+                fullPreview: "Rick Astley\\Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ]"
+                sparsePreview: "Sample Video [abc123]"
+            }
+        }
+    }
+
     Column {
         id: ticket02Demos
         x: -5000
         y: 60
         spacing: Theme.space3
 
-        // 设置窗外壳（v0.2 票 02）：左栏六类导航（v0.3 票 08 起）+ 右 pane 顶行。真窗住 app 层
+        // 设置窗外壳（v0.2 票 02）：左栏七类导航（v0.6 票 05 起）+ 右 pane 顶行。真窗住 app 层
         //（SettingsWindow.qml，依赖 AppSession），进不了只链 UI 模块的样张；外壳用基础组件
         // 拼，整体组合由真窗口验收兜（票 01 同款先例）。
         Rectangle {
@@ -2077,6 +2241,7 @@ TestCase {
                         spacing: Theme.space1
 
                         NavItem { Layout.fillWidth: true; text: "常规"; checked: true }
+                        NavItem { Layout.fillWidth: true; text: "归档" }
                         NavItem { Layout.fillWidth: true; text: "连接" }
                         NavItem { Layout.fillWidth: true; text: "yt-dlp" }
                         NavItem { Layout.fillWidth: true; text: "抖音" }
@@ -2278,7 +2443,7 @@ TestCase {
             // 2026-12-13 定案：工具条三颗统一宽（短值吃统一宽、箭头钉盒内右缘）。
             grabItem(toolbarWidthDemos, "toolbar-uniform-width-" + schemes[s].name + ".png")
 
-            // v0.2 票 02：设置窗外壳（左栏六类导航 + 右 pane 顶行）。
+            // v0.2 票 02：设置窗外壳（左栏七类导航 + 右 pane 顶行）。
             grabItem(ticket02Demos, "ticket02-settings-window-" + schemes[s].name + ".png")
 
             // v0.3 票 01：帧率列与播放叠层三行混排。
@@ -2318,6 +2483,10 @@ TestCase {
             grabItem(ticket08ConfiguredStrip, "v03ticket08-connection-configured-" + schemes[s].name + ".png")
             grabItem(ticket08UnconfiguredStrip, "v03ticket08-connection-unconfigured-" + schemes[s].name + ".png")
 
+            // v0.6 票 05：归档设置卡两态（默认平铺 / 按作者 + 作者前置）。
+            grabItem(ticket05ArchiveDefaultStrip, "v06ticket05-archive-default-" + schemes[s].name + ".png")
+            grabItem(ticket05ArchiveCustomStrip, "v06ticket05-archive-custom-" + schemes[s].name + ".png")
+
             // v0.3 票 09：行内暂停/恢复/取消三形整列 + 灰掉原因 tooltip 整窗
             //（弹层挂在钮上，样张临时挪上屏才抓得到，抓完挪回离屏区）。
             grabItem(v03ticket09Demos, "v03ticket09-pause-rows-" + schemes[s].name + ".png")
@@ -2351,7 +2520,7 @@ TestCase {
         Qt.styleHints.colorScheme = Qt.ColorScheme.Unknown
 
         // 每张图都必须真存盘：存盘失败会让样张变成"跑过但什么都没留下"的假绿。
-        var expected = 72  // 每主题三十六张：combobox 弹出层、菜单弹出层、整页、
+        var expected = 76  // 每主题三十八张：combobox 弹出层、菜单弹出层、整页、
                            // 票 03 控件列、票 03 对话框、票 04 控件列、票 05 批量列、
                            // 票 06 档位列、票 06 类型弹出层、票 06 档位弹出层、票 07 状态卡、
                            // 票 08 芯片与状态卡列、票 08 确认对话框、票 19 路径列、票 19 提示弹出层、
@@ -2361,7 +2530,7 @@ TestCase {
                            // v0.3 票 03 Smart Mode 开关三态、v0.3 票 04 增强档位列与撑宽弹层、
                            // v0.3 票 05 字幕下拉两形与多选弹层、v0.3 票 06 音频格式两态与单级菜单、
                            // v0.3 票 08 连接卡两态、v0.3 票 09 暂停三形与灰掉原因 tooltip、
-                           // 2026-12-13 工具条三颗统一宽
+                           // 2026-12-13 工具条三颗统一宽、v0.6 票 05 归档设置卡两态
         for (var e = 0; e < matrix.length; ++e)
             expected += matrix[e].cells.length * 2
         compare(savedCount, expected)

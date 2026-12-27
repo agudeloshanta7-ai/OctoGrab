@@ -84,6 +84,13 @@ private slots:
     void yearSegmentMissingFallsBackToEmpty();
     void tighterBaseNameBudgetCutsTitleFirst();
     void baseNameBudgetNeverExceeds150();
+    void archivePreviewDefaultFlatShowsBothSamples();
+    void archivePreviewAuthorRuleFallsBackForSparse();
+    void archivePreviewDatePresetOmitsMissingDate();
+    void archivePreviewYearRuleFallsBackForSparse();
+    void archivePreviewCollectionRuleAndPreset();
+    void archivePreviewPlatformRuleSegmentsBoth();
+    void archivePreviewInvalidTemplateYieldsEmpty();
 };
 
 // 默认预设必须与现行 libraryBaseName 逐字节一致（升级零感知）。期望值取自既有
@@ -416,6 +423,80 @@ void TstNamingTemplate::baseNameBudgetNeverExceeds150()
     scripted.contentId = QString(100, u'x');
     QCOMPARE(renderNamingPattern(scripted, QStringLiteral("{title} [{id}]"), 0, 500).size(),
              qsizetype{150});
+}
+
+// 归档设置页样例预览（v0.6 票 05）：默认模板 + 不分目录，两组固定样例渲染成相对库根
+// 路径。齐全样例 = 现行命名（与 defaultPatternReproducesTheLegacyName 同一真相源）；
+// 缺值样例缺作者，" - " 整段省略。期望是独立钉死的字面量，不复算引擎逻辑。
+void TstNamingTemplate::archivePreviewDefaultFlatShowsBothSamples()
+{
+    const QStringList paths = archivePreviewPaths(defaultNamingPattern(), DirectoryRule::None);
+    QCOMPARE(paths.size(), qsizetype{2});
+    QCOMPARE(paths.at(0),
+             QStringLiteral("[youtube] Rick Astley - Never Gonna Give You Up [dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("[youtube] Sample Video [abc123]"));
+}
+
+// 按作者分目录：齐全样例落「作者段\主名」（Windows native 分隔符）；缺值样例无作者，
+// 目录段回落库根，只剩主名——不造「未知」目录。
+void TstNamingTemplate::archivePreviewAuthorRuleFallsBackForSparse()
+{
+    const QStringList paths = archivePreviewPaths(defaultNamingPattern(), DirectoryRule::Author);
+    QCOMPARE(paths.at(0),
+             QStringLiteral("Rick Astley\\[youtube] Rick Astley - Never Gonna Give You Up "
+                            "[dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("[youtube] Sample Video [abc123]"));
+}
+
+// 日期前置预设：齐全样例带 ISO 日期；缺值样例无日期，整段连同分隔符省略。
+void TstNamingTemplate::archivePreviewDatePresetOmitsMissingDate()
+{
+    const QStringList paths =
+        archivePreviewPaths(QStringLiteral("{date} {title} [{id}]"), DirectoryRule::None);
+    QCOMPARE(paths.at(0),
+             QStringLiteral("2009-10-25 Never Gonna Give You Up [dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("Sample Video [abc123]"));
+}
+
+// 按年份分目录：齐全样例落「2009\主名」；缺值样例无上传日期，回落库根。
+void TstNamingTemplate::archivePreviewYearRuleFallsBackForSparse()
+{
+    const QStringList paths = archivePreviewPaths(defaultNamingPattern(), DirectoryRule::Year);
+    QCOMPARE(paths.at(0),
+             QStringLiteral("2009\\[youtube] Rick Astley - Never Gonna Give You Up "
+                            "[dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("[youtube] Sample Video [abc123]"));
+}
+
+// 合集序号预设 + 按合集分目录：齐全样例目录段与主名都取合集；缺值样例无合集无序号，
+// 主名整段省略、目录段回落库根。
+void TstNamingTemplate::archivePreviewCollectionRuleAndPreset()
+{
+    const QStringList paths = archivePreviewPaths(
+        QStringLiteral("{collection} {index} - {title} [{id}]"), DirectoryRule::Collection);
+    QCOMPARE(paths.at(0),
+             QStringLiteral("My Playlist\\My Playlist 3 - Never Gonna Give You Up "
+                            "[dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("Sample Video [abc123]"));
+}
+
+// 按平台分目录：两组样例都有平台，目录段都是 youtube。
+void TstNamingTemplate::archivePreviewPlatformRuleSegmentsBoth()
+{
+    const QStringList paths = archivePreviewPaths(defaultNamingPattern(), DirectoryRule::Platform);
+    QCOMPARE(paths.at(0),
+             QStringLiteral("youtube\\[youtube] Rick Astley - Never Gonna Give You Up "
+                            "[dQw4w9WgXcQ]"));
+    QCOMPARE(paths.at(1), QStringLiteral("youtube\\[youtube] Sample Video [abc123]"));
+}
+
+// 非法模板：主名为空，两条预览都空串（设置页只预览已生效的合法模板，此分支兜底）。
+void TstNamingTemplate::archivePreviewInvalidTemplateYieldsEmpty()
+{
+    const QStringList paths =
+        archivePreviewPaths(QStringLiteral("{bogus}"), DirectoryRule::Author);
+    QCOMPARE(paths.at(0), QString());
+    QCOMPARE(paths.at(1), QString());
 }
 
 QTEST_GUILESS_MAIN(TstNamingTemplate)

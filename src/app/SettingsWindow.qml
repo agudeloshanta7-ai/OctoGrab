@@ -7,7 +7,7 @@ import OctoGrab.UI
 
 // 设置窗（v0.2 票 02，ui.md 屏幕骨架 6 反转）：设置的唯一住所。主窗推入式设置页随本票退役。
 // 非模态、原生标题栏、任务栏独立一条、关即藏、开时居中于主窗——照解析窗（票 18，ADR-0011）
-// 同一包语义。左栏六类（v0.3 票 08 起）：常规 + 连接 + 每后端一类；右 pane 顶行是分类大标题
+// 同一包语义。左栏七类（v0.6 票 05 起）：常规 + 归档 + 连接 + 每后端一类；右 pane 顶行是分类大标题
 // 与跨分类常驻的「检查后端更新」，顶行下方是 settingsNotice 细行（跨分类可见，非空才出现）。
 //
 // 分类页常驻、visible 切换，不用 Loader：yt-dlp 覆盖框与 dtk 地址/key 走「初值取一次、
@@ -253,7 +253,7 @@ Window {
         anchors.fill: parent
         spacing: 0
 
-        // ---- 左栏：五类导航 ----
+        // ---- 左栏：七类导航 ----
         // 分层靠 canvas.subtle 底与右缘 1px border.default（照工具条做法），不出阴影。
         // 固定宽不随窗口拉伸：导航是扫读入口，不是内容区。
         Rectangle {
@@ -344,7 +344,7 @@ Window {
                 wrapMode: Text.Wrap
             }
 
-            // ---- 六类页：常驻、visible 切换，各类独立滚动 ----
+            // ---- 七类页：常驻、visible 切换，各类独立滚动 ----
             Item {
                 id: categoryPane
 
@@ -484,6 +484,15 @@ Window {
                             text: qsTr("库目录是媒体库唯一的事实来源：条目按统一命名存放在这里，"
                                        + "旁边一个同主名的元数据文件。换目录不搬已有文件，重启后按新目录重建索引。")
                         }
+
+                        // 指向归档分类的提示行（v0.6 票 05）：点「归档」深链过去。
+                        HintText {
+                            textFormat: Text.RichText
+                            linkColor: Theme.accentFg
+                            text: qsTr("命名模板与分目录规则在<a href='archive'>归档</a>分类设置，"
+                                       + "换模板只影响新下载。")
+                            onLinkActivated: settingsWindow.session.showSettingsCategory("archive")
+                        }
                     }
 
                     // ---- 路由默认表 ----
@@ -584,9 +593,159 @@ Window {
                     }
                 }
 
-                // ---- 连接（v0.3 票 08）：一张连接卡（代理节 + 并发 + 限速），无状态卡 ----
+                // ---- 归档（v0.6 票 05）：命名模板 + 分目录规则 + 实时样例预览 ----
                 CategoryPage {
                     pageIndex: 1
+                    paneWidth: categoryPane.width
+
+                    // ---- 命名模板 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        SectionTitle {
+                            text: qsTr("命名模板")
+                        }
+
+                        HintText {
+                            text: qsTr("占位符：{title} 标题 · {author} 作者 · {platform} 平台 · "
+                                       + "{id} 内容ID · {date} 上传日期 · {resolution} 分辨率 · "
+                                       + "{collection} 合集 · {index} 合集内序号。"
+                                       + "缺值的占位符整段省略，不显示「未知」。")
+                        }
+
+                        RowLayout {
+                            spacing: Theme.space2
+
+                            FieldLabel {
+                                text: qsTr("预设")
+                            }
+
+                            ComboBox {
+                                model: settingsWindow.session.namingPresetLabels
+                                // 活绑定：自定义提交后模板不匹配任何预设时，盒面跟着落到「自定义」。
+                                currentIndex: settingsWindow.session.namingPresetIndex
+                                onActivated: {
+                                    settingsWindow.session.setNamingPresetIndex(currentIndex)
+                                    // 选预设把对应模板串写回编辑框，可继续改（票 05）。
+                                    namingPatternField.text = settingsWindow.session.namingPattern
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.space2
+
+                            FieldLabel {
+                                text: qsTr("模板")
+                            }
+
+                            TextField {
+                                id: namingPatternField
+
+                                Layout.fillWidth: true
+                                font.family: Theme.fontFamilyMono
+                                font.pixelSize: Theme.fontSizeMeta
+                                // 初值取一次、editingFinished 提交（照代理字段先例）；选预设时由上面写回。
+                                // A 案：非法模板红字不生效不持久化，保留上次合法值。
+                                Component.onCompleted: text = settingsWindow.session.namingPattern
+                                onEditingFinished: settingsWindow.session.commitNamingPattern(text)
+                            }
+                        }
+
+                        HintText {
+                            visible: settingsWindow.session.namingPatternError.length > 0
+                            text: settingsWindow.session.namingPatternError
+                            color: Theme.severeFg
+                        }
+                    }
+
+                    // ---- 分目录 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        SectionTitle {
+                            text: qsTr("分目录")
+                        }
+
+                        RowLayout {
+                            spacing: Theme.space2
+
+                            FieldLabel {
+                                text: qsTr("规则")
+                            }
+
+                            ComboBox {
+                                model: settingsWindow.session.directoryRuleLabels
+                                currentIndex: settingsWindow.session.directoryRuleIndex
+                                onActivated: settingsWindow.session.setDirectoryRuleIndex(currentIndex)
+                            }
+                        }
+
+                        HintText {
+                            text: qsTr("在库根下按规则建一层子目录。缺值的目录段回落库根，不造「未知」目录。")
+                        }
+                    }
+
+                    // ---- 样例预览 ----
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space2
+
+                        SectionTitle {
+                            text: qsTr("样例预览")
+                        }
+
+                        HintText {
+                            text: qsTr("相对库根：%1").arg(settingsWindow.session.libraryDirectory)
+                        }
+
+                        // 两组固定样例（齐全 / 缺值），路径经核心同一引擎产出，随模板与规则即时刷新。
+                        Repeater {
+                            model: settingsWindow.session.archivePreviews
+
+                            delegate: ColumnLayout {
+                                required property var modelData
+
+                                Layout.fillWidth: true
+                                spacing: Theme.space1
+
+                                Text {
+                                    text: modelData.label
+                                    color: Theme.fgMuted
+                                    font.pixelSize: Theme.fontSizeMeta
+                                    font.weight: Theme.fontWeightRegular
+                                    font.contextFontMerging: true
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: Theme.lineHeightMeta
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.path
+                                    color: Theme.fgDefault
+                                    font.family: Theme.fontFamilyMono
+                                    font.pixelSize: Theme.fontSizeMeta
+                                    font.contextFontMerging: true
+                                    lineHeightMode: Text.FixedHeight
+                                    lineHeight: Theme.lineHeightMeta
+                                    wrapMode: Text.WrapAnywhere
+                                }
+                            }
+                        }
+
+                        HintText {
+                            text: qsTr("扩展名入库时才定，预览到主名止。换模板或规则只影响新下载，"
+                                       + "已有文件与已排队任务的落点不动。")
+                        }
+                    }
+                }
+
+                // ---- 连接（v0.3 票 08）：一张连接卡（代理节 + 并发 + 限速），无状态卡 ----
+                CategoryPage {
+                    pageIndex: 2
                     paneWidth: categoryPane.width
 
                     Card {
@@ -793,7 +952,7 @@ Window {
 
                 // ---- yt-dlp：供给说明 + 状态卡 + 路径覆盖 ----
                 CategoryPage {
-                    pageIndex: 2
+                    pageIndex: 3
                     paneWidth: categoryPane.width
 
                     HintText {
@@ -911,7 +1070,7 @@ Window {
                 CategoryPage {
                     id: douyinPage
 
-                    pageIndex: 3
+                    pageIndex: 4
                     paneWidth: categoryPane.width
 
                     HintText {
@@ -925,7 +1084,7 @@ Window {
                 CategoryPage {
                     id: wechatPage
 
-                    pageIndex: 4
+                    pageIndex: 5
                     paneWidth: categoryPane.width
 
                     HintText {
@@ -939,7 +1098,7 @@ Window {
                 CategoryPage {
                     id: dtkPage
 
-                    pageIndex: 5
+                    pageIndex: 6
                     paneWidth: categoryPane.width
 
                     HintText {

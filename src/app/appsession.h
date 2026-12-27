@@ -188,6 +188,25 @@ class AppSession : public QObject
     Q_PROPERTY(QString limitRate READ limitRate NOTIFY limitRateChanged)
     Q_PROPERTY(QString limitRateError READ limitRateError NOTIFY limitRateChanged)
 
+    // ---- 归档（v0.6 票 05，设置窗「归档」类）----
+    //
+    // 命名模板（预设 + 自定义占位符）与分目录规则（单选），编辑时实时预览两组固定样例的
+    // 完整相对路径。模板与规则在入库时按当前设置生效，只影响新下载；已 prepareIngest 落盘
+    // destinationHash 的任务按原落点恢复（ADR-0017/0018）。这一组属性共用一个通知：它们在
+    // 提交边界上一起变（照 proxyChanged 先例）。预览经核心 archivePreviewPaths 产出，与入库
+    // 落点同一引擎，不另写一套。
+    // 预设下拉末项是「自定义」：当前模板不匹配任何预设时落在它上面。
+    Q_PROPERTY(QStringList namingPresetLabels READ namingPresetLabels CONSTANT)
+    Q_PROPERTY(int namingPresetIndex READ namingPresetIndex NOTIFY archiveChanged)
+    // 已生效的模板串（编辑框初值取一次；选预设时由界面写回编辑框）。
+    Q_PROPERTY(QString namingPattern READ namingPattern NOTIFY archiveChanged)
+    // 非法模板的红字细行（A 案：不生效不持久化、保留上次合法值）。空串 = 无错。
+    Q_PROPERTY(QString namingPatternError READ namingPatternError NOTIFY archiveChanged)
+    Q_PROPERTY(QStringList directoryRuleLabels READ directoryRuleLabels CONSTANT)
+    Q_PROPERTY(int directoryRuleIndex READ directoryRuleIndex NOTIFY archiveChanged)
+    // 两组样例预览 [{label, path}]：齐全 / 缺值，path 相对库根（native 分隔符）。
+    Q_PROPERTY(QVariantList archivePreviews READ archivePreviews NOTIFY archiveChanged)
+
     // ---- 解析窗（票 18，ADR-0011）----
     //
     // 窗口的显隐、芯片三档与置前都在这一层接线（照票 16 G1 的分工：服务层持有事实，
@@ -345,6 +364,14 @@ public:
     QString limitRate() const;
     QString limitRateError() const;
 
+    QStringList namingPresetLabels() const;
+    int namingPresetIndex() const;
+    QString namingPattern() const;
+    QString namingPatternError() const;
+    QStringList directoryRuleLabels() const;
+    int directoryRuleIndex() const;
+    QVariantList archivePreviews() const;
+
     bool resolveWindowVisible() const;
     QString resolveWindowTitle() const;
     QString resolveFailureReason() const;
@@ -492,6 +519,15 @@ public:
     // 限速提交：空 = 不限速；纯数字或 K/M 后缀（大小写不敏感、允许小数）规范化后存；
     // 非法返回 false + limitRateError 红字，不生效不持久化。
     Q_INVOKABLE bool commitLimitRate(const QString &text);
+    // ---- 归档类的动作（v0.6 票 05）----
+    // 选预设：把对应模板串提交生效（编辑框由界面写回）。末项「自定义」是状态不是预设，
+    // 递上来不动模板。
+    Q_INVOKABLE void setNamingPresetIndex(int index);
+    // 自定义模板提交（A 案）：复用票 03 校验，非法返回 false + namingPatternError 红字，
+    // 不生效不持久化、保留上次合法值；合法即存并清错，经 syncModels 刷新任务详情预计路径。
+    Q_INVOKABLE bool commitNamingPattern(const QString &text);
+    // 分目录规则单选：下标映射 directoryRules()，即时生效并持久化（存名字不存下标）。
+    Q_INVOKABLE void setDirectoryRuleIndex(int index);
     // fromSettingsWindow 只决定「文件没跟着搬」那句提示说给哪个面：设置窗改的留在设置窗，
     // 工具条 / 解析窗改的走主窗 notice——改目录时用户站在哪个面，话就说给哪个面。
     Q_INVOKABLE void setLibraryDirectory(const QString &path, bool fromSettingsWindow);
@@ -553,6 +589,8 @@ signals:
     void proxyChanged();
     void maxConcurrentChanged();
     void limitRateChanged();
+    // 归档那一组属性共用的通知（提交边界上一起变，理由见属性声明处）。
+    void archiveChanged();
     // 解析窗那一组属性（显隐 / 标题 / 芯片 / 失败原因）共用的通知，理由见属性声明处。
     void resolveWindowChanged();
     // 把解析窗置前（raise + requestActivate）。显隐由 resolveWindowVisible 驱动，
@@ -730,6 +768,11 @@ private:
     QString m_limitRate;
     QString m_limitRateError;
     ProxyProbe m_proxyProbe;
+
+    // ---- 归档（v0.6 票 05）----
+    // 非法模板红字（A 案：非法输入不落生效值）。生效的模板与规则住 m_service.library()，
+    // 这一层只持红字与递属性，不另存一份模板/规则真相。
+    QString m_namingPatternError;
 
     // ---- 解析窗的状态（票 18）----
     // 当前 / 最近一次解析是不是「拥有窗口的」那种（非直投）。直投不开窗，芯片也不出现。

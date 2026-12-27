@@ -39,6 +39,10 @@ const QLatin1StringView kKeyDouyinDirectory{"backend/douyin/directory"};
 const QLatin1StringView kKeyDtkBaseUrl{"backend/dtk/baseUrl"};
 const QLatin1StringView kKeyDtkApiKey{"backend/dtk/apiKey"};
 const QLatin1StringView kKeyLibraryDirectory{"library/directory"};
+// 归档（v0.6 票 05）：命名模板存模板串、目录规则存名字（照 directoryRuleName 往返），
+// 与库目录同组。非法模板/认不出的规则名启动时不猜，留在内置默认。
+const QLatin1StringView kKeyNamingPattern{"library/namingPattern"};
+const QLatin1StringView kKeyDirectoryRule{"library/directoryRule"};
 const QLatin1StringView kKeyThemeMode{"appearance/themeMode"};
 const QLatin1StringView kKeyRoutePrefix{"route/"};
 // 默认档位（票 06）。存的是名字（"audio" / "1080p"）而不是下拉里的下标：
@@ -178,10 +182,11 @@ int firstAvailableIndex(const QStringList &reasons)
 
 // 设置窗分类（v0.2 票 02）：顺序即左栏顺序，0 = 常规。key 是深链的稳定名字，
 // 与档位存名字不存下标同一条规则——左栏重排不会让芯片深链指错类。
-// 「连接」插第 2 位（v0.3 票 08 定案 7）：跨后端通用下载设置与常规同属「非后端」组，
-// 符合 4KVD+ General→Connection 顺序感；后端四类相对序不动。
+// 「归档」插第 2 位（v0.6 票 05，常规之后）：命名模板与分目录是媒体库政策，紧挨常规媒体库节。
+// 「连接」随之后移一位（v0.3 票 08 定案 7 的「非后端」组相对序不变）；后端四类相对序不动。
 const QStringList kSettingsCategoryLabels = {
     QStringLiteral("常规"),
+    QStringLiteral("归档"),
     QStringLiteral("连接"),
     QStringLiteral("yt-dlp"),
     QStringLiteral("抖音"),
@@ -193,6 +198,7 @@ int settingsCategoryIndexForKey(const QString &key)
 {
     static const QStringList keys = {
         QStringLiteral("general"),
+        QStringLiteral("archive"),
         QStringLiteral("connection"),
         QStringLiteral("ytdlp"),
         QStringLiteral("douyin"),
@@ -206,6 +212,28 @@ int settingsCategoryIndexForKey(const QString &key)
 bool sameDedupeKey(const MediaEntry &a, const MediaEntry &b)
 {
     return a.platform == b.platform && a.contentId == b.contentId;
+}
+
+// 当前模板匹配哪个预设；都不匹配落在末项「自定义」（下标 = 预设数）。
+int namingPresetIndexForPattern(const QString &pattern)
+{
+    const QList<NamingPreset> &presets = namingPresets();
+    for (int index = 0; index < presets.size(); ++index) {
+        if (presets.at(index).pattern == pattern)
+            return index;
+    }
+    return presets.size();
+}
+
+// 当前规则在 directoryRules() 里的下标（首项 None）。认不出落 0（默认不分目录）。
+int directoryRuleIndexForRule(DirectoryRule rule)
+{
+    const QList<DirectoryRulePreset> &rules = directoryRules();
+    for (int index = 0; index < rules.size(); ++index) {
+        if (rules.at(index).rule == rule)
+            return index;
+    }
+    return 0;
 }
 
 } // namespace
@@ -1497,6 +1525,51 @@ QString AppSession::limitRateError() const
     return m_limitRateError;
 }
 
+QStringList AppSession::namingPresetLabels() const
+{
+    QStringList labels;
+    for (const NamingPreset &preset : namingPresets())
+        labels.append(preset.label);
+    labels.append(QStringLiteral("自定义"));
+    return labels;
+}
+
+int AppSession::namingPresetIndex() const
+{
+    return namingPresetIndexForPattern(m_service.library().namingPattern());
+}
+
+QString AppSession::namingPattern() const
+{
+    return m_service.library().namingPattern();
+}
+
+QString AppSession::namingPatternError() const
+{
+    return m_namingPatternError;
+}
+
+QStringList AppSession::directoryRuleLabels() const
+{
+    QStringList labels;
+    for (const DirectoryRulePreset &preset : directoryRules())
+        labels.append(preset.label);
+    return labels;
+}
+
+int AppSession::directoryRuleIndex() const
+{
+    return directoryRuleIndexForRule(m_service.library().directoryRule());
+}
+
+QVariantList AppSession::archivePreviews() const
+{
+    const QStringList paths = archivePreviewPaths(m_service.library().namingPattern(),
+                                                  m_service.library().directoryRule());
+    return {QVariantMap{{"label", QStringLiteral("字段齐全")}, {"path", paths.value(0)}},
+            QVariantMap{{"label", QStringLiteral("缺值")}, {"path", paths.value(1)}}};
+}
+
 void AppSession::applyConnectionSettings()
 {
     QString proxyUrl;
@@ -1652,6 +1725,48 @@ bool AppSession::commitLimitRate(const QString &text)
     }
     emit limitRateChanged();
     return true;
+}
+
+void AppSession::setNamingPresetIndex(int index)
+{
+    const QList<NamingPreset> &presets = namingPresets();
+    // 末项「自定义」是状态不是预设：选它不改模板（编辑框里是什么就继续是什么）。
+    if (index < 0 || index >= presets.size())
+        return;
+    commitNamingPattern(presets.at(index).pattern);
+}
+
+bool AppSession::commitNamingPattern(const QString &text)
+{
+    // 复用票 03 校验（A 案）：非法当场红字、不生效不持久化，保留上次合法值。
+    if (const auto error = validateNamingPattern(text)) {
+        m_namingPatternError = *error;
+        emit archiveChanged();
+        return false;
+    }
+    m_namingPatternError.clear();
+    if (text != m_service.library().namingPattern()) {
+        storeValue(QString::fromLatin1(kKeyNamingPattern), text);
+        m_service.setNamingPattern(text);
+        // 任务详情预计路径随命名上下文刷新（票 04 接缝）；已落盘落点的任务不漂移。
+        syncModels();
+    }
+    emit archiveChanged();
+    return true;
+}
+
+void AppSession::setDirectoryRuleIndex(int index)
+{
+    const QList<DirectoryRulePreset> &rules = directoryRules();
+    if (index < 0 || index >= rules.size())
+        return;
+    const DirectoryRule rule = rules.at(index).rule;
+    if (rule == m_service.library().directoryRule())
+        return;
+    storeValue(QString::fromLatin1(kKeyDirectoryRule), directoryRuleName(rule));
+    m_service.setDirectoryRule(rule);
+    syncModels();
+    emit archiveChanged();
 }
 
 void AppSession::setSubtitleLanguageChecked(int index, bool checked)
@@ -2511,6 +2626,15 @@ void AppSession::loadPersistedSettings()
     m_limitRate = ytdlp::normalizeLimitRate(storedValue(QString::fromLatin1(kKeyLimitRate)))
                       .value_or(QString());
     applyConnectionSettings();
+
+    // 归档（v0.6 票 05）：命名模板与目录规则。模板经 setNamingPattern 前置校验，非法
+    // （注册表被手改坏）不生效、留在内置默认；规则认不出的名字不猜，留在不分目录。
+    const QString storedPattern = storedValue(QString::fromLatin1(kKeyNamingPattern));
+    if (!storedPattern.isEmpty())
+        m_service.setNamingPattern(storedPattern);
+    if (const auto rule = directoryRuleForName(
+            settings.value(QString::fromLatin1(kKeyDirectoryRule)).toString()))
+        m_service.setDirectoryRule(*rule);
 }
 
 void AppSession::refreshTierSupport()

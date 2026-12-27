@@ -1,6 +1,7 @@
 #include <core/namingtemplate.h>
 
 #include <QDate>
+#include <QDir>
 #include <QHash>
 
 namespace octograb {
@@ -336,6 +337,40 @@ QString directorySegmentFor(const MediaEntry &entry, DirectoryRule rule)
                    : QString();
     }
     return {};
+}
+
+QStringList archivePreviewPaths(const QString &pattern, DirectoryRule rule)
+{
+    // 两组固定样例，内存构造、不依赖真实媒体库（票 05）。齐全样例字段全报；缺值样例
+    // 只有平台 / 内容 ID / 标题，作者 / 日期 / 分辨率 / 合集 / 序号皆缺——演示占位符整段
+    // 省略与目录段回落库根。值与 tst_namingtemplate 的 fullEntry 对齐，期望可独立钉死。
+    MediaEntry full;
+    full.platform = QStringLiteral("youtube");
+    full.contentId = QStringLiteral("dQw4w9WgXcQ");
+    full.title = QStringLiteral("Never Gonna Give You Up");
+    full.author = QStringLiteral("Rick Astley");
+    full.uploadDate = QDate{2009, 10, 25};
+    full.resolutionHeight = 1080;
+    full.collection = Collection{CollectionKind::Playlist, QStringLiteral("My Playlist"),
+                                 QStringLiteral("PL123"), 3};
+
+    MediaEntry sparse;
+    sparse.platform = QStringLiteral("youtube");
+    sparse.contentId = QStringLiteral("abc123");
+    sparse.title = QStringLiteral("Sample Video");
+
+    QStringList paths;
+    for (const MediaEntry &sample : {full, sparse}) {
+        const QString segment = directorySegmentFor(sample, rule);
+        const QString stem = renderNamingPattern(sample, pattern);
+        // 与任务详情预计路径同口径：主名为空（非法模板）不留半截路径。
+        paths << (stem.isEmpty()
+                      ? QString()
+                      : QDir::toNativeSeparators(segment.isEmpty()
+                                                   ? stem
+                                                   : segment + QLatin1Char('/') + stem));
+    }
+    return paths;
 }
 
 } // namespace octograb

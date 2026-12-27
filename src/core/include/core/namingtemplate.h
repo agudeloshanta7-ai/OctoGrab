@@ -4,6 +4,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <core/mediaentry.h>
 
@@ -69,5 +70,12 @@ DirectoryRule defaultDirectoryRule();
 // 目录段：按规则取对应字段，sanitize 并限长（作者 40 / 合集标题 80 / 平台 80 / 年份 4）。
 // 缺值返回空串——落点组装据此回落库根，不造「未知」目录。None 恒空。
 QString directorySegmentFor(const MediaEntry &entry, DirectoryRule rule);
+
+// 归档设置页的实时样例预览（v0.6 票 05）：两组固定样例条目（字段齐全 / 缺值），经与
+// 入库落点同一引擎（directorySegmentFor + renderNamingPattern）渲染成相对库根的
+// 「目录段/主名」路径，native 分隔符。扩展名入库才定、不预猜，与任务详情预计路径同口径；
+// 缺值目录段回落库根（只剩主名）。返回两条，顺序固定：齐全在前、缺值在后。
+// 模板非法时主名为空，该条预览为空串（设置页只预览已生效的合法模板，此分支兜底）。
+QStringList archivePreviewPaths(const QString &pattern, DirectoryRule rule);
 
 } // namespace octograb
