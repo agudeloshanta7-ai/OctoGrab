@@ -173,7 +173,8 @@ QtObject {
     readonly property int thumbnailProgressThickness: 3
     // 合集封面卡片（v0.6 票 07）：封面铺满卡宽 16:9，标题单行省略、计数独占一行。
     // 卡宽 224 + 网格间隙 16 = 单元格 240：窄窗 640 扣左右 space4 剩 608 落两列，
-    // 1280 落四列。高 = 封面 + space2 + 标题行 + space1 + 计数行 + space3 底留白。
+    // 1280 扣 margins 剩 1248 落五列（列数 = floor(宽 / cellWidth)，末列间隙也占位）。
+    // 高 = 封面 + space2 + 标题行 + space1 + 计数行 + space3 底留白。
     readonly property int collectionCardWidth: 224
     readonly property int collectionCardCoverHeight: 126
     readonly property int collectionCardHeight: collectionCardCoverHeight + space2
