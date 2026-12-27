@@ -304,6 +304,11 @@ QJsonObject encode(const QueueRecord &task)
     if (entry.collection) {
         row.insert("collection", collectionKindName(entry.collection->kind));
         row.insert("collectionTitle", safeFailureReason(entry.collection->title));
+        // ID 与序号（v0.6 票 02）跟着持久化：跨重启恢复后入库，sidecar 才有得写。
+        if (entry.collection->id)
+            row.insert("collectionId", safeFailureReason(*entry.collection->id));
+        if (entry.collection->index)
+            row.insert("collectionIndex", *entry.collection->index);
     }
     // 标识也可能来自不可信元数据。保留可见的占位任务，不保存原标识或认领其目录。
     if (!validIdentity(entry)) {
@@ -381,8 +386,17 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
         entry.fps = row["fps"].toInt();
     if (row.contains("date"))
         entry.uploadDate = QDate::fromString(row["date"].toString(), Qt::ISODate);
-    if (auto kind = collectionKindForName(row["collection"].toString()))
-        entry.collection = Collection{*kind, row["collectionTitle"].toString()};
+    if (auto kind = collectionKindForName(row["collection"].toString())) {
+        Collection collection{*kind, row["collectionTitle"].toString()};
+        // 新键（v0.6 票 02）读不懂只丢该键，与 sidecar 同一条政策；老队列行无新键。
+        const QString collectionId = row["collectionId"].toString();
+        if (!collectionId.isEmpty())
+            collection.id = collectionId;
+        const QJsonValue indexValue = row["collectionIndex"];
+        if (indexValue.isDouble() && indexValue.toInt() > 0)
+            collection.index = indexValue.toInt();
+        entry.collection = collection;
+    }
     if (direct && !entry.missingSource() && douyin::urlOnlyEntry(entry.sourceUrl).contentId == entry.contentId)
         entry.title = entry.sourceUrl.toString();
     DownloadRequest request{entry, *backend};

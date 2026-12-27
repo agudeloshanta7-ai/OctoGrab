@@ -106,6 +106,8 @@ const QString kKeyWatermarkFree = QStringLiteral("watermarkFree");
 const QString kKeyCollection = QStringLiteral("collection");
 const QString kKeyCollectionKind = QStringLiteral("kind");
 const QString kKeyCollectionTitle = QStringLiteral("title");
+const QString kKeyCollectionId = QStringLiteral("id");
+const QString kKeyCollectionIndex = QStringLiteral("index");
 const QString kKeySubtitleLanguages = QStringLiteral("subtitleLanguages");
 
 // Windows 会静默吃掉文件名末尾的点与空格，留着就会与 sidecar 的主名对不上。
@@ -215,10 +217,15 @@ QJsonObject sidecarObjectFor(const MediaEntry &entry,
     sidecar.insert(kKeyProvenance, provenanceObject);
 
     // 合集信息（票 05）：媒体库的「播放列表」「频道」两个分类全靠它，不存就重启后空掉。
+    // ID 与序号（v0.6 票 02）缺省不写键——老 sidecar 与无 ID 来源读回来就是 nullopt。
     if (entry.collection.has_value()) {
         QJsonObject collectionObject;
         collectionObject.insert(kKeyCollectionKind, collectionKindName(entry.collection->kind));
         collectionObject.insert(kKeyCollectionTitle, entry.collection->title);
+        if (entry.collection->id.has_value())
+            collectionObject.insert(kKeyCollectionId, *entry.collection->id);
+        if (entry.collection->index.has_value())
+            collectionObject.insert(kKeyCollectionIndex, *entry.collection->index);
         sidecar.insert(kKeyCollection, collectionObject);
     }
 
@@ -314,8 +321,19 @@ std::optional<MediaEntry> entryFromSidecarObject(const QJsonObject &sidecar)
     const QString collectionTitle = collectionObject.value(kKeyCollectionTitle).toString();
     if (const auto kind =
             collectionKindForName(collectionObject.value(kKeyCollectionKind).toString());
-        kind && !collectionTitle.isEmpty())
-        entry.collection = Collection{*kind, collectionTitle};
+        kind && !collectionTitle.isEmpty()) {
+        Collection collection{*kind, collectionTitle};
+        // 新键（v0.6 票 02）读不懂只丢该键，不丢合集更不丢条目——与 kind 同一条政策。
+        // id 只认非空字符串（toString 对非字符串给空串）；index 只认正整数，
+        // 0 按没报（与 fps 同一条门）。老 sidecar 无这两个键，留在 nullopt。
+        const QString collectionId = collectionObject.value(kKeyCollectionId).toString();
+        if (!collectionId.isEmpty())
+            collection.id = collectionId;
+        const QJsonValue indexValue = collectionObject.value(kKeyCollectionIndex);
+        if (indexValue.isDouble() && indexValue.toInt() > 0)
+            collection.index = indexValue.toInt();
+        entry.collection = collection;
+    }
 
     // 外挂字幕语言清单（v0.3 票 05）：没有这个键就是没有字幕，字段留空。
     const QJsonArray subtitleArray = sidecar.value(kKeySubtitleLanguages).toArray();

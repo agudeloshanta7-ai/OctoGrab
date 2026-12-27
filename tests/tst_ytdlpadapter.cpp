@@ -81,6 +81,7 @@ private slots:
     void playlistDumpJsonYieldsEveryEntryWithItsCollection();
     void channelDumpJsonReportsTheCollectionAsAChannel();
     void singleLinkCarriesNoCollection();
+    void collectionIdAndIndexStayEmptyWhenNotReported();
     void progressFixtureProducesProgressEvents();
     void progressFixtureNonProgressLinesAreIgnored();
     void tierSelectionTranslatesToFormatArguments();
@@ -224,6 +225,7 @@ void TstYtDlpAdapter::playlistDumpJsonYieldsEveryEntryWithItsCollection()
     QCOMPARE(entries.size(), qsizetype{3});
 
     QStringList contentIds;
+    int position = 0;
     for (const MediaEntry &entry : entries) {
         QCOMPARE(entry.platform, kPlatform);
         QVERIFY(!entry.contentId.isEmpty());
@@ -245,6 +247,10 @@ void TstYtDlpAdapter::playlistDumpJsonYieldsEveryEntryWithItsCollection()
         QVERIFY(entry.collection.has_value());
         QVERIFY(entry.collection->kind == CollectionKind::Playlist);
         QCOMPARE(entry.collection->title, kPlaylistTitle);
+        // 合集 ID 与合集内序号（v0.6 票 02）：fixture 三条的 playlist_index 依次 1/2/3。
+        QCOMPARE(entry.collection->id,
+                 std::optional{QStringLiteral("PLlaN88a7y2_qHDbY9eQbuNTAuEJUSEeuu")});
+        QCOMPARE(entry.collection->index, std::optional{++position});
 
         contentIds << entry.contentId;
     }
@@ -267,10 +273,15 @@ void TstYtDlpAdapter::channelDumpJsonReportsTheCollectionAsAChannel()
     const QList<MediaEntry> entries = ytdlp::parseDumpJson(output, kChannelUrl);
     QCOMPARE(entries.size(), qsizetype{3});
 
+    int position = 0;
     for (const MediaEntry &entry : entries) {
         QVERIFY(entry.collection.has_value());
         QVERIFY(entry.collection->kind == CollectionKind::Channel);
         QCOMPARE(entry.collection->title, kChannelTitle);
+        // 频道判据成立时 ID 就是 channel_id；序号与播放列表同形状（fixture 依次 1/2/3）。
+        QCOMPARE(entry.collection->id,
+                 std::optional{QStringLiteral("UCuAXFkgsw1L7xaCfnd5JJOw")});
+        QCOMPARE(entry.collection->index, std::optional{++position});
     }
 
     // 同一条内容从频道 URL 与播放列表 URL 解析出来，去重键是同一个：
@@ -292,6 +303,28 @@ void TstYtDlpAdapter::singleLinkCarriesNoCollection()
         ytdlp::parseDumpJson(readFixture("ytdlp/youtube-watch-dump-json.json"), kYouTubeUrl);
     QCOMPARE(entries.size(), qsizetype{1});
     QVERIFY(!entries.first().collection.has_value());
+}
+
+// ID 与序号的缺值门（v0.6 票 02）：后端没报就留空，不猜。playlist_id 缺失时频道判据
+// 无从判起，照旧回落播放列表；playlist_index 缺失、0 或非数字都按「没报」（与 fps 同一条门）。
+void TstYtDlpAdapter::collectionIdAndIndexStayEmptyWhenNotReported()
+{
+    const QByteArray output =
+        "{\"extractor\":\"youtube\",\"id\":\"a\",\"title\":\"A\",\"playlist_title\":\"P\",\"playlist_index\":2}\n"
+        "{\"extractor\":\"youtube\",\"id\":\"b\",\"title\":\"B\",\"playlist_title\":\"P\",\"playlist_id\":\"PL1\"}\n"
+        "{\"extractor\":\"youtube\",\"id\":\"c\",\"title\":\"C\",\"playlist_title\":\"P\",\"playlist_id\":\"PL1\",\"playlist_index\":0}\n"
+        "{\"extractor\":\"youtube\",\"id\":\"d\",\"title\":\"D\",\"playlist_title\":\"P\",\"playlist_id\":\"PL1\",\"playlist_index\":\"2\"}\n";
+    const QList<MediaEntry> entries = ytdlp::parseDumpJson(output, kPlaylistUrl);
+    QCOMPARE(entries.size(), qsizetype{4});
+
+    QVERIFY(entries[0].collection->kind == CollectionKind::Playlist);
+    QVERIFY(!entries[0].collection->id.has_value());
+    QCOMPARE(entries[0].collection->index, std::optional{2});
+
+    QCOMPARE(entries[1].collection->id, std::optional{QStringLiteral("PL1")});
+    QVERIFY(!entries[1].collection->index.has_value());
+    QVERIFY(!entries[2].collection->index.has_value());
+    QVERIFY(!entries[3].collection->index.has_value());
 }
 
 void TstYtDlpAdapter::progressFixtureProducesProgressEvents()

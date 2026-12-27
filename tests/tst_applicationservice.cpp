@@ -85,12 +85,15 @@ MediaEntry douyinCandidate(const QString &title = kDouyinTitle)
 }
 
 // 从合集里解析出来的一条：比单条链接多出 collection 那一段。
+// ID 与序号（v0.6 票 02）缺省不报——与 dtk 主页批、老 sidecar 同一个形状。
 MediaEntry collectionCandidate(CollectionKind kind,
                                const QString &collectionTitle,
-                               const QString &contentId = kContentId)
+                               const QString &contentId = kContentId,
+                               std::optional<QString> collectionId = std::nullopt,
+                               std::optional<int> collectionIndex = std::nullopt)
 {
     MediaEntry scripted = candidate(kTitle, kAuthor, contentId);
-    scripted.collection = Collection{kind, collectionTitle};
+    scripted.collection = Collection{kind, collectionTitle, collectionId, collectionIndex};
     return scripted;
 }
 
@@ -582,7 +585,9 @@ MediaEntry fullyReportedCandidate()
     scripted.uploadDate = QDate{2009, 10, 25};
     scripted.thumbnailUrl = QUrl{QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxres.jpg")};
     scripted.collection = Collection{CollectionKind::Playlist,
-                                     QStringLiteral("Never Gonna Give You Up 合集")};
+                                     QStringLiteral("Never Gonna Give You Up 合集"),
+                                     QStringLiteral("PLnever123"),
+                                     42};
     return scripted;
 }
 
@@ -1820,6 +1825,7 @@ private slots:
     void storedQueueRejectsSecretsAndRequiresANewSource();
     void unverifiedSourceKeepsUserIntentWithoutSavingUnrelatedIdentifiers();
     void damagedQueuePreservesOriginalAndRecoversOnlyIntactRecords();
+    void restoredQueueKeepsCollectionIdAndIndex();
     void interruptedQueueWaitsForConsentAndKeepsDispatchOrder();
     void progressIsSavedBeforeShutdownAndIngestFailureSurvives();
     void failedFinalSaveDoesNotNotifyADestroyingWindow();
@@ -2151,6 +2157,8 @@ private slots:
     // 票 05：合集信息进 sidecar（「播放列表」「频道」两个分类 tab 的数据源）。
     void collectionInformationIsWrittenToTheSidecar();
     void rebuiltEntryCarriesItsCollection();
+    void oldSidecarWithoutCollectionIdStillIndexes();
+    void unreadableCollectionIdOrIndexDropsOnlyThatKey();
     void unknownCollectionKindDropsOnlyThatField();
     void zeroFpsInSidecarReadsAsUnreported();
 
@@ -2531,6 +2539,51 @@ void TstApplicationService::damagedQueuePreservesOriginalAndRecoversOnlyIntactRe
     ApplicationService last{MediaLibrary{library}};
     last.addAdapter(&yt);
     QCOMPARE(last.restoreQueue(path).size(), 1);
+}
+
+// 队列行的合集 ID 与序号（v0.6 票 02）跨重启不丢：任务恢复后入库，sidecar 才有得写。
+// 老队列行（只有 kind/title）照常恢复，新键留空——与老 sidecar 同一条兼容政策。
+void TstApplicationService::restoredQueueKeepsCollectionIdAndIndex()
+{
+    QTemporaryDir data;
+    const QString path = data.filePath("queue.jsonl");
+    const QString library = data.filePath("library");
+    FakeBackendAdapter yt(BackendId::YtDlp, kYouTubeHost, data.path());
+    {
+        ApplicationService first{MediaLibrary{library}};
+        first.addAdapter(&yt);
+        first.restoreQueue(path);
+        yt.holdDownload(true);
+        QVERIFY(first.download(collectionCandidate(CollectionKind::Playlist,
+                                                   QStringLiteral("排队播放列表"),
+                                                   kContentId,
+                                                   QStringLiteral("PLqueue1"),
+                                                   9),
+                               {}));
+        QVERIFY(first.download(collectionCandidate(CollectionKind::Channel,
+                                                   QStringLiteral("老频道"),
+                                                   QStringLiteral("oldChannelEntry")),
+                               {}));
+    }
+    {
+        ApplicationService next{MediaLibrary{library}};
+        next.addAdapter(&yt);
+        const auto restored = next.restoreQueue(path);
+        QCOMPARE(restored.size(), qsizetype{2});
+
+        const MediaEntry &withId = restored.at(0).request.entry;
+        QVERIFY(withId.collection.has_value());
+        QCOMPARE(withId.collection->title, QStringLiteral("排队播放列表"));
+        QCOMPARE(withId.collection->id, std::optional{QStringLiteral("PLqueue1")});
+        QCOMPARE(withId.collection->index, std::optional{9});
+
+        const MediaEntry &old = restored.at(1).request.entry;
+        QVERIFY(old.collection.has_value());
+        QVERIFY(old.collection->kind == CollectionKind::Channel);
+        QCOMPARE(old.collection->title, QStringLiteral("老频道"));
+        QVERIFY(!old.collection->id.has_value());
+        QVERIFY(!old.collection->index.has_value());
+    }
 }
 
 void TstApplicationService::failedFinalSaveDoesNotNotifyADestroyingWindow()
@@ -4009,6 +4062,22 @@ void TstApplicationService::collectionInformationIsWrittenToTheSidecar()
     const QJsonObject collection = sidecar.value(QStringLiteral("collection")).toObject();
     QCOMPARE(collection.value(QStringLiteral("kind")).toString(), QStringLiteral("playlist"));
     QCOMPARE(collection.value(QStringLiteral("title")).toString(), QStringLiteral("我的播放列表"));
+    // 缺省整段省略（v0.6 票 02）：没有 ID/序号就不写这两个键，更不写 null——
+    // 读侧「没有这个键」就是「后端没报」。
+    QVERIFY(!collection.contains(QStringLiteral("id")));
+    QVERIFY(!collection.contains(QStringLiteral("index")));
+
+    // 有 ID/序号就写全。
+    const auto withId = seam.ingest(collectionCandidate(CollectionKind::Playlist,
+                                                        QStringLiteral("带 ID 的播放列表"),
+                                                        QStringLiteral("idEntryId"),
+                                                        QStringLiteral("PL123"),
+                                                        7));
+    QVERIFY(withId.has_value());
+    const QJsonObject idCollection =
+        readSidecar(*withId).value(QStringLiteral("collection")).toObject();
+    QCOMPARE(idCollection.value(QStringLiteral("id")).toString(), QStringLiteral("PL123"));
+    QCOMPARE(idCollection.value(QStringLiteral("index")).toInt(), 7);
 
     // 频道是同一段的另一个取值。
     const auto channel = seam.ingest(collectionCandidate(CollectionKind::Channel,
@@ -4038,6 +4107,86 @@ void TstApplicationService::rebuiltEntryCarriesItsCollection()
     QVERIFY(rebuilt.collection.has_value());
     QVERIFY(rebuilt.collection->kind == scripted.collection->kind);
     QCOMPARE(rebuilt.collection->title, scripted.collection->title);
+    // ID 与序号（v0.6 票 02）写读往返一致：重启后按合集聚合与命名模板才有依据。
+    QCOMPARE(rebuilt.collection->id, scripted.collection->id);
+    QCOMPARE(rebuilt.collection->index, scripted.collection->index);
+}
+
+// 老 sidecar（v0.6 之前只有 kind/title）照常索引：新键缺席读回 nullopt，不猜、不报错。
+void TstApplicationService::oldSidecarWithoutCollectionIdStillIndexes()
+{
+    MainSeam seam;
+    const auto ingested =
+        seam.ingest(collectionCandidate(CollectionKind::Playlist, QStringLiteral("老播放列表")));
+    QVERIFY(ingested.has_value());
+
+    WarningCollector warnings;
+    const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+    const QByteArray why = warnings.messages().join(QStringLiteral("; ")).toUtf8();
+    QVERIFY2(warnings.messages().isEmpty(), why.constData());
+
+    QCOMPARE(restarted.library().entries().size(), qsizetype{1});
+    const MediaEntry rebuilt = restarted.library().entries().first();
+    QVERIFY(rebuilt.collection.has_value());
+    QVERIFY(rebuilt.collection->kind == CollectionKind::Playlist);
+    QCOMPARE(rebuilt.collection->title, QStringLiteral("老播放列表"));
+    QVERIFY(!rebuilt.collection->id.has_value());
+    QVERIFY(!rebuilt.collection->index.has_value());
+}
+
+// 新键读不懂只丢该键（v0.6 票 02）：与 kind 同一条政策——合集照旧、条目照索引、零警告。
+// id 只认非空字符串，index 只认正整数（0 与 fps 同一条门）；另一个键不受牵连。
+void TstApplicationService::unreadableCollectionIdOrIndexDropsOnlyThatKey()
+{
+    MainSeam seam;
+    const auto ingested = seam.ingest(fullyReportedCandidate());
+    QVERIFY(ingested.has_value());
+
+    const auto rebuildWith = [&](const std::function<void(QJsonObject &)> &patch) {
+        patchSidecar(ingested->libraryPath, [&](QJsonObject &sidecar) {
+            QJsonObject collection = sidecar.value(QStringLiteral("collection")).toObject();
+            patch(collection);
+            sidecar.insert(QStringLiteral("collection"), collection);
+        });
+        const ApplicationService restarted{MediaLibrary{seam.libraryDir.path()}};
+        return restarted.library().entries();
+    };
+
+    WarningCollector warnings;
+    const auto expectOne = [&](const QList<MediaEntry> &entries,
+                               const std::optional<QString> &id,
+                               const std::optional<int> &index) {
+        QCOMPARE(entries.size(), qsizetype{1});
+        QCOMPARE(entries.first().contentId, kContentId);
+        QVERIFY(entries.first().collection.has_value());
+        QCOMPARE(entries.first().collection->title, QStringLiteral("Never Gonna Give You Up 合集"));
+        QCOMPARE(entries.first().collection->id, id);
+        QCOMPARE(entries.first().collection->index, index);
+    };
+
+    // id 写成数字 / 空串：丢 id，序号照旧。
+    expectOne(rebuildWith([](QJsonObject &c) {
+                  c.insert(QStringLiteral("id"), 123);
+                  c.insert(QStringLiteral("index"), 42);
+              }),
+              std::nullopt, 42);
+    expectOne(rebuildWith([](QJsonObject &c) {
+                  c.insert(QStringLiteral("id"), QString());
+                  c.insert(QStringLiteral("index"), 42);
+              }),
+              std::nullopt, 42);
+
+    // index 写成字符串 / 0 / 负数：丢 index，id 照旧。
+    for (const QJsonValue bad : {QJsonValue(QStringLiteral("7")), QJsonValue(0), QJsonValue(-3)}) {
+        expectOne(rebuildWith([&](QJsonObject &c) {
+                      c.insert(QStringLiteral("id"), QStringLiteral("PLnever123"));
+                      c.insert(QStringLiteral("index"), bad);
+                  }),
+                  QStringLiteral("PLnever123"), std::nullopt);
+    }
+
+    const QByteArray why = warnings.messages().join(QStringLiteral("; ")).toUtf8();
+    QVERIFY2(warnings.messages().isEmpty(), why.constData());
 }
 
 // 认不出的合集种类只丢那一个字段，整条照索引。
@@ -5844,7 +5993,8 @@ void TstApplicationService::exportWritesVersionedEnvelopeOfSidecarShapes()
     rich.resolutionHeight = 1080;
     rich.fps = 30;
     rich.uploadDate = QDate(2009, 10, 25);
-    rich.collection = Collection{CollectionKind::Playlist, QStringLiteral("我的播放列表")};
+    rich.collection = Collection{CollectionKind::Playlist, QStringLiteral("我的播放列表"),
+                                 QStringLiteral("PLexport1"), 3};
     const auto first = seam.ingest(rich);
     QVERIFY(first.has_value());
 
@@ -5873,6 +6023,10 @@ void TstApplicationService::exportWritesVersionedEnvelopeOfSidecarShapes()
              QFileInfo(first->libraryPath).fileName());
     QCOMPARE(richObject.value(QStringLiteral("subtitleLanguages")).toArray().size(), qsizetype{2});
     QCOMPARE(richObject.value(QStringLiteral("fps")).toInt(), 30);
+    // 合集新键（v0.6 票 02）复用写侧序列化自然带出。
+    const QJsonObject exportedCollection = richObject.value(QStringLiteral("collection")).toObject();
+    QCOMPARE(exportedCollection.value(QStringLiteral("id")).toString(), QStringLiteral("PLexport1"));
+    QCOMPARE(exportedCollection.value(QStringLiteral("index")).toInt(), 3);
     QVERIFY(!richObject.contains(QStringLiteral("libraryPath")));
     QVERIFY(!richObject.contains(QStringLiteral("localThumbnailPath")));
 }
@@ -5917,7 +6071,8 @@ void TstApplicationService::importRoundTripsExportedEntriesAsPendingRows()
     rich.resolutionHeight = 1080;
     rich.fps = 30;
     rich.uploadDate = QDate(2009, 10, 25);
-    rich.collection = Collection{CollectionKind::Channel, QStringLiteral("我的频道")};
+    rich.collection = Collection{CollectionKind::Channel, QStringLiteral("我的频道"),
+                                 QStringLiteral("UCimport1"), 5};
     source.adapter.scriptSubtitles({QStringLiteral("en")});
     const auto ingested = source.ingest(rich);
     QVERIFY(ingested.has_value());
@@ -5947,6 +6102,9 @@ void TstApplicationService::importRoundTripsExportedEntriesAsPendingRows()
     QCOMPARE(routed.entry.uploadDate, rich.uploadDate);
     QVERIFY(routed.entry.collection.has_value());
     QCOMPARE(routed.entry.collection->title, QStringLiteral("我的频道"));
+    // 合集 ID 与序号（v0.6 票 02）随导出导入往返；吸收与去重键行为另有测试盯着。
+    QCOMPARE(routed.entry.collection->id, std::optional{QStringLiteral("UCimport1")});
+    QCOMPARE(routed.entry.collection->index, std::optional{5});
     QCOMPARE(routed.entry.subtitleLanguages, QStringList{QStringLiteral("en")});
     // 与解析结果同待遇：待下载行，provenance 清掉、routes 按路由表算好、未处理、非载体。
     QVERIFY(!routed.entry.provenance.has_value());

@@ -133,6 +133,8 @@ std::optional<qint64> optionalInteger(const QJsonObject &info, const QString &ke
 // 播放列表 URL 不等）。判不出来就当播放列表——那是两者里更弱的一种断言。
 //
 // 标题缺失就整段不报：合集在界面上只显示标题，一个没标题的合集既进不了分类也说不出来。
+// ID 与合集内序号（v0.6 票 02）跟着一起读：playlist_id 判完频道不再丢弃，
+// playlist_index 与 fps 同一条门——0 按没报（合集内第 0 条不存在）。
 std::optional<Collection> collectionFromInfo(const QJsonObject &info)
 {
     auto title = optionalString(info, QStringLiteral("playlist_title"));
@@ -145,7 +147,12 @@ std::optional<Collection> collectionFromInfo(const QJsonObject &info)
     const auto channelId = optionalString(info, QStringLiteral("channel_id"));
     const bool isChannel = playlistId && channelId && *playlistId == *channelId;
 
-    return Collection{isChannel ? CollectionKind::Channel : CollectionKind::Playlist, *title};
+    Collection collection{isChannel ? CollectionKind::Channel : CollectionKind::Playlist, *title};
+    collection.id = playlistId;
+    if (const auto index = optionalInteger(info, QStringLiteral("playlist_index"));
+        index && *index > 0)
+        collection.index = static_cast<int>(*index);
+    return collection;
 }
 
 std::optional<MediaEntry> entryFromInfo(const QJsonObject &info, const QUrl &requestUrl)

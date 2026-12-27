@@ -51,11 +51,15 @@ inline std::optional<CollectionKind> collectionKindForName(const QString &name)
 
 // 这条内容是从哪个合集解析出来的。单条链接解析出来的条目没有它——后端没报就不猜。
 //
-// 只有种类与标题两样：它们是分类 tab 与界面上那一行「来自 <合集>」需要的全部。
-// 合集 ID 与合集内的序号现在没有消费方，等真有用途再加。
+// 种类与标题是分类 tab 与界面上那一行「来自 <合集>」需要的；ID 与合集内序号
+//（v0.6 票 02）供合集聚合与命名模板消费。无 ID 的来源（老 sidecar、dtk 主页批）
+// 只有标题，不猜一个 ID 出来。
 struct Collection {
     CollectionKind kind = CollectionKind::Playlist;
     QString title;
+    std::optional<QString> id;
+    // 合集内第几条（yt-dlp playlist_index，1 起）；0 与缺失都按「没报」处理。
+    std::optional<int> index;
 
     friend bool operator==(const Collection &, const Collection &) = default;
 };
