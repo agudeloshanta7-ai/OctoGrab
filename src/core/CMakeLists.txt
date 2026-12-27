@@ -2,6 +2,7 @@ qt_add_library(octograb_core STATIC
     include/core/backendadapter.h
     include/core/processshutdown.h
     include/core/backendid.h
+    include/core/collectionaggregate.h
     include/core/coverfetcher.h
     include/core/downloadqueue.h
     include/core/douyinadapter.h
@@ -31,6 +32,7 @@ qt_add_library(octograb_core STATIC
     include/core/ytdlpadapter.h
     applicationservice.cpp
     backendid.cpp
+    collectionaggregate.cpp
     coverfetcher.cpp
     downloadqueue.cpp
     douyinadapter.cpp

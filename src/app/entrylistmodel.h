@@ -10,6 +10,7 @@
 #include <QVariant>
 
 #include <core/backendadapter.h>
+#include <core/collectionaggregate.h>
 #include <core/downloadqueue.h>
 #include <core/mediaentry.h>
 #include <core/namingtemplate.h>
@@ -194,6 +195,11 @@ public:
     void setCategory(Category category);
     void setSearchText(const QString &text);
 
+    // 合集详情的过滤谓词（v0.6 票 06）：非空时只收属于这个合集的库条目（进行中任务
+    // 不计入，仍在「全部」与下载队列可见），搜索与排序段内政策照常。nullopt = 不在详情，
+    // 还原分类平铺。详情是独立视图栈，不是分组头（GroupHeader 只服务队列分区）。
+    void setCollectionScope(std::optional<CollectionScope> scope);
+
     // 用户点了下载：条目进了服务层的队列。行上先是排队态，
     // 否则那一下之后还能再点一次、把同一条排两遍队。
     void markQueued(int row);
@@ -363,6 +369,8 @@ private:
     Category m_category = Category::All;
     SortOrder m_sortOrder = SortOrder::Default;
     QString m_searchText;
+    // 合集详情过滤（v0.6 票 06）：非空时 matches 只收该合集的库条目。
+    std::optional<CollectionScope> m_collectionScope;
     bool m_selectionEnabled = true;
     // 支持暂停/恢复/取消的后端（v0.3 票 09）：pauseSupported 角色查它。
     QList<BackendId> m_pauseCapableBackends;

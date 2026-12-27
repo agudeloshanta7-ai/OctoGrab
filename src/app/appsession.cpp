@@ -569,6 +569,40 @@ QAbstractItemModel *AppSession::batchEntries()
     return &m_batchModel;
 }
 
+QAbstractItemModel *AppSession::collections()
+{
+    return &m_collectionModel;
+}
+
+bool AppSession::collectionDetailActive() const
+{
+    return m_collectionScope.has_value();
+}
+
+QString AppSession::collectionDetailTitle() const
+{
+    return m_collectionScope ? m_collectionScope->title : QString();
+}
+
+void AppSession::enterCollection(int row)
+{
+    const auto scope = m_collectionModel.scopeAt(row);
+    if (!scope)
+        return;
+    m_collectionScope = scope;
+    m_model.setCollectionScope(scope);
+    emit collectionDetailChanged();
+}
+
+void AppSession::exitCollection()
+{
+    if (!m_collectionScope)
+        return;
+    m_collectionScope.reset();
+    m_model.setCollectionScope(std::nullopt);
+    emit collectionDetailChanged();
+}
+
 bool AppSession::resolving() const
 {
     return m_service.isResolving();
@@ -2012,6 +2046,9 @@ void AppSession::setCategoryIndex(int index)
 
     m_categoryIndex = index;
     m_model.setCategory(*category);
+    // 换分类即退出合集详情（v0.6 票 06）：详情只住在两个合集 tab 里，tab 状态保留。
+    exitCollection();
+    syncCollectionModel();
     emit categoryIndexChanged();
 }
 
@@ -2043,6 +2080,8 @@ void AppSession::setSearchText(const QString &text)
 
     m_searchText = text;
     m_model.setSearchText(text);
+    // 合集实体行模型共享同一搜索词（v0.6 票 06）：列表态按合集标题过滤，详情态按条目过滤。
+    m_collectionModel.setSearchText(text);
     emit searchTextChanged();
 }
 
@@ -2833,6 +2872,31 @@ void AppSession::syncModels()
     emit qualityDetailsChanged();
     // 字幕候选并集也跟着批次变（票 05）。
     emit subtitleSelectionChanged();
+    // 合集实体行随库同步（v0.6 票 06）。
+    syncCollectionModel();
+}
+
+void AppSession::syncCollectionModel()
+{
+    const auto category = EntryListModel::categoryAt(m_categoryIndex);
+    CollectionKind kind = CollectionKind::Playlist;
+    if (category && *category == EntryListModel::Category::Channel)
+        kind = CollectionKind::Channel;
+    const auto &entries = m_service.library().entries();
+    m_collectionModel.sync(entries, kind);
+    m_collectionModel.setSearchText(m_searchText);
+    // 详情自愈：合集末条删除后实体行消失，详情随之退出（回到合集列表或空态）。
+    if (m_collectionScope) {
+        bool any = false;
+        for (const MediaEntry &entry : entries) {
+            if (m_collectionScope->matches(entry)) {
+                any = true;
+                break;
+            }
+        }
+        if (!any)
+            exitCollection();
+    }
 }
 
 void AppSession::takeEntries(const QList<DownloadRequest> &accepted)

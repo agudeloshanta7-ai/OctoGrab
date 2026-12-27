@@ -813,8 +813,19 @@ void EntryListModel::setSearchText(const QString &text)
     applyFilter();
 }
 
+void EntryListModel::setCollectionScope(std::optional<CollectionScope> scope)
+{
+    m_collectionScope = scope;
+    applyFilter();
+}
+
 bool EntryListModel::matches(const Row &row) const
 {
+    // 合集详情（v0.6 票 06）：只收属于这个合集的库条目。进行中任务不计入（仍在「全部」
+    // 与下载队列可见），别的合集也不收。搜索与排序在这之后照常叠加。
+    if (m_collectionScope
+        && (row.downloadState != stateLibrary || !m_collectionScope->matches(row.entry)))
+        return false;
     switch (m_category) {
     case Category::Queue:
         if (!queueSection(row.downloadState))

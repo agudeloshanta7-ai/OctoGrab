@@ -21,6 +21,7 @@
 #include <core/ytdlpoutput.h>
 
 #include "backendstatusmodel.h"
+#include "collectionlistmodel.h"
 #include "entrylistmodel.h"
 #include "queueactions.h"
 #include "systemtray.h"
@@ -105,6 +106,15 @@ class AppSession : public QObject
     // 排序（v0.3 票 01）：只作用于主列表模型，解析窗的批次序 = 后端序，不随排序。
     Q_PROPERTY(QStringList sortLabels READ sortLabels CONSTANT)
     Q_PROPERTY(int sortOrderIndex READ sortOrderIndex NOTIFY sortOrderIndexChanged)
+
+    // ---- 合集浏览（v0.6 票 06）----
+    //
+    // 「播放列表」「频道」两个分类 tab 的合集实体行模型（封面 / 标题 / 库条目计数）。
+    // 点实体行进详情：详情复用主列表模型加合集 scope 过滤（只收该合集库条目），搜索与
+    // 排序段内照常。详情是独立视图栈不是分组头，显隐与标题住这一层（照解析窗分工）。
+    Q_PROPERTY(QAbstractItemModel *collections READ collections CONSTANT)
+    Q_PROPERTY(bool collectionDetailActive READ collectionDetailActive NOTIFY collectionDetailChanged)
+    Q_PROPERTY(QString collectionDetailTitle READ collectionDetailTitle NOTIFY collectionDetailChanged)
 
     // ---- 批量勾选（票 05，票 18 移进解析窗）----
 
@@ -274,6 +284,12 @@ public:
 
     QAbstractItemModel *entries();
     QAbstractItemModel *batchEntries();
+    QAbstractItemModel *collections();
+    bool collectionDetailActive() const;
+    QString collectionDetailTitle() const;
+    // 点合集实体行进详情（row 是合集模型的可见行号）；返回导航退出详情、tab 状态保留。
+    Q_INVOKABLE void enterCollection(int row);
+    Q_INVOKABLE void exitCollection();
     bool resolving() const;
     QString webProxyUrl() const;
     Q_INVOKABLE QString clipboardUrl() const;
@@ -562,6 +578,8 @@ signals:
     void categoryIndexChanged();
     void searchTextChanged();
     void sortOrderIndexChanged();
+    // 合集详情显隐与标题共用一个通知（进出详情边界上一起变，照 resolveWindowChanged 先例）。
+    void collectionDetailChanged();
     // 工具条上那两个下拉（票 06）：选择变了与可用性变了分成两个通知——
     // 用户换一次档只该动选中项，不该让下拉把整份列表重建一遍。
     void tierChanged();
@@ -624,6 +642,9 @@ private:
     // 两个模型一起同步（票 18）：主列表收「库 + 被下载领走的行 + 直投载体行」，
     // 解析窗收这一批里还没被领走的条目（不收库行）。入库的领走行由库行接手。
     void syncModels();
+    // 合集实体行模型随库与当前分类同步（v0.6 票 06）：种类取当前 tab，搜索词跨模型共享。
+    // 详情态下若合集已空（末条删除）自动退出详情。
+    void syncCollectionModel();
     // 把真收下的那一批记成「被下载领走」。单链接直投载体仍由服务层保留到 run 结束。
     void takeEntries(const QList<DownloadRequest> &accepted);
     // 收下之后的统一收尾：领走行移回主列表、标排队、行全被领走时藏窗。
@@ -716,6 +737,10 @@ private:
     SystemTray m_tray{m_service};
     // 解析窗的批次模型（票 18）：选择状态、退役标志那套机制原样复用，只是不收库行。
     EntryListModel m_batchModel;
+    // 合集实体行模型（v0.6 票 06）：「播放列表」「频道」tab 的封面 / 标题 / 计数行。
+    CollectionListModel m_collectionModel;
+    // 当前详情过滤的合集身份（v0.6 票 06）：nullopt = 不在详情。镜像递给 m_model。
+    std::optional<CollectionScope> m_collectionScope;
     // 被下载领走或导入（v0.3 票 07）、还没入库的行（票 18）。它们离开批次、住主列表，走既有
     // 进度 / 失败 / 重试；入库那一刻由库行接手（sync 的吸收），这里随之 prune。新解析换批不丢
     // 它们——丢弃的只是旧批**未下载**的行（服务层既有替换语义）。导入行与解析结果同待遇：

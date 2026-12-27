@@ -147,6 +147,11 @@ Window {
     }
 
     readonly property bool inQueue: app.categoryIndex === 1
+    // 合集浏览两级视图栈（v0.6 票 06）：「播放列表」「频道」tab 默认显示合集实体行，
+    // 点进去是详情（复用条目行 + 搜索 + 排序 + 返回导航）。其余 tab 形态不动。
+    readonly property bool inCollectionTab: app.categoryIndex === 4 || app.categoryIndex === 5
+    readonly property bool inCollectionDetail: inCollectionTab && app.collectionDetailActive
+    readonly property bool inCollectionList: inCollectionTab && !app.collectionDetailActive
 
     QueueDiscardDialog {
         id: discardDialog
@@ -586,7 +591,8 @@ Window {
                 // 会话内有效、不持久化。解析窗不加排序（批次序 = 后端序）。
                 Text {
                     Layout.alignment: Qt.AlignVCenter
-                    text: qsTr("%1 条").arg(window.inQueue ? app.entries.queueResultCount : entryList.count)
+                    text: qsTr("%1 条").arg(window.inQueue ? app.entries.queueResultCount
+                                          : window.inCollectionList ? collectionList.count : entryList.count)
                     color: Theme.fgMuted
                     font.pixelSize: Theme.fontSizeMeta
                     font.weight: Theme.fontWeightRegular
@@ -598,7 +604,8 @@ Window {
 
                 IconButton {
                     id: sortButton
-                    visible: !window.inQueue
+                    // 合集实体行列表按最近入库序，不提供排序；详情与其余 tab 照常（v0.6 票 06）。
+                    visible: !window.inQueue && !window.inCollectionList
 
                     Layout.alignment: Qt.AlignVCenter
                     glyph: Theme.iconSort
@@ -632,7 +639,7 @@ Window {
 
                     Layout.preferredWidth: window.width < 820 ? 136 : Theme.controlImplicitWidth + Theme.space5
                     Layout.alignment: Qt.AlignVCenter
-                    placeholderText: qsTr("搜索标题或作者")
+                    placeholderText: window.inCollectionList ? qsTr("搜索合集") : qsTr("搜索标题或作者")
                     // 每敲一个字就过滤：票面要百条规模下即时响应，模型侧实测 500 条 0.04ms。
                     onTextChanged: app.setSearchText(text)
                 }
@@ -652,70 +659,129 @@ Window {
         //
         // ui.md 屏幕骨架 4：主列表是「库 + 在飞下载」，下载中的条目就在库列表里。
         // 合集解析结果住解析窗（票 18，ADR-0011），主列表不再承载批次、没有任何可勾的行。
-        Item {
-            id: listArea
-
+        // 「播放列表」「频道」tab 是两级视图栈（v0.6 票 06）：合集实体行列表 ↔ 详情，
+        // 详情顶行一条返回导航（分类名 / 合集标题）。其余 tab 形态不动。
+        ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            spacing: 0
 
-            ListView {
-                id: entryList
+            RowLayout {
+                id: collectionBackNav
 
-                anchors.fill: parent
-                clip: true
-                visible: !window.inQueue
-                model: window.inQueue ? null : app.entries
+                visible: window.inCollectionDetail
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? Theme.controlHeight + Theme.space2 : 0
+                Layout.leftMargin: Theme.space4
+                Layout.rightMargin: Theme.space4
+                Layout.topMargin: Theme.space2
+                spacing: Theme.space3
 
-                delegate: MainEntryRow {
-                    width: entryList.width
-                    session: app
-                    onRecoveryClicked: key => window.recoverVideo(key)
-                    onPlayClicked: app.play(index)
-                    onOpenFolderClicked: app.openContainingFolder(index)
-                    onRemoveClicked: {
-                        // 记库路径而不是行号：对话框开着的时候模型可能因为下载完成而重排，
-                        // 行号会指错人，库路径不会。标题存一份同理，正文里的名字不该跟着变。
-                        confirmRemove.targetPath = model.libraryPath
-                        confirmRemove.targetTitle = model.title
-                        confirmRemove.open()
-                    }
+                Button {
+                    text: qsTr("返回")
+                    onClicked: app.exitCollection()
                 }
 
-                T.ScrollBar.vertical: ScrollBar {}
+                Text {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    text: app.categoryLabels[app.categoryIndex] + " / " + app.collectionDetailTitle
+                    color: Theme.fgMuted
+                    font.pixelSize: Theme.fontSizeBody
+                    font.weight: Theme.fontWeightRegular
+                    font.contextFontMerging: true
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: Theme.lineHeightBody
+                    elide: Text.ElideRight
+                }
             }
 
-            // 空态（EmptyState 归票 03）。三种：搜索没匹配上、这个分类下没有、库里什么都没有。
-            // 解析中与解析结果都不影响这里（票 18）：骨架与批次住解析窗，主列表全程自由。
-            // 三种文案收进两张表、状态收成一个下标：title 与 hint 各写一遍三岔判断的话，
-            // 加一种空态就要改两处。
-            //
-            // 表与下标声明在这个 Item 上、用 id 取：QML 的裸名字查找只走「本对象 → 文件根」，
-            // 不走对象父子链，写在 EmptyState 里直接读会 ReferenceError、空态整块不画
-            //（票 03 落地时就是这个样子，票 05 加回两个常空的 tab 时才在真窗口暴露）。
-            readonly property int emptyKind: app.searchText.trim().length > 0 ? 1
-                                             : app.categoryIndex > 0 ? 2 : 0
-            readonly property var emptyTitles: [qsTr("库里还没有条目"),
-                                                qsTr("没有匹配的条目"),
-                                                qsTr("这个分类下还没有条目")]
-            readonly property var emptyHints: [qsTr("粘贴一条链接开始下载。"),
-                                               qsTr("换个词，或清空搜索框看全部。"),
-                                               qsTr("换个分类看看，或粘贴一条链接下载。")]
+            Item {
+                id: listArea
 
-            EmptyState {
-                anchors.fill: parent
-                visible: !window.inQueue && entryList.count === 0
-                // categoryIndex 0 是「全部」：只有它还空着才是真的空库。
-                title: listArea.emptyTitles[listArea.emptyKind]
-                hint: listArea.emptyHints[listArea.emptyKind]
-            }
+                Layout.fillWidth: true
+                Layout.fillHeight: true
 
-            Loader {
-                anchors.fill: parent
-                active: window.inQueue
-                sourceComponent: DownloadQueue {
-                    session: app
-                    shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible && !playlistDialog.visible && !exitDialog.visible
-                    onRecoveryRequested: key => window.recoverVideo(key)
+                ListView {
+                    id: entryList
+
+                    anchors.fill: parent
+                    clip: true
+                    visible: !window.inQueue && !window.inCollectionList
+                    model: (window.inQueue || window.inCollectionList) ? null : app.entries
+
+                    delegate: MainEntryRow {
+                        width: entryList.width
+                        session: app
+                        onRecoveryClicked: key => window.recoverVideo(key)
+                        onPlayClicked: app.play(index)
+                        onOpenFolderClicked: app.openContainingFolder(index)
+                        onRemoveClicked: {
+                            // 记库路径而不是行号：对话框开着的时候模型可能因为下载完成而重排，
+                            // 行号会指错人，库路径不会。标题存一份同理，正文里的名字不该跟着变。
+                            confirmRemove.targetPath = model.libraryPath
+                            confirmRemove.targetTitle = model.title
+                            confirmRemove.open()
+                        }
+                    }
+
+                    T.ScrollBar.vertical: ScrollBar {}
+                }
+
+                // 合集实体行列表（v0.6 票 06）：封面 + 标题 + 库条目计数，点击进详情。
+                ListView {
+                    id: collectionList
+
+                    anchors.fill: parent
+                    clip: true
+                    visible: window.inCollectionList
+                    model: window.inCollectionList ? app.collections : null
+
+                    delegate: CollectionRow {
+                        width: collectionList.width
+                        title: model.title
+                        count: model.count
+                        coverSource: model.coverSource
+                        onOpened: app.enterCollection(index)
+                    }
+
+                    T.ScrollBar.vertical: ScrollBar {}
+                }
+
+                // 空态（EmptyState 归票 03）。三种：搜索没匹配上、这个分类下没有、库里什么都没有。
+                // 解析中与解析结果都不影响这里（票 18）：骨架与批次住解析窗，主列表全程自由。
+                // 三种文案收进两张表、状态收成一个下标：title 与 hint 各写一遍三岔判断的话，
+                // 加一种空态就要改两处。
+                //
+                // 表与下标声明在这个 Item 上、用 id 取：QML 的裸名字查找只走「本对象 → 文件根」，
+                // 不走对象父子链，写在 EmptyState 里直接读会 ReferenceError、空态整块不画
+                //（票 03 落地时就是这个样子，票 05 加回两个常空的 tab 时才在真窗口暴露）。
+                readonly property int emptyKind: app.searchText.trim().length > 0 ? 1
+                                                 : app.categoryIndex > 0 ? 2 : 0
+                readonly property var emptyTitles: [qsTr("库里还没有条目"),
+                                                    qsTr("没有匹配的条目"),
+                                                    qsTr("这个分类下还没有条目")]
+                readonly property var emptyHints: [qsTr("粘贴一条链接开始下载。"),
+                                                   qsTr("换个词，或清空搜索框看全部。"),
+                                                   qsTr("换个分类看看，或粘贴一条链接下载。")]
+
+                EmptyState {
+                    anchors.fill: parent
+                    visible: !window.inQueue
+                             && (window.inCollectionList ? collectionList.count : entryList.count) === 0
+                    // categoryIndex 0 是「全部」：只有它还空着才是真的空库。
+                    title: listArea.emptyTitles[listArea.emptyKind]
+                    hint: listArea.emptyHints[listArea.emptyKind]
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: window.inQueue
+                    sourceComponent: DownloadQueue {
+                        session: app
+                        shortcutsEnabled: !searchField.activeFocus && !web.showing && !discardDialog.visible && !playlistDialog.visible && !exitDialog.visible
+                        onRecoveryRequested: key => window.recoverVideo(key)
+                    }
                 }
             }
         }

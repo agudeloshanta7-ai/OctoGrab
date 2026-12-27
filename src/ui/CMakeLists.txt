@@ -54,6 +54,8 @@ qt_add_qml_module(octograb_ui
         ProvenanceBadge.qml
         EntryRow.qml
         MainEntryRow.qml
+        # v0.6 票 06 建 CollectionRow（合集实体行：封面 + 标题 + 计数，点击进详情）。
+        CollectionRow.qml
         DownloadQueue.qml
         QueueDiscardDialog.qml
         QueueExitDialog.qml

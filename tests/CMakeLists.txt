@@ -281,7 +281,28 @@ target_link_libraries(tst_namingtemplate PRIVATE
     octograb_core
 )
 
-foreach(test IN ITEMS tst_applicationservice tst_ytdlpadapter tst_coverfetcher tst_mediatranscoder tst_douyinadapter tst_dtkadapter tst_proxyprobe tst_provisioning tst_douyinenvironment tst_wechatoutput tst_wechatadapter tst_backendstatus tst_entrylist tst_uifont tst_pastedlink tst_namingtemplate)
+# 合集实体行聚合（v0.6 票 06）。核心聚合纯函数无 GUI；CollectionListModel 与
+# EntryListModel 的合集 scope 过滤随后同目标补进来（照 tst_entrylist 把 .cpp 直接编进的做法）。
+qt_add_executable(tst_collection
+    tst_collection.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/collectionlistmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/collectionlistmodel.h
+    ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/entrylistmodel.h
+    ${CMAKE_SOURCE_DIR}/src/app/tierchoices.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/tierchoices.h
+    ${CMAKE_SOURCE_DIR}/src/app/formatchoices.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/formatchoices.h
+)
+
+target_include_directories(tst_collection PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+
+target_link_libraries(tst_collection PRIVATE
+    Qt6::Test
+    octograb_core
+)
+
+foreach(test IN ITEMS tst_applicationservice tst_ytdlpadapter tst_coverfetcher tst_mediatranscoder tst_douyinadapter tst_dtkadapter tst_proxyprobe tst_provisioning tst_douyinenvironment tst_wechatoutput tst_wechatadapter tst_backendstatus tst_entrylist tst_uifont tst_pastedlink tst_namingtemplate tst_collection)
     add_test(NAME ${test} COMMAND ${test})
 
     # Qt 在 stderr 不是控制台时会丢弃 QTest 的输出，ctest 里失败的测试就会一点诊断信息都没有。

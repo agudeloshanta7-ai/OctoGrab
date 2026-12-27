@@ -30,6 +30,8 @@ qt_add_qml_module(octograb
 target_sources(octograb PRIVATE
     backendstatusmodel.h
     backendstatusmodel.cpp
+    collectionlistmodel.h
+    collectionlistmodel.cpp
     entrylistmodel.h
     entrylistmodel.cpp
     queueactions.h
