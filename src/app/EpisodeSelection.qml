@@ -102,6 +102,12 @@ QtObject {
         groups = next
     }
 
+    function editAvailableByNumber(number, patch) {
+        const index = rows.findIndex(r => !r.unavailable && r.number === number)
+        if (index >= 0)
+            edit(index, patch)
+    }
+
     function edit(index, patch) {
         const next = rows.slice()
         next[index] = Object.assign({}, rows[index], patch)

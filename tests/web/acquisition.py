@@ -56,9 +56,9 @@ with tempfile.TemporaryDirectory() as folder:
                       encoding="utf-8", newline="\n")
     for case in (sys.argv[1:] or ("same-current", "same-fragment", "same-fold", "same-gate",
                                  "same-faults", "same-stale", "same-rebuilt", "same-competing",
-                                 "linked-fold", "linked-gate", "linked-review")):
+                                 "linked-fold", "linked-gate", "linked-review", "linked-submit")):
         samples = media.copy()
-        if case == "linked-review":
+        if case in ("linked-review", "linked-submit"):
             # 预览支持前置 moov 的分段读取。保留第 7 集的画面标记，用 free 盒模拟大文件。
             video = media[7].parent / "seven.mp4"
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media[7]),
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as folder:
         with EpisodeSite(samples, case) as site:
             numbers = [1, 2, 4, 5, 6, 7, 8, 9, 10]
             site.current = case == "same-current"
-            site.review = case == "linked-review"
+            site.review = case in ("linked-review", "linked-submit")
             site.fragment = case == "same-fragment"
             review = [4, 5, 6, 7, 8] if site.faults else [8] if site.stale or site.rebuilt else []
             if site.review:

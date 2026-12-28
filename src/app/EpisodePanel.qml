@@ -258,10 +258,8 @@ ColumnLayout {
         text: panel.review?.row.name || ""
         placeholderText: panel.review?.row.title || qsTr("填写保存标题")
         onTextEdited: {
-            const index = panel.selection.rows.findIndex(r => !r.unavailable && r.number === panel.review.row.number)
+            panel.selection.editAvailableByNumber(panel.review.row.number, {name:text})
             panel.acquisition.rename(panel.reviewIndex, text)
-            if (index >= 0)
-                panel.selection.edit(index, {name:text})
         }
     }
     RowLayout {

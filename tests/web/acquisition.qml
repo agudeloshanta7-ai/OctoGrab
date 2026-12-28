@@ -92,12 +92,10 @@ TestCase {
         compare(host.qualityTierIndex, 0)
         toggle.click()
         compare(pane.pending, 9)
-        if (config.current || config.case === "linked-fold") {
+        if (config.current || config.case === "linked-fold" || config.case === "linked-submit") {
             const join = findChild(pane, "submitEpisodes")
             verify(!!join)
-            const partial = !config.current
-            if (partial)
-                a.unchoose(5)
+            const partial = config.case === "linked-submit"
             a.rename(1, "重逢")
             a.setLanguage(1, "zh")
             findChild(pane, "webQuality").currentIndex = 1
@@ -115,16 +113,18 @@ TestCase {
             compare(pane.episodes.pending, partial ? 1 : 0)
             verify(!!pane.submit(first))
             if (partial) {
-                verify(a.choose(5, config.urls[5]))
+                findChild(pane, "review7").click()
+                findChild(pane, "retryEpisode").click()
+                tryCompare(a, "state", "done", 16000)
                 compare(join.text, "加入 1 集")
                 join.click()
-                compare(host.tasks[8].url, config.urls[5])
+                compare(host.tasks[8].url, config.seven)
             }
             compare(host.downloads, 9)
             compare(pane.pending, 1)
             verify(!join.enabled)
         }
-        if (config.seven) {
+        if (config.case === "linked-review") {
             host.width = 620
             tryVerify(() => pane.compact && pane.panelWidth > 0)
             const count = findChild(pane, "reviewCount")

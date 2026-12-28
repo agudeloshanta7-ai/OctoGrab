@@ -29,6 +29,20 @@ TestCase {
         a.sample(id, info)
     }
 
+    function test_manualAcceptanceDuringRetryLocksOriginalMatch() {
+        const a = start([7])
+        play(a, "original")
+        a.retry(0)
+        const retry = a.token
+        a.markQueued("original")
+        compare(a.state, "done")
+        a.observe(retry, {source:"https://site/7", url:"late", protocol:"MP4"})
+        a.timeout(retry)
+        compare(a.results[0].match.url, "original")
+        compare(a.accepted, 1)
+        compare(a.ready.length, 0)
+    }
+
     function test_manualSubmissionSharesCandidateAcrossReviews() {
         const a = start([1,2])
         play(a, "one")

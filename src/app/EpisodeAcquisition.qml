@@ -24,13 +24,21 @@ QtObject {
 
     // 会话内两种入口共享，返回选集清除本批结果时仍保留。
     property var queuedUrls: []
+    signal candidateQueued(string url)
     signal episodeQueued(int number)
 
     function markQueued(url) {
-        if (!queuedUrls.includes(url))
+        if (!queuedUrls.includes(url)) {
             queuedUrls = queuedUrls.concat(url)
+            candidateQueued(url)
+        }
         const index = results.findIndex(r => r.match?.url === url && r.status !== "queued")
-        if (index >= 0 && index !== retryIndex) {
+        if (index >= 0) {
+            // 补取期间手选原匹配成功，废弃补取轮次，迟到结果不能覆盖已接受项。
+            if (index === retryIndex) {
+                retryIndex = -1
+                next()
+            }
             update(index, {status:"queued", error:""})
             episodeQueued(results[index].row.number)
         }

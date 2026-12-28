@@ -68,13 +68,9 @@ Rectangle {
     readonly property int pending: chosen + episodes.pending
     readonly property EpisodeSelection episodes: EpisodeSelection {}
     readonly property EpisodeAcquisition acquisition: EpisodeAcquisition {
-        onEpisodeQueued: number => {
-            const index = root.episodes.rows.findIndex(r => !r.unavailable && r.number === number)
-            if (index >= 0)
-                root.episodes.edit(index, {checked:false})
-        }
-        onQueuedUrlsChanged: {
-            root.rows = root.rows.map(r => !r.queued && queuedUrls.includes(r.media.url)
+        onEpisodeQueued: number => root.episodes.editAvailableByNumber(number, {checked:false})
+        onCandidateQueued: url => {
+            root.rows = root.rows.map(r => r.media.url === url
                 ? Object.assign({}, r, {checked:false, queued:true}) : r)
         }
         onResultsChanged: {
