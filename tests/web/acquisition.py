@@ -11,13 +11,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".scratch/v0.7/epis
 from fixture import Site, make_media
 
 
-class LinkedSite(Site):
+class EpisodeSite(Site):
     def page(self, episode):
         html = super().page(episode)
+        if self.current:
+            html = html.replace(b"list(0);", b"switchTo(1);")
+        if self.fragment:
+            html = html.replace(b"play(n);", b"location.hash = String(n); play(n);")
+        if self.same:
+            html = html.replace(b"const master = await", b"""
+                if (url === new URL(sources[2].url, location.href).href)
+                    fetch(new URL('audio.m3u8', url));
+                const master = await""")
         if episode == 2:
             audio = self.sources[2]["url"].rsplit("/", 1)[0] + "/audio.m3u8"
             html += f"<script>fetch('{audio}')</script>".encode()
-        if episode == 4 and self.gate:
+        if self.gate and (episode == 4 or self.same):
             # Simulate the user's play gesture only after the drawer is reopened.
             html += b"""<script>
             document.addEventListener('visibilitychange', () => {
@@ -37,14 +46,19 @@ with tempfile.TemporaryDirectory() as folder:
         'GROUP-ID="sound",NAME="中文",LANGUAGE="zh",URI="audio.m3u8"\n')
     master.write_text(playlist.replace("#EXT-X-STREAM-INF:", '#EXT-X-STREAM-INF:AUDIO="sound",'),
                       encoding="utf-8", newline="\n")
-    for case in ("linked-fold", "linked-gate"):
-        with LinkedSite(media, case) as site:
+    for case in (sys.argv[1:] or ("same-current", "same-fragment", "same-fold", "same-gate",
+                                 "same-faults", "same-stale", "same-rebuilt", "same-competing",
+                                 "linked-fold", "linked-gate")):
+        with EpisodeSite(media, case) as site:
             numbers = [1, 2, 4, 5, 6, 7, 8, 9, 10]
-            config = dict(home=site.home, gate=site.gate,
-                          urls=[site.origin + site.sources[n]["url"] for n in numbers])
+            site.current = case == "same-current"
+            site.fragment = case == "same-fragment"
+            review = [4, 5, 6, 7, 8] if site.faults else [8] if site.stale or site.rebuilt else []
+            config = dict(home=site.home, gate=site.gate, current=site.current,
+                          urls=["" if n in review else site.origin + site.sources[n]["url"] for n in numbers])
             subprocess.run(["build/msvc-ninja/tst_webselection.exe", "-input", "tests/web/acquisition.qml"],
                            env=dict(os.environ, OCTOGRAB_TEST_SITE=json.dumps(config),
                                     QT_FORCE_STDERR_LOGGING="1"), check=True, timeout=90)
-            assert site.actions == numbers, site.actions
+            assert site.actions == (numbers[1:] if site.current else numbers), site.actions
             assert site.interventions == ([4] if site.gate else []), site.interventions
             print(case, site.actions, flush=True)

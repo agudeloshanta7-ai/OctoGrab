@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QQuickItem>
+#include <QJsonObject>
 
 class WebVideoView : public QQuickItem
 {
@@ -21,6 +22,8 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void readEpisodes();
     Q_INVOKABLE void openEpisode(int attempt, const QString &page, const QString &href);
+    Q_INVOKABLE void switchEpisode(int attempt, const QString &page, const QString &label,
+                                   int number, const QString &show);
     Q_INVOKABLE void sampleEpisode(int attempt);
     Q_INVOKABLE void releaseEpisode();
     Q_INVOKABLE void discardPending(const QString &source, const QString &url);
@@ -44,5 +47,5 @@ private:
     bool m_fullScreen = false;
     bool m_comReady = false;
     void setError(const QString &message);
-    void readPage(int attempt);
+    void readPage(int attempt, const QJsonObject &action = {});
 };

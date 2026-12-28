@@ -42,6 +42,7 @@ Rectangle {
     readonly property int pending: chosen + episodes.pending
     readonly property EpisodeSelection episodes: EpisodeSelection {}
     readonly property EpisodeAcquisition acquisition: EpisodeAcquisition {
+        onSwitchPage: (token, page, label, number, show) => browser.switchEpisode(token, page, label, number, show)
         onOpenPage: (token, page, href) => browser.openEpisode(token, page, href)
         onReleased: browser.releaseEpisode()
     }
@@ -277,8 +278,18 @@ Rectangle {
             const a = root.acquisition
             const group = groups.find(g => g.label === a.label)
             const current = group?.items.filter(r => r.active) || []
-            info.active = current.length === 1 && current[0].href === info.page ? current[0].number : 0
+            const unique = !a.samePage || group?.items.filter(r => r.number === a.target.number).length === 1
+            info.active = unique && current.length === 1 && current[0].href === (a.samePage ? "" : info.page)
+                          ? current[0].number : 0
             a.sample(token, info)
+            // 已经在播时不再点击，直接核对同页已发现的播放资源。
+            if (a.samePage && info.initial && !info.clicked && info.active === a.target.number
+                    && info.episode === info.active) {
+                for (const {media} of root.rows) {
+                    if (media.url === info.src || (media.protocol === "HLS" && !media.attempt))
+                        a.observe(token, media)
+                }
+            }
         }
         onDiscovered: candidate => root.discover(candidate)
         onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
@@ -432,7 +443,7 @@ Rectangle {
             visible: root.selecting
             selection: root.episodes
             acquisition: root.acquisition
-            onResumeRequested: root.acquisition.resume(browser.address === root.acquisition.target.href)
+            onResumeRequested: root.acquisition.resume(root.acquisition.samePage || browser.address === root.acquisition.target.href)
             onRefresh: browser.readEpisodes()
         }
         Button {

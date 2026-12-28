@@ -106,6 +106,48 @@ TestCase {
         compare(a.visits.length, 1)
     }
 
+    function test_samePageTakeoverAndReview() {
+        const a = createTemporaryObject(fixture, this)
+        const source = "https://site/show"
+        a.start(source, "选集", [4,7,8].map(number => ({number, href:""})))
+        const old = a.token
+        a.sample(old, {page:source, initial:true, clicked:true, active:2, src:"blob:old"})
+        a.observe(old, {source, url:"five"})
+        a.sample(old, {page:source, active:2, episode:4})
+        a.timeout(old)
+        compare(a.state, "paused")
+        compare(a.target.number, 4)
+        a.resume(true)
+        const info = {page:source+"#4", active:4, episode:4, players:1, ready:3,
+                      src:"blob:old", declared:"four", duration:10}
+        a.observe(a.token, {source, url:"four", protocol:"HLS", duration:10})
+        a.sample(a.token, info)
+        a.sample(a.token, info)
+        compare(a.results.length, 0)
+        info.src = "blob:new"
+        a.sample(a.token, info)
+        a.sample(a.token, info)
+        compare(a.results[0].match.url, "four")
+        const id = a.token
+        for (const url of ["ad","seven","alternate","eight"])
+            a.observe(id, {source, url})
+        a.sample(id, {page:source, active:7, episode:7, players:2, sources:["seven","alternate"]})
+        compare(a.target.number, 8)
+        compare(a.results[1].status, "review")
+        compare(a.results[1].candidates.map(c => c.url), ["seven","alternate"])
+        a.sample(a.token, {initial:true, page:source, active:7, clicked:true})
+        a.sample(a.token, {page:source, active:9, episode:9})
+        compare(a.state, "paused")
+        a.stop()
+        a.resume()
+        a.sample(id, info)
+        a.timeout(id)
+        compare(a.target.number, 8)
+        a.reset()
+        a.sample(id, info)
+        compare(a.state, "idle")
+    }
+
     function test_serial() {
         const numbers = [1,2,4,5,6,7,8,9,10]
         const a = start(numbers)

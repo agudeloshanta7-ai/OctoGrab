@@ -10,7 +10,12 @@ QtObject {
         : state === "done" ? qsTr("获取完成，待确认")
         : state === "stopped" ? qsTr("获取已停止") : ""
     property string originPage
+    property string show
     property string label
+    readonly property bool samePage: !!target && !target.href
+    property string beforeSource
+    property int beforeNumber: 0
+    signal switchPage(int token, string page, string label, int number, string show)
     property var batch: []
     property var results: []
     readonly property var target: batch[results.length]
@@ -25,10 +30,11 @@ QtObject {
     signal openPage(int token, string page, string href)
     signal released()
 
-    function start(page, group, selected) {
-        if (state !== "idle" || !selected.length || selected.some(r => !r.href))
+    function start(page, group, selected, title = "") {
+        if (state !== "idle" || !selected.length || selected.some(r => !!r.href !== !!selected[0].href))
             return
         originPage = page
+        show = title
         label = group
         batch = selected.slice()
         next()
@@ -43,7 +49,12 @@ QtObject {
         state = target ? "running" : "done"
         if (target) {
             deadline.start()
-            openPage(token, originPage, target.href)
+            beforeSource = ""
+            beforeNumber = 0
+            if (samePage)
+                switchPage(token, originPage, label, target.number, show)
+            else
+                openPage(token, originPage, target.href)
         } else {
             released()
         }
@@ -72,7 +83,7 @@ QtObject {
         batch = []
         results = []
         candidates = []
-        originPage = label = ""
+        originPage = label = show = beforeSource = ""
     }
 
     function resume(onTarget = false) {
@@ -100,7 +111,7 @@ QtObject {
     }
 
     function observe(id, media) {
-        if (id !== token || (!running && !paused) || media.source !== target.href)
+        if (id !== token || (!running && !paused) || media.source !== (target.href || originPage))
             return
         candidates = candidates.filter(c => c.url !== media.url).concat(media)
     }
@@ -108,7 +119,20 @@ QtObject {
     function sample(id, info) {
         if (id !== token || !running)
             return
-        if (info.page !== target.href || info.login) {
+        const here = samePage ? info.page.split("#")[0] === originPage.split("#")[0]
+                              : info.page === target.href
+        if (!here || info.login) {
+            pause(id)
+            return
+        }
+        if (samePage && info.initial) {
+            beforeNumber = info.active || info.episode || 0
+            beforeSource = info.clicked ? info.src || "" : ""
+            return
+        }
+        // 旧选中态可晚于播放器更新，第三个集号则说明切换已被打断。
+        if (samePage && info.active && info.active !== target.number
+                && (verified || info.active !== beforeNumber)) {
             pause(id)
             return
         }
@@ -120,12 +144,14 @@ QtObject {
         if (info.players > 1) {
             // 播放器可能早于网络候选到达。等各自的声明都到齐，否则等到总时限。
             if (info.sources?.length === info.players
-                    && info.sources.every(url => candidates.some(c => c.url === url)))
+                    && info.sources.every(url => candidates.some(c => c.url === url))) {
+                candidates = candidates.filter(c => info.sources.includes(c.url))
                 finish("review")
+            }
             return
         }
         const match = candidates.find(c => c.url === info.declared && !c.restricted)
-        if (!match || info.players !== 1 || !(info.ready >= 2)
+        if ((samePage && beforeSource && info.src === beforeSource) || !match || info.players !== 1 || !(info.ready >= 2)
                 || /[\/_.-](ads?|preroll|preview|trailer|intro)([\/_.?-]|$)/i.test(match.url)
                 || results.some(r => r.match?.url === match.url))
             return

@@ -121,6 +121,28 @@ TestCase {
         pane.shutdown()
     }
 
+    function test_changedButtons() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        pane.present(site.url + "buttons", "")
+        tryCompare(site, "loaded", "buttons", 8000)
+        findChild(pane, "episodesTab").click()
+        tryVerify(() => pane.episodes.available.length === 4)
+        pane.episodes.selectAll(true)
+        findChild(pane, "acquireEpisodes").click()
+        const a = pane.acquisition
+        tryCompare(site, "loaded", "changed")
+        a.timeout(a.token)
+        for (const n of [1,2,4,5]) {
+            tryCompare(a, "paused", true)
+            compare(a.target.number, n)
+            a.skip()
+        }
+        compare(a.state, "done")
+        compare(site.actions, 0)
+        pane.shutdown()
+    }
+
     function test_navigation() {
         const host = createTemporaryObject(fixture, this, {width:1100})
         const pane = host.pane

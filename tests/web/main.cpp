@@ -55,6 +55,22 @@ class Site : public QTcpServer
             loaded = mode;
             emit changed();
             return;
+        } else if (path == "/buttons") {
+            body = R"html(<meta charset="utf-8"><nav aria-label="选集">
+                <button>第 1 集</button><button>第 2 集</button>
+                <button>第 4 集</button><button>第 5 集</button></nav>
+                <nav aria-label="选集 另一季"><button>第 1 集</button></nav>
+                <script>
+                const [one,two,four,five] = document.querySelectorAll("button")
+                document.addEventListener("click", e => {
+                    if (e.target !== one) return fetch("/action")
+                    two.hidden = true
+                    four.setAttribute("aria-disabled", "true")
+                    five.after(five.cloneNode(true))
+                    fetch("/ready/changed")
+                })
+                fetch("/ready/buttons")
+                </script>)html";
         } else if (path == "/guard") {
             body = R"(<meta charset="utf-8"><nav aria-label="选集">
                 <a href="/redirect">第 1 集</a><a href="/login">第 2 集</a>

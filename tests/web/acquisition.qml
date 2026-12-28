@@ -4,7 +4,7 @@ import OctoGrab.UI
 import "../../src/app" as App
 
 TestCase {
-    name: "LinkedPages"
+    name: "EpisodePages"
     when: windowShown
     readonly property var config: JSON.parse(linkedSite)
 
@@ -50,6 +50,8 @@ TestCase {
         pane.episodes.selectAll(true)
         pane.episodes.edit(2, {checked:false})
         const toggle = findChild(drawer, "webToggle")
+        if (config.current)
+            tryVerify(() => pane.rows.some(r => r.media.url === config.urls[0]))
         findChild(pane, "acquireEpisodes").click()
         const a = pane.acquisition
         tryVerify(() => a.target?.number === 2, 16000)
@@ -66,11 +68,15 @@ TestCase {
             findChild(pane, "resumeEpisodes").click()
             toggle.click()
         }
-        tryVerify(() => a.paused || a.state === "done", 45000)
+        tryVerify(() => a.paused || a.state === "done", 75000)
         compare(a.state, "done")
         verify(toggle.text.includes("待确认"))
         verify(toggle.activeFocus)
-        compare(a.results.map(r => r.match?.url), config.urls)
+        compare(a.results.map(r => r.match?.url ?? ""), config.urls)
+        for (let i = 0; i < config.urls.length; ++i)
+            compare(a.results[i].status, config.urls[i] ? "matched" : "review")
+        if (!config.urls[5])
+            compare(a.results[5].candidates.length, 2)
         compare(a.results[1].match.heights.length, 2)
         compare(a.results[1].match.audioLanguages, ["zh"])
         verify(!a.results[1].candidates.some(c => c.url.endsWith("/audio.m3u8")))

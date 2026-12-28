@@ -1,5 +1,6 @@
 // 在顶层文档按需读取。只接受有选集语义的可见分组和带明确集号的控件。
-(() => {
+(action => {
+    const buttons = []
     const visible = node => node.getClientRects().length > 0 &&
         node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
     const clean = text => (text || "").replace(/\s+/g, " ").trim()
@@ -20,7 +21,7 @@
         const items = []
         for (const node of group.querySelectorAll("a[href],button")) {
             if (node.closest(selector) !== group) continue
-            if (!visible(node) || node.disabled || node.getAttribute("aria-disabled") === "true" ||
+            if (!visible(node) || node.matches(':disabled') || node.closest('[inert],[aria-disabled=true],[aria-hidden=true],[hidden]') ||
                 node.closest('aside,[aria-label*="推荐"],[aria-label*="分页"],[aria-label*="预告"],.pagination,.recommendations')) continue
             const text = clean(node.innerText)
             if (/预告|花絮|推荐|trailer|preview/i.test(text + " " + node.title + " " + node.getAttribute("aria-label"))) continue
@@ -39,6 +40,8 @@
             } else if (!(node instanceof HTMLButtonElement) || node.form) continue
             if (++count > 1000) return {}
             const active = ["true", "page"].includes(node.getAttribute("aria-current"))
+            if (!href && name === action.label && number === action.number)
+                buttons.push(node)
             items.push({number, href, active, title: (match[3] || clean(node.title)).slice(0, 160)})
         }
         if (!items.length) continue
@@ -65,5 +68,18 @@
         login: [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(visible),
         src: player?.currentSrc, ready: player?.readyState, duration: player?.duration
     }
+    if (action.number) {
+        const group = groups.find(g => g.label === action.label)
+        const targets = group?.items.filter(r => r.number === action.number)
+        const selected = group?.items.filter(r => r.active)
+        if (location.href.split("#")[0] !== action.page || (action.show && action.show !== show)
+            || playback.login || buttons.length !== 1 || targets?.length !== 1 || selected.length > 1)
+            return {}
+        playback.initial = true
+        if (!targets[0].active && episode !== action.number) {
+            playback.clicked = true
+            buttons[0].click()
+        }
+    }
     return {show: show.length <= 160 ? show : "", groups, playback}
-})()
+})

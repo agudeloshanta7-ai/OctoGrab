@@ -8,7 +8,8 @@ ColumnLayout {
     id: panel
     required property EpisodeSelection selection
     required property EpisodeAcquisition acquisition
-    readonly property bool linked: selection.selected.length > 0 && selection.selected.every(r => !!r.href)
+    readonly property bool samePage: selection.selected.every(r => !r.href)
+    readonly property bool supported: samePage || selection.selected.every(r => !!r.href)
     signal resumeRequested()
     signal refresh()
     spacing: Theme.space2
@@ -114,15 +115,18 @@ ColumnLayout {
         visible: !panel.acquisition.active && panel.selection.selected.length > 0
         Label {
             wrapMode: Text.Wrap
-            text: panel.linked ? qsTr("依次打开所选 %1 集，可能需要登录或播放。收起后继续，不会自动下载。").arg(panel.selection.selected.length)
-                               : qsTr("当前仅支持独立链接。同页切集请回「资源」手选。")
+            Layout.fillWidth: true
+            text: !panel.supported ? qsTr("请将独立链接和同页选集分开获取。")
+                 : (panel.samePage ? qsTr("将在当前页依次切换所选 %1 集，可能需要登录或播放。收起后继续，不会自动下载。")
+                                   : qsTr("依次打开所选 %1 集，可能需要登录或播放。收起后继续，不会自动下载。"))
+                   .arg(panel.selection.selected.length)
         }
         Button {
             objectName: "acquireEpisodes"
             text: qsTr("获取所选")
-            visible: panel.linked
+            visible: panel.supported
             onClicked: panel.acquisition.start(panel.selection.group.page, panel.selection.group.label,
-                                                panel.selection.selected)
+                                                panel.selection.selected, panel.selection.group.show)
         }
     }
     Label {
@@ -137,7 +141,7 @@ ColumnLayout {
     Label {
         visible: panel.acquisition.paused
         wrapMode: Text.Wrap
-        text: qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
+        text: panel.samePage ? qsTr("请在原网页切到目标集并播放，再继续核对。") : qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
     }
     RowLayout {
         visible: panel.acquisition.active
