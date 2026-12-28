@@ -28,6 +28,15 @@ class EpisodeSite(Site):
             html = html.replace(b"list(0);", b"switchTo(1);")
         if self.fragment:
             html = html.replace(b"play(n);", b"location.hash = String(n); play(n);")
+        if self.early:
+            # 先取第 8 集子清单，再取主清单。只请求一次子清单，防止第二次响应掩盖丢失的时长。
+            variant = next(line for line in self.files[self.sources[8]["url"]].read_text().splitlines()
+                           if line and not line.startswith("#"))
+            html = html.replace(b"const master = await", b"""
+                const early = url === new URL(sources[8].url, location.href).href
+                    ? await (await fetch(new URL(%s, url))).text() : "";
+                const master = await""" % json.dumps(variant).encode())
+            html = html.replace(b"const manifest = await", b"const manifest = early || await")
         if self.same:
             html = html.replace(b"const master = await", b"""
                 if (url === new URL(sources[2].url, location.href).href)
@@ -57,7 +66,7 @@ with tempfile.TemporaryDirectory() as folder:
     master.write_text(playlist.replace("#EXT-X-STREAM-INF:", '#EXT-X-STREAM-INF:AUDIO="sound",'),
                       encoding="utf-8", newline="\n")
     for case in (sys.argv[1:] or ("same-current", "same-fragment", "same-fold", "same-gate",
-                                 "same-faults", "same-stale", "same-rebuilt", "same-competing",
+                                 "same-early", "same-faults", "same-stale", "same-rebuilt", "same-competing",
                                  "linked-fold", "linked-gate", "linked-review", "linked-submit")):
         samples = media.copy()
         if case in ("linked-review", "linked-submit"):
@@ -72,6 +81,7 @@ with tempfile.TemporaryDirectory() as folder:
         with EpisodeSite(samples, case) as site:
             numbers = [1, 2, 4, 5, 6, 7, 8, 9, 10]
             site.current = case == "same-current"
+            site.early = case == "same-early"
             site.review = case in ("linked-review", "linked-submit")
             site.fragment = case == "same-fragment"
             review = [4, 5, 6, 7, 8] if site.faults else [8] if site.stale or site.rebuilt else []

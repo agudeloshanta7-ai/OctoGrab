@@ -372,6 +372,14 @@ struct WebVideoView::Session : QObject
             manifest(candidate, {});
     }
 
+    static void mergeVariant(QVariantMap &master, const QVariantMap &variant)
+    {
+        if (variant.value("duration").toDouble() > 0)
+            master["duration"] = variant.value("duration");
+        if (!variant.value("restricted").toString().isEmpty())
+            master["restricted"] = variant.value("restricted");
+    }
+
     void manifest(QVariantMap c, const QString &body)
     {
         const auto source = c["source"].toString();
@@ -391,8 +399,12 @@ struct WebVideoView::Session : QObject
                 return;
             const auto sub = key(source, url.resolved(QUrl(ref)).toString(QUrl::FullyEncoded), c["attempt"].toInt());
             children.insert(sub);
-            if (playlist && sub != id)
+            if (playlist && sub != id) {
                 masters.insert(sub, id);
+                // WebView2 异步读取正文，子清单可能先于主清单完成。只合并同一来源和轮次的待发布项。
+                if (const auto it = waiting.constFind(sub); it != waiting.cend())
+                    mergeVariant(c, it.value());
+            }
         };
         for (const auto &raw : body.split('\n')) {
             const auto line = raw.trimmed();
@@ -419,7 +431,8 @@ struct WebVideoView::Session : QObject
         }
         c["heights"] = heights;
         c["audioLanguages"] = languages;
-        c["duration"] = duration;
+        if (!master)
+            c["duration"] = duration;
         if (body.contains("METHOD=SAMPLE-AES") || body.contains("KEYFORMAT=\"com.apple"))
             c["restricted"] = "暂不支持受保护的视频";
         else if (!master && body.startsWith("#EXTM3U") && !body.contains("#EXT-X-ENDLIST"))
@@ -427,10 +440,7 @@ struct WebVideoView::Session : QObject
         if (masters.contains(id)) {
             const auto parent = masters.value(id);
             if (waiting.contains(parent)) {
-                auto &entry = waiting[parent];
-                entry["duration"] = duration;
-                if (!c["restricted"].toString().isEmpty())
-                    entry["restricted"] = c["restricted"];
+                mergeVariant(waiting[parent], c);
             } else {
                 emit view->metadataChanged(source, parent.section('\n', 1, 1), duration,
                                            c["restricted"].toString(), c["attempt"].toInt());
