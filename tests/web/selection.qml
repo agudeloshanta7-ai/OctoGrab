@@ -32,7 +32,8 @@ TestCase {
             function webRecoveryInfo(key) {
                 return {title:"重逢", show:"海边", episodeNumber:4, paused:true, revision:revision}
             }
-            function downloadWebVideo() { ++downloads; return "" }
+            property var submitted
+            function downloadWebVideo(media) { submitted = media; ++downloads; return "" }
             App.WebVideoPane {
                 id: pane
                 anchors.fill: parent
@@ -63,6 +64,14 @@ TestCase {
         verify(prompt.text.includes("人工核对"))
         findChild(pane, "rejectCandidate").click()
         compare(host.downloads, 0)
+        tryCompare(findChild(pane, "candidateEditor"), "visible", false)
+        pane.download(0)
+        pane.discover(Object.assign({}, item, {episodeNumber:5}))
+        findChild(pane, "acceptCandidate").click()
+        compare(host.downloads, 0)
+        verify(pane.notice.includes("变化"))
+        tryCompare(findChild(pane, "candidateEditor"), "visible", false)
+        pane.discover(item)
         pane.download(0)
         ++host.revision
         findChild(pane, "acceptCandidate").click()
@@ -71,9 +80,11 @@ TestCase {
         tryCompare(findChild(pane, "candidateEditor"), "visible", false)
         pane.present("", "four")
         pane.discover(item)
+        pane.acquisition.results = [{row:{number:4, seasonId:"s2"}, match:item, status:"matched"}]
         pane.download(0)
         findChild(pane, "acceptCandidate").click()
         compare(host.downloads, 1, pane.notice)
+        compare(host.submitted.seasonId, "s2")
         compare(pane.replaceKey, "")
     }
 

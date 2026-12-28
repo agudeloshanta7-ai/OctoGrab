@@ -2103,6 +2103,24 @@ private slots:
         QVERIFY(!service.download(item, {}));
     }
 
+    void manualRecoveryCannotDuplicateKnownEpisode()
+    {
+        MainSeam seam;
+        WebMedia media;
+        media.page = kYouTubeUrl;
+        media.url = QUrl("https://cdn.test/ep4.mp4?sig=first");
+        const auto fourth = webMediaEntry(media, {}, 4, "海边", "sea-s1", {});
+        QVERIFY(seam.service.download(fourth, {}));
+        media.url = QUrl("https://cdn.test/manual.mp4");
+        const auto manual = webMediaEntry(media, "手选", 0, {}, {}, {});
+        seam.adapter.scriptDownloadFailure("timeout");
+        QVERIFY(seam.service.download(manual, {}));
+        media.url = QUrl("https://cdn.test/ep4.mp4?sig=second");
+        const auto fresh = webMediaEntry(media, {}, 4, "海边", "sea-s1", {});
+        QVERIFY(!seam.service.replaceWebSource(dedupeKey(manual), *fresh.web));
+        QCOMPARE(seam.service.library().entries().size(), 1);
+    }
+
     void failedEpisodeRecoveryWithoutPublicPage()
     {
         QTemporaryDir data;

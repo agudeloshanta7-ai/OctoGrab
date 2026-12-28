@@ -192,8 +192,6 @@ Rectangle {
 
     function enqueue(media, title, language, key, episode = null) {
         const data = Object.assign({}, media, {title})
-        if (!key)
-            delete data.episodeNumber
         if (episode) {
             data.episodeNumber = episode.number
             data.episodeId = episode.episodeId || ""
@@ -213,16 +211,16 @@ Rectangle {
 
     function submit(i, confirmed = null) {
         const r = rows[i]
-        if (replaceKey) {
+        if (replaceKey || confirmed) {
             const current = session.webRecoveryInfo(replaceKey)
-            if (!confirmed || confirmed !== r?.media || current.revision !== original.revision
+            if (!replaceKey || !confirmed || editor.snapshot !== r?.media || current.revision !== original.revision
                     || current.paused !== original.paused || current.url !== original.url)
                 return qsTr("原任务或候选已变化，请重新核对。")
         }
         if (!available(r))
             return qsTr("该资源当前不可下载")
-        const known = acquisition.results.find(result => result.match?.url === r.media.url)
-        const error = enqueue(r.media, caption(r), r.language, replaceKey, replaceKey ? null : known?.row)
+        const known = confirmed ? null : acquisition.results.find(result => result.match?.url === r.media.url)
+        const error = enqueue(confirmed || r.media, caption(r), r.language, replaceKey, known?.row)
         if (error)
             return error
         replaceKey = ""
@@ -235,13 +233,19 @@ Rectangle {
             if (!available(rows[i]))
                 return
             const media = rows[i].media
-            const known = acquisition.results.find(result => result.match?.url === media.url)
+            const known = acquisition.results.find(result => result.match?.url === media.url
+                && result.match.source === media.source)
             const number = media.episodeNumber || known?.row.number
             if (original.episodeNumber && number && original.episodeNumber !== number) {
                 notice = qsTr("候选为第 %1 集，不能替换第 %2 集。").arg(number).arg(original.episodeNumber)
                 return
             }
             editor.candidate = media
+            if (known && !media.seasonId && (!media.episodeNumber || media.episodeNumber === known.row.number)) {
+                editor.candidate = Object.assign({}, media, {episodeNumber:number, show:media.show || acquisition.show,
+                    episodeId:media.episodeId || known.row.episodeId, seasonId:known.row.seasonId})
+            }
+            editor.snapshot = media
             edit(i, 4)
             return
         }
@@ -974,7 +978,8 @@ Rectangle {
         id: editor
         objectName: "candidateEditor"
         property var candidate: null
-        onRejected: candidate = null
+        property var snapshot: null
+        onRejected: snapshot = candidate = null
         property int idx: 0
         property int mode: 0
         readonly property var row: root.rows[idx]
@@ -1024,7 +1029,7 @@ Rectangle {
             if (mode === 4) {
                 const paused = root.original.paused
                 root.notice = root.submit(idx, candidate) || (paused ? qsTr("地址已更新，任务仍暂停") : qsTr("已重新加入主窗口下载队列"))
-                candidate = null
+                snapshot = candidate = null
             }
         }
     }

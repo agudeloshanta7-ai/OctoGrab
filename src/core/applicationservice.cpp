@@ -1271,7 +1271,7 @@ QString ApplicationService::webDownloadConflict(const MediaEntry &entry, const Q
     const auto matches = [&](const MediaEntry &other) {
         const auto otherKey = dedupeKey(other);
         return otherKey == key || otherKey == addressKey
-               || (other.platform == entry.platform && other.webAddressKey == entry.contentId)
+               || (other.platform == entry.platform && other.webAddressKey == addressId)
                || (other.web && entry.web && !entry.web->url.isEmpty() && other.web->url == entry.web->url);
     };
     const auto active = [&](const Attempt &attempt) { return matches(attempt.entry); };
@@ -1520,13 +1520,14 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
             : entry.collection ? entry.collection->index.value_or(0) : 0;
         if (number && candidate.number && number != candidate.number)
             return false;
-        if (!original.seasonKey.isEmpty() && !candidate.seasonKey.isEmpty()) {
-            if (original.seasonKey != candidate.seasonKey)
-                return false;
-        } else if (!original.episodeKey.isEmpty() && !candidate.episodeKey.isEmpty()
-                   && original.episodeKey != candidate.episodeKey) {
+        // 剧季内的集号键与站点单集键不可互比。旧任务可从播放列表核对剧季。
+        if (entry.collection && entry.collection->id && !candidate.seasonKey.isEmpty()
+            && *entry.collection->id != "web-season-" + candidate.seasonKey)
             return false;
-        }
+        if (original.seasonKey.isEmpty() == candidate.seasonKey.isEmpty()
+            && !original.episodeKey.isEmpty() && !candidate.episodeKey.isEmpty()
+            && original.episodeKey != candidate.episodeKey)
+            return false;
         media.episode = original;
         media.audioLanguage = entry.web->audioLanguage;
         media.tier = options.tier;

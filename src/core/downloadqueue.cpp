@@ -55,8 +55,14 @@ MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number
     entry.mediaType = media.tier.mediaType;
     entry.contentId = webAddressId(media.url);
     entry.title = title.isEmpty() || title.contains("://") ? entry.platform : title;
-    if (number <= 0 || number > 9999)
+    if (number <= 0 || number > 9999) {
+        // 换源候选已经由本函数核对过标识，查重时复用同一份身份。
+        if (!media.episode.episodeKey.isEmpty()) {
+            entry.webAddressKey = entry.contentId;
+            entry.contentId = media.episode.episodeKey;
+        }
         return entry;
+    }
 
     // 只采信显式公开标识。标题、地址和筛选后的下标都不参与剧集键。
     static const QRegularExpression identifier(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,64}\z)"));
@@ -79,7 +85,7 @@ MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number
         entry.collection = Collection{CollectionKind::Playlist, show, "web-season-" + webDigest(scope), number};
     entry.web->episode = {number, named ? show : QString(),
                           season ? webDigest(scope) : QString(),
-                          valid(episodeId) ? webDigest(entry.platform.toUtf8() + "/id/" + episodeId.toUtf8()) : QString()};
+                          entry.webAddressKey.isEmpty() ? QString() : entry.contentId};
     return entry;
 }
 
@@ -334,7 +340,6 @@ QJsonObject encode(const QueueRecord &task)
             row.insert("episodeNumber", episode.number);
             row.insert("episodeShow", safeFailureReason(episode.show));
             row.insert("seasonDigest", episode.seasonKey);
-            row.insert("episodeDigest", episode.episodeKey);
         }
         if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
             row.insert("language", entry.web->audioLanguage);
@@ -410,10 +415,11 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
                 episode.number = row["episodeNumber"].toInt();
                 episode.show = safeFailureReason(row["episodeShow"].toString());
                 episode.seasonKey = row["seasonDigest"].toString();
-                episode.episodeKey = row["episodeDigest"].toString();
+                if (!entry.webAddressKey.isEmpty())
+                    episode.episodeKey = entry.contentId;
                 static const QRegularExpression digest(QStringLiteral(R"(\A(?:[0-9a-f]{24})?\z)"));
                 if (episode.number < 1 || episode.number > 9999
-                    || !digest.match(episode.seasonKey).hasMatch() || !digest.match(episode.episodeKey).hasMatch())
+                    || !digest.match(episode.seasonKey).hasMatch())
                     return std::nullopt;
             }
         } else {

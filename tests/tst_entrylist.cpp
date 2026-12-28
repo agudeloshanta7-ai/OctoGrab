@@ -201,6 +201,8 @@ private slots:
         auto page = entry("page", "嗅探");
         page.web.emplace();
         page.web->page = QUrl("https://page.test/watch?v=abc");
+        page.web->episode.number = 4;
+        page.web->episode.show = "海边";
         auto playlist = entry("hls", "清单");
         playlist.web.emplace();
         playlist.web->discovered = false;
@@ -218,6 +220,9 @@ private slots:
         QVERIFY(roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("重新播放"));
         QVERIFY(!roleAt(model, 0, EntryListModel::FailureReasonRole).toString().contains("请重试"));
         QCOMPARE(details(0).value("failure").toString(), "分片缺失。请重试。");
+        const auto original = model.webRecoveryInfo(dedupeKey(page));
+        QCOMPARE(original.value("show").toString(), "海边");
+        QCOMPARE(original.value("episodeNumber").toInt(), 4);
         QVERIFY(model.webRecoveryInfo(dedupeKey(playlist)).value("playlist").toBool());
         QVERIFY(model.webRecoveryInfo(dedupeKey(playlist)).value("paused").toBool());
         QVERIFY(roleAt(model, 1, EntryListModel::FailureReasonRole).toString().contains("M3U8"));
