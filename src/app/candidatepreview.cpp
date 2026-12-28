@@ -241,7 +241,7 @@ struct CandidatePreview::Job : QObject
             finish({}, png);
         });
         decoder.start(tool, {"-loglevel", "quiet", "-protocol_whitelist", "pipe",
-                             "-f", format, "-i", "pipe:0", "-frames:v", "1",
+                             "-f", format, "-i", "pipe:0", "-map", "0:V:0", "-frames:v", "1",
                              "-vf", "scale=320:180:force_original_aspect_ratio=decrease,setsar=1",
                              "-c:v", "png", "-f", "image2pipe", "pipe:1"});
         decoder.write(body);

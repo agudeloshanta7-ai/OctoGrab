@@ -26,18 +26,22 @@ Rectangle {
     property var rows: []
     property var previewMedia: null
     CandidatePreview { id: sample }
-    onPreviewMediaChanged: {
-        if (previewMedia && !previewMedia.restricted)
-            sample.start(previewMedia, session.previewTool(), session.previewProxy())
-        else
-            sample.cancel()
+    function openPreview(media) {
+        previewMedia = media
+        if (!media.restricted)
+            sample.start(media, session.previewTool(), session.previewProxy())
     }
+    onPreviewMediaChanged: if (!previewMedia || previewMedia.restricted) sample.cancel()
     onRowsChanged: {
         if (!previewMedia)
             return
         const row = rows.find(r => r.media.url === previewMedia.url && r.media.source === previewMedia.source)
-        if (!row || row.media.restricted)
-            previewMedia = row?.media || null
+        const next = row?.media
+        if (!next || next.attempt !== previewMedia.attempt || next.cookie !== previewMedia.cookie
+                || next.userAgent !== previewMedia.userAgent || next.protocol !== previewMedia.protocol)
+            previewMedia = null
+        else
+            previewMedia = next
     }
     onSelectingChanged: previewMedia = null
     onVisibleChanged: if (!visible) previewMedia = null
@@ -537,10 +541,10 @@ Rectangle {
                         width: Math.min(96, parent.width * 0.25)
                         height: 56
                         radius: 5
-                        clip: true
                         color: Theme.neutralMuted
                         Image {
                             id: cover
+                            clip: true
                             anchors.fill: parent
                             fillMode: Image.PreserveAspectCrop
                             source: card.media.thumbnail || ""
@@ -548,7 +552,7 @@ Rectangle {
                         Rectangle {
                             anchors.fill: parent
                             visible: cover.status === Image.Ready
-                            color: Theme.overlayBackdrop
+                            color: Theme.thumbnailScrim
                             Label {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 text: qsTr("网页封面")
@@ -566,7 +570,7 @@ Rectangle {
                                 color: cover.status === Image.Ready ? Theme.fgOnEmphasis : Theme.fgDefault
                             }
                             role: cover.status === Image.Ready ? Button.Ghost : Button.Default
-                            onClicked: root.previewMedia = card.media
+                            onClicked: root.openPreview(card.media)
                         }
                         Rectangle {
                             visible: card.media.duration > 0 && !card.media.restricted
@@ -574,12 +578,12 @@ Rectangle {
                             anchors.bottom: parent.bottom
                             width: duration.width + 8
                             height: 18
-                            color: Theme.overlayBackdrop
+                            color: Theme.thumbnailScrim
                             radius: 3
                             Label {
                                 id: duration
                                 anchors.centerIn: parent
-                                text: Math.floor(card.media.duration / 60) + ":" + ("0" + Math.floor(card.media.duration % 60)).slice(-2)
+                                text: root.durationText(card.media.duration)
                                 color: Theme.fgOnEmphasis
                                 font.pixelSize: Theme.fontSizeMeta
                             }
@@ -683,9 +687,8 @@ Rectangle {
                 Label {
                     objectName: "previewStatus"
                     Layout.fillWidth: true
-                    text: preview.media.restricted || sample.error || (!sample.frame ? qsTr("正在获取画面…")
-                          : qsTr("视频画面") + (preview.seconds > 0 ? " · " + Math.floor(preview.seconds / 60)
-                            + ":" + ("0" + Math.floor(preview.seconds % 60)).slice(-2) : ""))
+                    text: preview.media.restricted || ((sample.error || (sample.frame ? qsTr("视频画面")
+                          : qsTr("正在获取画面…"))) + (preview.seconds > 0 ? " · " + root.durationText(preview.seconds) : ""))
                 }
                 Label {
                     Layout.fillWidth: true
@@ -796,6 +799,10 @@ Rectangle {
         container.currentIndex = session.formatContainerIndex
         codec.currentIndex = session.formatCodecIndex
         audio.currentIndex = session.formatAudioIndex
+    }
+
+    function durationText(seconds) {
+        return Math.floor(seconds / 60) + ":" + ("0" + Math.floor(seconds % 60)).slice(-2)
     }
 
     function summary(media) {

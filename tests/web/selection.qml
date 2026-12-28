@@ -45,13 +45,15 @@ TestCase {
         pane.discover(slow)
         pane.discover({source: site.url, url: site.url + "other.mp4", protocol: "MP4", restricted: "受限"})
         tryVerify(() => !!findChild(pane, "preview1"))
-        for (const action of ["preview1", "closePreview", "clearCandidates", "end"]) {
+        for (const action of ["preview1", "closePreview", "refresh", "clearCandidates", "end"]) {
             pane.discover(slow)
             tryVerify(() => !!findChild(pane, "preview0"))
             findChild(pane, "preview0").click()
             tryCompare(site, "sampling", 1)
             if (action === "end")
                 pane.shutdown()
+            else if (action === "refresh")
+                pane.discover(Object.assign({}, slow, {attempt: 2}))
             else
                 findChild(pane, action).click()
             tryCompare(site, "sampling", 0)
@@ -101,6 +103,8 @@ TestCase {
             tryVerify(() => !!findChild(pane, "preview1"))
             findChild(pane, "preview1").click()
             tryVerify(() => findChild(pane, "previewStatus").text.includes(reason), 13000)
+            if (path === "big.m3u8")
+                verify(findChild(pane, "previewStatus").text.includes("0:16"))
             compare(frame.status, Image.Null)
             verify(pane.available(pane.rows[1]))
             verify(findChild(pane, "previewSource").visible)

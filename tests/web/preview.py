@@ -54,13 +54,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 with tempfile.TemporaryDirectory() as folder, chdir(folder), ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
     def generate(name, color, *options):
         subprocess.run([tool, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24",
                         "-t", "16", "-vf", f"drawbox=0:0:iw:ih/3:{color}:t=fill",
                         "-c:v", "libx264", "-preset", "ultrafast", "-g", "96", "-b:v", "1600k",
                         *options, name], check=True)
-    generate("main.mp4", "lime", "-movflags", "+faststart")
+    generate("video.mp4", "lime")
+    subprocess.run([tool, "-v", "error", "-i", "video.mp4", "-f", "lavfi", "-t", "0.04", "-i",
+                    "color=blue:s=1280x720", "-map", "0:v", "-map", "1:v", "-c:v:0", "copy",
+                    "-c:v:1", "mjpeg", "-disposition:v:1", "attached_pic",
+                    "-movflags", "+faststart", "main.mp4"], check=True)
     assert Path("main.mp4").stat().st_size > 2097152
     generate("low.m3u8", "cyan", "-hls_time", "4", "-hls_playlist_type", "vod")
     Path("big.m3u8").write_text(Path("low.m3u8").read_text().replace("low0.ts", "big.ts"))
@@ -70,6 +73,7 @@ with tempfile.TemporaryDirectory() as folder, chdir(folder), ThreadingHTTPServer
         "#EXT-X-STREAM-INF:RESOLUTION=640x360,BANDWIDTH=1400000\nlow.m3u8\n")
     config = dict(origin=f"http://127.0.0.1:{server.server_port}/", tool=str(tool), secret=secret)
     Path("work").mkdir()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     result = subprocess.run([root / "build/msvc-ninja/tst_webselection.exe", "-input",
                              root / "tests/web/selection.qml", "WebSelection::test_preview"],
                             cwd="work", env=dict(os.environ, OCTOGRAB_TEST_SITE=json.dumps(config),
