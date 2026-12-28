@@ -330,6 +330,39 @@ TestCase {
         pane.shutdown()
     }
 
+    function test_takeoverManualReview() {
+        const host = createTemporaryObject(fixture, this, {width:620})
+        const pane = host.pane
+        pane.showResources = pane.selecting = true
+        const a = pane.acquisition
+        const page = site.url + "manual"
+        const media = {source:page, url:site.url + "four.mp4", protocol:"MP4"}
+        a.start(page, "选集", [{number:4}, {number:5}])
+        a.resume(true)
+        a.observe(a.token, media)
+        a.sample(a.token, {page, active:4})
+        a.timeout(a.token)
+        verify(a.paused)
+        const manual = findChild(pane, "reviewLater")
+        verify(!!manual && manual.visible)
+        manual.click()
+        compare(a.target.number, 5)
+        compare(a.results[0].status, "review")
+        compare(a.ready.length, 0)
+        a.resume(true)
+        a.observe(a.token, media)
+        a.sample(a.token, {page, active:5, episode:4})
+        a.timeout(a.token)
+        verify(!manual.visible)
+        a.skip()
+        compare(a.state, "done")
+        verify(a.choose(0, media.url))
+        compare(host.downloads, 0)
+        pane.submitEpisodes()
+        compare(host.downloads, 1)
+        compare(host.submitted.episodeNumber, 4)
+    }
+
     function test_repeatedManifestKeepsRestriction() {
         const host = createTemporaryObject(fixture, this, {width:1100})
         const pane = host.pane

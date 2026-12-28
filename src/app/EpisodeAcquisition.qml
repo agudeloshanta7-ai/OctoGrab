@@ -103,6 +103,8 @@ QtObject {
     property int token: 0
     property var candidates: []
     property bool verified: false
+    property bool incompleteEvidence: false
+    readonly property bool canReviewLater: paused && incompleteEvidence && candidates.some(c => !c.restricted)
     property string previousSource
     property Timer deadline: Timer {
         interval: 12000
@@ -126,6 +128,7 @@ QtObject {
         detached = false
         ++token
         verified = false
+        incompleteEvidence = false
         previousSource = ""
         candidates = []
         state = target ? "running" : "done"
@@ -142,8 +145,11 @@ QtObject {
         }
     }
 
-    function pause(id) {
-        if (id !== token || !running)
+    function pause(id, keepForReview = false) {
+        if (id !== token)
+            return
+        incompleteEvidence = keepForReview
+        if (!running)
             return
         deadline.stop()
         previousSource = ""
@@ -182,6 +188,7 @@ QtObject {
     function resume(onTarget = false) {
         if (paused && onTarget && !detached) {
             verified = false
+            incompleteEvidence = false
             state = "running"
             deadline.start()
         } else if (paused || state === "stopped") {
@@ -196,11 +203,16 @@ QtObject {
         }
     }
 
+    function reviewLater() {
+        if (canReviewLater)
+            finish("review", null, qsTr("网页未提供完整集号，请预览并确认是第 %1 集后再采用。").arg(target.number))
+    }
+
     function timeout(id) {
         if (id !== token || !running)
             return
         if (!verified)
-            pause(id)
+            pause(id, incompleteEvidence)
         else
             finish(candidates.length ? "review" : "timeout")
     }
@@ -270,6 +282,10 @@ QtObject {
         }
         const previous = previousSource
         previousSource = ""
+        // 缺少选中态或播放器集号时只允许人工核对。明确指向另一集时不开放关联。
+        incompleteEvidence = (!info.active || info.active === target.number)
+                          && (!info.episode || info.episode === target.number)
+                          && (!info.active || !info.episode) && !info.needsPlay
         verified = info.active === target.number && info.episode === target.number && !info.needsPlay
         if (!verified)
             return

@@ -150,7 +150,8 @@ ColumnLayout {
     Label {
         visible: panel.acquisition.paused
         wrapMode: Text.Wrap
-        text: panel.samePage ? qsTr("请在原网页切到目标集并播放，再继续核对。") : qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
+        text: panel.acquisition.canReviewLater ? qsTr("网页未提供完整集号。可继续检查，或留待核对，稍后手动选择正片。")
+            : panel.samePage ? qsTr("请在原网页切到目标集并播放，再继续核对。") : qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
     }
     RowLayout {
         visible: panel.acquisition.active && !panel.review
@@ -169,6 +170,12 @@ ColumnLayout {
             text: qsTr("继续")
             visible: panel.acquisition.paused || panel.acquisition.state === "stopped"
             onClicked: panel.resumeRequested()
+        }
+        Button {
+            objectName: "reviewLater"
+            text: qsTr("留待核对")
+            visible: panel.acquisition.canReviewLater
+            onClicked: panel.acquisition.reviewLater()
         }
         Button { text: qsTr("跳过"); visible: panel.acquisition.paused; onClicked: panel.acquisition.skip() }
         Button {
