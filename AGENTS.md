@@ -10,6 +10,7 @@
 - **v0.4 已收口**，票 01–04 已完成。网页视频嗅探已集成到主窗口右侧栏，支持 HLS / MP4 点播、跨页选择、主队列下载与重新获取。Windows 包通过本机与全新 Windows 沙盒验收，范围见 `.scratch/v0.4/issues/04-integration.md`。
 - **v0.5 已收口**，票 01–14 已完成。支持多链接分组预览、下载队列批量管理、重启恢复、有限重试、磁盘空间检查、托盘与汇总通知。[Windows 便携包](https://github.com/agudeloshanta7-ai/OctoGrab/releases/tag/v0.5)的验收范围见 `.scratch/v0.5/issues/14-integration.md`。
 - **v0.6 已收口**，票 01–08 已完成。命名模板（预设+自定义）与五规则分目录、入库时生效只影响新下载、归档设置页实时预览、合集实体行+详情两级与列表/封面网格切换、库递归重建与老库标题兜底分组。整体验收与便携包见 `.scratch/v0.6/issues/08-integration.md`（已通过，未发布；全新沙盒干净 OS 复验受限留待后续）。
+- **v0.7 已收口**，票 01–11 已完成。网页嗅探支持候选预览、选集、逐集获取、集中核对与补取、单集去重及播放列表归档。受控页面验收与本地便携包见 `.scratch/v0.7/issues/11-integration.md`（未发布，未验证外站）。
 - 待办：订阅属 P3，待独立 grilling（见 `.scratch/v0.3/plan.md`「P3 与不做」）。
 
 技术栈：Qt 6.8 LTS + MSVC（VS 2022 工具集）+ CMake/Ninja + C++20，CTest 接入 Qt Test，应用服务层主接缝与适配器注入点可测。
