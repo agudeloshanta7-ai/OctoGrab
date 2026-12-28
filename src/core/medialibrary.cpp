@@ -131,6 +131,8 @@ QJsonObject sidecarObjectFor(const MediaEntry &entry,
     QJsonObject sidecar;
     sidecar.insert(kKeyPlatform, entry.platform);
     sidecar.insert(kKeyContentId, entry.contentId);
+    if (!entry.webAddressKey.isEmpty())
+        sidecar.insert("webAddressKey", entry.webAddressKey);
     sidecar.insert(kKeyTitle, entry.title);
     sidecar.insert(kKeySourceUrl, entry.sourceUrl.toString());
     // 缩略图地址跟着一起存：票 03 只靠扫描库目录重建索引，不存就重建不出条目行的图。
@@ -225,6 +227,7 @@ std::optional<MediaEntry> entryFromSidecarObject(const QJsonObject &sidecar)
     MediaEntry entry;
     entry.platform = platform;
     entry.contentId = contentId;
+    entry.readWebAddressKey(sidecar.value("webAddressKey").toString());
     entry.title = sidecar.value(kKeyTitle).toString();
     entry.sourceUrl = QUrl{sidecar.value(kKeySourceUrl).toString()};
     entry.thumbnailUrl = QUrl{sidecar.value(kKeyThumbnailUrl).toString()};

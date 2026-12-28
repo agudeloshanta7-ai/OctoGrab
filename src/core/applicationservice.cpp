@@ -1271,6 +1271,7 @@ QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
     const auto matches = [&](const MediaEntry &other) {
         const auto otherKey = dedupeKey(other);
         return otherKey == key || otherKey == addressKey
+               || (other.platform == entry.platform && other.webAddressKey == entry.contentId)
                || (other.web && entry.web && !entry.web->url.isEmpty() && other.web->url == entry.web->url);
     };
     const auto active = [&](const Attempt &attempt) { return matches(attempt.entry); };
@@ -1279,12 +1280,12 @@ QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
     if (std::ranges::any_of(m_running, active) || std::ranges::any_of(m_queued, active)
         || std::ranges::any_of(m_pendingRuns, [&](const PendingRun &run) {
                const auto runKey = dedupeKey(run.platform, run.contentId);
-               return runKey == key || runKey == addressKey;
+               return runKey == key || runKey == addressKey || (run.task && matches(run.task->request.entry));
            }))
         return tr("原任务进行中。请查看下载列表。");
     if (std::ranges::any_of(m_failed, [&](const QueueRecord &task) { return matches(task.request.entry); }))
         return tr("原任务已失败。请回到下载列表处理原任务。");
-    if (m_library.contains(entry.platform, entry.contentId) || m_library.contains(entry.platform, addressId))
+    if (std::ranges::any_of(m_library.entries(), matches))
         return tr("该视频已入库。请在媒体库中查看。");
     return {};
 }
@@ -1511,6 +1512,8 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
         media.tier = options.tier;
         media.format = options.format;
         entry.web = media;
+        if (!entry.webAddressKey.isEmpty())
+            entry.webAddressKey = webAddressId(media.url);
         entry.sourceUrl = media.requestSource();
         return true;
     };

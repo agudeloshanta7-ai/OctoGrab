@@ -44,6 +44,19 @@ TestCase {
         compare(s.selected[0].name, "开端")
     }
 
+    function test_reusedEpisodeIdAcrossSeasons() {
+        const s = createTemporaryObject(fixture, this)
+        const first = group([1], "第一季")
+        const second = group([1], "第二季")
+        first.items[0].episodeId = second.items[0].episodeId = "1"
+        s.read("https://example.org/show", "海边", [first, second])
+        verify(s.groups.every(g => !g.rows[0].episodeId))
+        first.seasonId = "s1"
+        second.seasonId = "s2"
+        s.read("https://example.org/show", "海边", [first, second])
+        verify(s.groups.every(g => g.rows[0].episodeId === "1"))
+    }
+
     function test_conflicts() {
         const s = createTemporaryObject(fixture, this)
         const g = group([1,1,2,3,3,4])

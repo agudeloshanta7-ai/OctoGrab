@@ -33,19 +33,12 @@ QtObject {
     function reconcile(items, previous) {
         const byNumber = new Map()
         const links = new Map()
-        const ids = new Map()
         for (const item of items) {
             const old = byNumber.get(item.number)
             const row = old || {number: item.number, href: item.href, title: item.title, episodeId: item.episodeId,
                                 checked: false, name: ""}
             if (old && old.episodeId !== item.episodeId)
                 row.episodeId = ""
-            if (item.episodeId) {
-                const other = ids.get(item.episodeId)
-                if (other && other !== row)
-                    other.episodeId = row.episodeId = ""
-                ids.set(item.episodeId, row)
-            }
             if (old && (!item.href || item.href !== old.href))
                 old.conflict = true
             byNumber.set(item.number, row)
@@ -77,11 +70,21 @@ QtObject {
         const active = group?.key
         const previous = new Map(groups.map(g => [g.key, g]))
         const next = []
+        const ids = new Map()
         for (const g of found) {
             const key = JSON.stringify([page, show, g.label, g.seasonId])
             const rows = reconcile(g.items, previous.get(key)?.rows ?? [])
-            for (const row of rows)
+            for (const row of rows) {
                 row.seasonId = g.seasonId
+                if (!row.episodeId || row.unavailable)
+                    continue
+                // 没有剧季范围时，两组复用同一 ID 可能是各季自己的编号。
+                const scope = JSON.stringify([g.seasonId, row.episodeId])
+                const other = ids.get(scope)
+                if (other && (!g.seasonId || other.number !== row.number))
+                    other.episodeId = row.episodeId = ""
+                ids.set(scope, row)
+            }
             next.push({key, page, site, show, label: g.label, rows})
             previous.delete(key)
         }

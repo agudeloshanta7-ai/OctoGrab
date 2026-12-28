@@ -59,7 +59,7 @@ MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number
         return entry;
 
     // 只采信显式公开标识。标题、地址和筛选后的下标都不参与剧集键。
-    static const QRegularExpression identifier(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,128}\z)"));
+    static const QRegularExpression identifier(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,64}\z)"));
     const auto valid = [](const QString &id) {
         return identifier.match(id).hasMatch() && safeFailureReason(id) == id;
     };
@@ -68,10 +68,13 @@ MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number
     if (title.isEmpty() || safeFailureReason(title) != title)
         entry.title = (named ? show + " " : QString()) + QStringLiteral("第 %1 集").arg(number);
     const auto scope = entry.platform.toUtf8() + '/' + (season ? seasonId.toUtf8() : QByteArray());
-    if (valid(episodeId))
-        entry.contentId = "web-episode-" + webDigest(scope + "/id/" + episodeId.toUtf8());
-    else if (season)
+    // 剧季内唯一原集号在页面增删单集 ID 时仍然稳定。
+    if (season || valid(episodeId))
+        entry.webAddressKey = entry.contentId;
+    if (season)
         entry.contentId = "web-episode-" + webDigest(scope + "/number/" + QByteArray::number(number));
+    else if (!entry.webAddressKey.isEmpty())
+        entry.contentId = "web-episode-" + webDigest(scope + "/id/" + episodeId.toUtf8());
     if (season && named)
         entry.collection = Collection{CollectionKind::Playlist, show, "web-season-" + webDigest(scope), number};
     return entry;
@@ -319,6 +322,8 @@ QJsonObject encode(const QueueRecord &task)
         row.insert("loginRequired", true);
     if (options.separateStreams)
         row.insert("separateStreams", true);
+    if (!entry.webAddressKey.isEmpty())
+        row.insert("webAddressKey", entry.webAddressKey);
     if (entry.web) {
         row.insert("web", entry.web->discovered ? "discovered" : "playlist");
         if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
@@ -381,6 +386,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
     MediaEntry entry;
     entry.platform = row["platform"].toString();
     entry.contentId = row["id"].toString();
+    entry.readWebAddressKey(row["webAddressKey"].toString());
     entry.sourceUrl = QUrl(row["source"].toString(), QUrl::StrictMode);
     if (row.contains("web")) {
         if (row["web"] != "discovered" && row["web"] != "playlist")

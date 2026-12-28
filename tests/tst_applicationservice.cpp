@@ -2127,6 +2127,7 @@ private slots:
         QCOMPARE(restored.collection, item.collection);
         QCOMPARE(restored.contentId, item.contentId);
         QCOMPARE(restored.title, item.title);
+        QVERIFY(next.service.webDownloadConflict(webMediaEntry(media, "手选", 0, {}, {}, {})).contains("暂停"));
         media.url = QUrl("https://other.test/new.mp4");
         const auto again = webMediaEntry(media, "改名", 4, "海边", "sea-s1", "ep4");
         QVERIFY(next.service.webDownloadConflict(again).contains("暂停"));
@@ -2172,6 +2173,7 @@ private slots:
         media.tier.quality = QualityTier::Resolution720;
         auto other = webMediaEntry(media, "改名", 4, "海边", "show1-s1", {});
         QCOMPARE(dedupeKey(other), dedupeKey(item));
+        QCOMPARE(webMediaEntry(media, "新版", 4, "海边", "show1-s1", "ep4").contentId, item.contentId);
         for (const QString season : {"show1-s2", "show2-s1"}) {
             other = webMediaEntry(media, "重逢", 4, "海边", season, {});
             QVERIFY(other.contentId != item.contentId);
@@ -2201,6 +2203,8 @@ private slots:
         QCOMPARE(stored.contentId, original.contentId);
         QVERIFY(stored.libraryPath.contains("/海边/4 - 重逢."));
         QVERIFY(!QJsonDocument(rebuilt.exportedEntries()).toJson().contains("secret"));
+        ApplicationService reopened{std::move(rebuilt)};
+        QVERIFY(reopened.webDownloadConflict(webMediaEntry(*item.web, {}, 0, {}, {}, {})).contains("已入库"));
     }
 
     void webMediaKeepsSnapshotAndDropsSessionOnIngest()

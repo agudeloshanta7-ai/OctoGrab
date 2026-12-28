@@ -4,6 +4,7 @@
 
 #include <QDate>
 #include <QHash>
+#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 #include <QUrl>
@@ -150,6 +151,15 @@ struct MediaEntry {
     QStringList subtitleLanguages;
     // 仅排队、暂停、失败重试使用。入库前移除。
     std::optional<WebMedia> web;
+    // 有稳定单集键时供手选核对同一候选。只保留地址摘要。
+    QString webAddressKey;
+
+    void readWebAddressKey(const QString &key)
+    {
+        static const QRegularExpression digest(QStringLiteral(R"(\Aweb-[0-9a-f]{24}\z)"));
+        if (contentId.startsWith("web-episode-") && digest.match(key).hasMatch())
+            webAddressKey = key;
+    }
 
     // 嗅探的来源页只能用来重新播放，不能替代用户确认的媒体地址。
     bool missingSource() const { return web ? web->url.isEmpty() : sourceUrl.isEmpty(); }
