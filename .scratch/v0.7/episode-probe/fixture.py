@@ -9,6 +9,7 @@ import re
 import secrets
 import subprocess
 from threading import Event, Thread
+from urllib.parse import urljoin
 
 
 # Markers are deliberately unrelated to the episode numbers or request order.
@@ -124,11 +125,13 @@ class Site:
         self.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.pages = ["/" + secrets.token_hex(8) for _ in range(11)]
         self.home = self.origin + self.pages[0]
-        self.case = case
         self.same = case.startswith("same")
         self.gate = case.endswith("-gate")
+        self.fold = self.gate or case.endswith("-fold")
         self.faults = case.endswith("-faults")
         self.stale = case.endswith("-stale")
+        self.competing = case.endswith("-competing")
+        self.rebuilt = self.competing or case.endswith("-rebuilt")
         self.late = []
         self.overlap = Event()
         self.actions = []
@@ -151,8 +154,11 @@ class Site:
         self.sources["LATE"] = dict(url=late)
         self.files[late] = media[2]
 
-    def media_id(self, name):
+    def media_id(self, name, *, variant=False):
         url = self.origin + self.sources[name]["url"]
+        if variant:
+            master = self.files[self.sources[name]["url"]].read_text().splitlines()
+            url = urljoin(url, next(line for line in master if line and not line.startswith("#")))
         return hashlib.sha256(url.encode()).hexdigest()
 
     def __enter__(self):
@@ -166,6 +172,7 @@ class Site:
 
     def page(self, episode):
         config = dict(pages=[] if self.same else self.pages, sources=self.sources, current=episode,
-                      gate=self.gate, faults=self.faults, stale=self.stale)
+                      gate=self.gate, faults=self.faults, stale=self.stale, rebuilt=self.rebuilt,
+                      competing=self.competing)
         template = Path(__file__).with_name("show.html").read_text(encoding="utf-8")
         return template.replace("/*CONFIG*/", json.dumps(config)).encode()

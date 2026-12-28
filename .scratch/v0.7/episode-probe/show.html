@@ -11,7 +11,7 @@
 <nav aria-label="选集"></nav>
 <main></main>
 <script>
-const {pages, sources, current, gate, faults, stale} = /*CONFIG*/;
+const {pages, sources, current, gate, faults, stale, rebuilt, competing} = /*CONFIG*/;
 const main = document.querySelector("main");
 const nav = document.querySelector("nav");
 const label = n => "第 " + n + " 集";
@@ -100,13 +100,24 @@ function play(n) {
 
 function switchTo(n) {
   document.title = "海边的一天 · " + label(n);
-  if (stale && n === 8) {
+  if ((stale || rebuilt) && n === 8) {
     // Even the selected episode and its public media metadata have changed.
-    // The player is still attached to episode 7's MediaSource.
+    // The player still shows episode 7, with either the same or a new MediaSource.
     main.querySelector("h2").textContent = label(n);
     main.querySelector("link").href = sources[n].url;
     list(n);
-    fetch(sources[n].url).then(r => r.text());
+    const url = new URL(sources[n].url, location.href);
+    fetch(url).then(r => r.text()).then(master => {
+      if (stale || competing) {
+        const variant = new URL(master.split("\n").find(s => s && !s.startsWith("#")), url);
+        fetch(variant).then(r => r.text());
+      }
+    });
+    if (rebuilt) {
+      // A new blob URL can still contain the previous episode.
+      const old = new URL(sources[n - 1].url, location.href);
+      playHls(main.querySelector("video"), old.href);
+    }
     fetch(sources.AD.url);
     fetch(sources.TRAILER.url);
     return;

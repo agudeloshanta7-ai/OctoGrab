@@ -28,6 +28,7 @@ static ComPtr<ICoreWebView2_4> web;
 static QJsonArray events;
 static int during = 0;
 static bool focusWhileHidden = false;
+static bool observersReady = false;
 
 static QString mediaId(const QString &url)
 {
@@ -56,18 +57,18 @@ void observe(WebVideoView *view, ICoreWebView2Controller *control, ICoreWebView2
     controller = control;
     web = browser;
     EventRegistrationToken token{};
-    controller->add_GotFocus(Callback<ICoreWebView2FocusChangedEventHandler>(
+    const HRESULT focus = controller->add_GotFocus(Callback<ICoreWebView2FocusChangedEventHandler>(
         [](ICoreWebView2Controller *sender, IUnknown *) -> HRESULT {
             BOOL visible = FALSE;
             if (FAILED(sender->get_IsVisible(&visible)) || !visible)
                 focusWhileHidden = true;
             return S_OK;
         }).Get(), &token);
-    web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+    const HRESULT requests = web->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
         [](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *args) {
             return recordRequest("request", args);
         }).Get(), &token);
-    web->add_WebResourceResponseReceived(Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
+    const HRESULT responses = web->add_WebResourceResponseReceived(Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
         [](ICoreWebView2 *, ICoreWebView2WebResourceResponseReceivedEventArgs *args) {
             ComPtr<ICoreWebView2WebResourceResponseView> response;
             int status = 0;
@@ -75,6 +76,7 @@ void observe(WebVideoView *view, ICoreWebView2Controller *control, ICoreWebView2
                 response->get_StatusCode(&status);
             return recordRequest(status / 100 == 2 ? "response" : "error", args);
         }).Get(), &token);
+    observersReady = SUCCEEDED(focus) && SUCCEEDED(requests) && SUCCEEDED(responses);
     QObject::connect(view, &WebVideoView::discovered, [](const auto &item) {
         record("candidate", item["url"].toString());
     });
@@ -102,7 +104,7 @@ static QJsonObject measure(WebVideoView *view, QObject *toggle)
 {
     auto data = evaluate(R"JS((() => {
         const v = document.querySelector("main video");
-        const result = {visibility: document.visibilityState, focus: document.hasFocus(),
+        const result = {visibility: document.visibilityState, focus: document.hasFocus(), src:v?.currentSrc,
             time:v?.currentTime, playing:v && !v.paused, muted:v?.muted,
             titleNumber:Number(document.title.match(/第\s*(\d+)\s*集/)?.[1])};
         if (v && v.readyState >= 2) {
@@ -118,6 +120,10 @@ static QJsonObject measure(WebVideoView *view, QObject *toggle)
         }
         return result;
     })())JS");
+    static QString previous;
+    const auto current = data.take("src").toString();
+    data["sourceChanged"] = !current.isEmpty() && current != previous;
+    previous = current;
     BOOL visible;
     if (SUCCEEDED(controller->get_IsVisible(&visible)))
         data["controller"] = bool(visible);
@@ -189,8 +195,9 @@ int main(int argc, char **argv)
     if (!file.open(QIODevice::ReadOnly))
         return 7;
     const auto script = QString::fromUtf8(file.readAll());
-    const auto page = [&](int number) { return evaluate(script.arg(number)); };
-    if (!QTest::qWaitFor([&] { return !page(0).isEmpty(); }, 5000))
+    const EpisodePage page{[&] { return evaluate(script.arg(0)); },
+                           [&](int number) { return evaluate(script.arg(number)); }};
+    if (!QTest::qWaitFor([&] { return !page.readState().isEmpty(); }, 5000))
         return 8;
     Acquisition acquisition(view, page);
     QJsonArray visibilityChanges;
@@ -224,7 +231,8 @@ int main(int argc, char **argv)
             auto pause = measure(view, toggle);
             pause["episode"] = n;
             pause["done"] = done;
-            pause["active"] = page(0)["active"];
+            pause["active"] = page.readState()["active"];
+            pause["eventCount"] = events.size();
             pause["prompt"] = summary && summary->property("visible").toBool()
                 && summary->property("text").toString() == prompt;
             pauses.append(pause);
@@ -246,6 +254,7 @@ int main(int argc, char **argv)
         window->setProperty("status", QString("获取完成，待确认"));
     report["finished"] = window->property("status").toString() == "获取完成，待确认";
     report["entries"] = service.library().entries().size();
+    report["observersReady"] = observersReady;
     report["visibilityChanges"] = visibilityChanges;
     report["focusWhileHidden"] = focusWhileHidden;
     report["results"] = results;
