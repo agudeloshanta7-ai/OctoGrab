@@ -58,11 +58,16 @@ struct WebVideoView::Session : QObject
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2_4> web;
     // 同一 URL 在跨页并发时无法区分响应，宁可忽略这一组。
-    struct Origin { QString source; int count = 0; };
+    struct Origin { QString source; int count = 0; int attempt = 0; };
     QHash<QString, Origin> requests;
     QHash<QString, quint64> revisions;
     quint64 epoch = 0;
     quint64 episodeRead = 0;
+    int attempt = 0;
+    QString expected;
+    bool opening = false;
+    bool arrived = false;
+    bool watching = false;
     quint64 serial = 0;
     QSet<QString> children;
     QSet<QString> pending;
@@ -184,6 +189,21 @@ struct WebVideoView::Session : QObject
         connect(view->window(), &QQuickWindow::afterAnimating, this, &Session::bounds);
         EventRegistrationToken token{};
         QPointer<Session> self(this);
+        watching = SUCCEEDED(web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) -> HRESULT {
+                if (!self || !self->attempt)
+                    return S_OK;
+                LPWSTR text = nullptr;
+                args->get_Uri(&text);
+                const auto uri = take(text);
+                const bool planned = self->opening && uri == self->expected;
+                self->opening = false;
+                self->arrived = false;
+                ++self->episodeRead;
+                if (!planned)
+                    emit self->view->interrupted(self->attempt);
+                return S_OK;
+            }).Get(), &token));
         web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
             [self](ICoreWebView2 *w, auto *) -> HRESULT {
                 if (self) {
@@ -191,6 +211,11 @@ struct WebVideoView::Session : QObject
                     w->get_Source(&text);
                     ++self->episodeRead;
                     self->view->m_address = take(text);
+                    if (self->attempt) {
+                        self->arrived = self->view->m_address == self->expected;
+                        if (!self->arrived)
+                            emit self->view->interrupted(self->attempt);
+                    }
                     emit self->view->addressChanged();
                 }
                 return S_OK;
@@ -231,9 +256,11 @@ struct WebVideoView::Session : QObject
                 req->get_Uri(&text);
                 auto &origin = self->requests[take(text)];
                 const auto page = self->view->m_address;
-                if (!origin.count++)
+                const int attempt = self->arrived ? self->attempt : 0;
+                if (!origin.count++) {
                     origin.source = page;
-                else if (origin.source != page)
+                    origin.attempt = attempt;
+                } else if (origin.source != page || origin.attempt != attempt)
                     origin.source.clear();
                 return S_OK;
             }).Get(), &token);
@@ -262,10 +289,12 @@ struct WebVideoView::Session : QObject
         if (request == requests.end())
             return;
         const auto source = request->source;
+        const int requestAttempt = request->attempt;
         if (!--request->count)
             requests.erase(request);
         int code = 0;
         if (!response || FAILED(response->get_StatusCode(&code)) || code / 100 != 2
+            || (requestAttempt && requestAttempt != attempt)
             || source != view->m_address || !webUrl(media) || !webUrl(source))
             return;
         ComPtr<ICoreWebView2HttpResponseHeaders> headers;
@@ -285,6 +314,7 @@ struct WebVideoView::Session : QObject
         web->get_DocumentTitle(&text);
         const auto title = take(text).trimmed();
         QVariantMap candidate{
+            {"attempt", requestAttempt},
             {"source", source}, {"url", url}, {"domain", QUrl(source).host()},
             {"title", title.isEmpty() ? media.fileName() : title}, {"duration", 0},
             {"protocol", hls ? "HLS" : "MP4"}, {"heights", QVariantList{}},
@@ -372,7 +402,8 @@ struct WebVideoView::Session : QObject
                 if (!c["restricted"].toString().isEmpty())
                     entry["restricted"] = c["restricted"];
             } else {
-                emit view->metadataChanged(source, parent.section('\n', 1), duration, c["restricted"].toString());
+                emit view->metadataChanged(source, parent.section('\n', 1), duration,
+                                           c["restricted"].toString(), c["attempt"].toInt());
             }
             return;
         }
@@ -462,26 +493,73 @@ void WebVideoView::navigate(const QString &address)
 
 void WebVideoView::readEpisodes()
 {
+    readPage(0);
+}
+
+void WebVideoView::openEpisode(int attempt, const QString &page, const QString &href)
+{
+    auto *s = m_session;
+    const QUrl origin(page, QUrl::StrictMode), url(href, QUrl::StrictMode);
+    if (!s || !s->web || !s->watching || !webUrl(origin) || !webUrl(url)
+        || url.scheme() != origin.scheme() || url.host() != origin.host()
+        || url.port() != origin.port() || href.contains('\\') || href.size() > 4096) {
+        emit interrupted(attempt);
+        return;
+    }
+    ++s->episodeRead;
+    s->attempt = attempt;
+    s->expected = href;
+    s->opening = true;
+    s->arrived = false;
+    if (FAILED(s->web->Navigate(href.toStdWString().c_str())))
+        emit interrupted(attempt);
+}
+
+void WebVideoView::releaseEpisode()
+{
+    if (auto *s = m_session) {
+        ++s->episodeRead;
+        s->attempt = 0;
+        s->opening = s->arrived = false;
+        s->expected.clear();
+    }
+}
+
+void WebVideoView::sampleEpisode(int attempt)
+{
+    if (m_session && m_session->attempt == attempt && m_session->arrived)
+        readPage(attempt);
+}
+
+void WebVideoView::readPage(int attempt)
+{
     auto *s = m_session;
     const QUrl page(m_address);
     QFile script(":/episodes.js");
     if (s && s->web && webUrl(page) && script.open(QIODevice::ReadOnly)) {
         const auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [self = QPointer<Session>(s), revision = ++s->episodeRead, page](HRESULT hr, LPCWSTR json) -> HRESULT {
+            [self = QPointer<Session>(s), revision = ++s->episodeRead, page, attempt](HRESULT hr, LPCWSTR json) -> HRESULT {
                 if (!self || revision != self->episodeRead)
                     return S_OK;
                 QJsonObject data;
                 if (SUCCEEDED(hr) && json && wcsnlen(json, 6000000) < 6000000)
                     data = QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object();
-                emit self->view->episodesRead(page.toString(QUrl::FullyEncoded), page.host(),
-                    data.value("show").toString(), data.value("groups").toArray().toVariantList());
+                const auto groups = data.value("groups").toArray().toVariantList();
+                if (attempt) {
+                    if (data.contains("playback"))
+                        emit self->view->playbackRead(attempt, data["playback"].toObject().toVariantMap(), groups);
+                } else {
+                    emit self->view->episodesRead(page.toString(QUrl::FullyEncoded), page.host(),
+                        data.value("show").toString(), groups);
+                }
                 return S_OK;
             });
         const auto source = QString::fromUtf8(script.readAll()).toStdWString();
         if (SUCCEEDED(s->web->ExecuteScript(source.c_str(), done.Get())))
             return;
     }
-    emit episodesRead({}, {}, {}, {});
+    if (!attempt)
+        emit episodesRead({}, {}, {}, {});
 }
 
 void WebVideoView::discardPending(const QString &source, const QString &url)

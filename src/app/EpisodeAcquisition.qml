@@ -1,0 +1,136 @@
+import QtQuick
+
+QtObject {
+    id: run
+    property string state: "idle"
+    readonly property bool active: state !== "idle"
+    readonly property bool running: state === "running"
+    readonly property bool paused: state === "paused"
+    readonly property string hint: paused ? qsTr("第 %1 集待接管").arg(target?.number)
+        : state === "done" ? qsTr("获取完成，待确认")
+        : state === "stopped" ? qsTr("获取已停止") : ""
+    property string originPage
+    property string label
+    property var batch: []
+    property var results: []
+    readonly property var target: batch[results.length]
+    property int token: 0
+    property var candidates: []
+    property bool verified: false
+    property Timer deadline: Timer {
+        interval: 12000
+        onTriggered: run.timeout(run.token)
+    }
+    signal openPage(int token, string page, string href)
+    signal released()
+
+    function start(page, group, selected) {
+        if (state !== "idle" || !selected.length || selected.some(r => !r.href))
+            return
+        originPage = page
+        label = group
+        batch = selected.slice()
+        next()
+    }
+
+    function next() {
+        deadline.stop()
+        ++token
+        verified = false
+        candidates = []
+        state = target ? "running" : "done"
+        if (target) {
+            deadline.start()
+            openPage(token, originPage, target.href)
+        } else {
+            released()
+        }
+    }
+
+    function pause(id) {
+        if (id !== token || !running)
+            return
+        deadline.stop()
+        state = "paused"
+    }
+
+    function stop() {
+        if (!running && !paused)
+            return
+        deadline.stop()
+        ++token
+        state = "stopped"
+        released()
+    }
+
+    function reset() {
+        stop()
+        state = "idle"
+        batch = []
+        results = []
+        candidates = []
+        originPage = label = ""
+    }
+
+    function resume(onTarget = false) {
+        if (paused && onTarget) {
+            verified = false
+            state = "running"
+            deadline.start()
+        } else if (paused || state === "stopped") {
+            next()
+        }
+    }
+
+    function skip() {
+        if (paused)
+            finish("skipped")
+    }
+
+    function timeout(id) {
+        if (id !== token || !running)
+            return
+        if (!verified)
+            pause(id)
+        else
+            finish(candidates.length ? "review" : "timeout")
+    }
+
+    function observe(id, media) {
+        if (id !== token || (!running && !paused) || media.source !== target.href)
+            return
+        candidates = candidates.filter(c => c.url !== media.url).concat(media)
+    }
+
+    function sample(id, info) {
+        if (id !== token || !running)
+            return
+        if (info.page !== target.href || info.login) {
+            pause(id)
+            return
+        }
+        verified = info.active === target.number && info.episode === target.number
+        if (!verified)
+            return
+        if (info.players > 1) {
+            finish("review")
+            return
+        }
+        const match = candidates.find(c => c.url === info.declared && !c.restricted)
+        if (!match || info.players !== 1 || !(info.ready >= 2)
+                || /[\/_.-](ads?|preroll|preview|trailer|intro)([\/_.?-]|$)/i.test(match.url)
+                || results.some(r => r.match?.url === match.url))
+            return
+        // blob 本身不标识来源。声明、唯一已加载清单和播放器时长必须互相印证。
+        const loaded = candidates.filter(c => c.protocol === "HLS" && c.duration > 0)
+        if (match.protocol === "MP4" ? info.src === match.url
+                : info.src?.startsWith("blob:") && loaded.length === 1 && loaded[0] === match
+                  && Math.abs(match.duration - info.duration) < 0.5)
+            finish("matched", match)
+    }
+
+    function finish(status, match = null) {
+        results = results.concat({row:target, candidates, status, match})
+        next()
+    }
+}

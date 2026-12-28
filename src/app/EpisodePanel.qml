@@ -7,6 +7,9 @@ import OctoGrab.UI
 ColumnLayout {
     id: panel
     required property EpisodeSelection selection
+    required property EpisodeAcquisition acquisition
+    readonly property bool linked: selection.selected.length > 0 && selection.selected.every(r => !!r.href)
+    signal resumeRequested()
     signal refresh()
     spacing: Theme.space2
 
@@ -28,7 +31,7 @@ ColumnLayout {
             font.weight: Theme.fontWeightSemibold
             text: panel.selection.group?.show || qsTr("剧名未知")
         }
-        Button { objectName: "refreshEpisodes"; text: qsTr("重新识别"); onClicked: panel.refresh() }
+        Button { objectName: "refreshEpisodes"; visible: !panel.acquisition.active; text: qsTr("重新识别"); onClicked: panel.refresh() }
     }
     Label {
         visible: !panel.selection.recognized
@@ -40,7 +43,7 @@ ColumnLayout {
         objectName: "episodeGroup"
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        visible: count > 0
+        visible: count > 0 && !panel.acquisition.active
         Accessible.name: qsTr("选择季和线路")
         // 下拉控件内部使用自动文本格式，网页标签不传入标记字符。
         model: panel.selection.groups.map(g => (g.stale ? qsTr("未对应 · ") : "")
@@ -50,7 +53,7 @@ ColumnLayout {
     }
     RowLayout {
         spacing: Theme.space2
-        visible: panel.selection.available.length > 0
+        visible: panel.selection.available.length > 0 && !panel.acquisition.active
         TextField {
             id: first
             objectName: "firstEpisode"
@@ -77,7 +80,7 @@ ColumnLayout {
     }
     RowLayout {
         spacing: Theme.space2
-        visible: panel.selection.rows.length > 0
+        visible: panel.selection.rows.length > 0 && !panel.acquisition.active
         Label {
             color: Theme.accentFg
             text: qsTr("已选 %1 集").arg(panel.selection.selected.length)
@@ -94,7 +97,7 @@ ColumnLayout {
         }
     }
     Label {
-        visible: text.length > 0
+        visible: text.length > 0 && !panel.acquisition.active
         color: Theme.dangerFg
         wrapMode: Text.Wrap
         maximumLineCount: 3
@@ -107,8 +110,87 @@ ColumnLayout {
                     other ? qsTr("其他组另有 %1 集已选").arg(other) : ""].filter(Boolean).join("\n")
         }
     }
+    RowLayout {
+        visible: !panel.acquisition.active && panel.selection.selected.length > 0
+        Label {
+            wrapMode: Text.Wrap
+            text: panel.linked ? qsTr("依次打开所选 %1 集，可能需要登录或播放。收起后继续，不会自动下载。").arg(panel.selection.selected.length)
+                               : qsTr("当前仅支持独立链接。同页切集请回「资源」手选。")
+        }
+        Button {
+            objectName: "acquireEpisodes"
+            text: qsTr("获取所选")
+            visible: panel.linked
+            onClicked: panel.acquisition.start(panel.selection.group.page, panel.selection.group.label,
+                                                panel.selection.selected)
+        }
+    }
+    Label {
+        visible: panel.acquisition.active
+        color: Theme.accentFg
+        text: {
+            const a = panel.acquisition
+            return (a.hint || qsTr("正在获取第 %1 集").arg(a.target?.number ?? ""))
+                    + qsTr(" · 已处理 %1/%2").arg(a.results.length).arg(a.batch.length)
+        }
+    }
+    Label {
+        visible: panel.acquisition.paused
+        wrapMode: Text.Wrap
+        text: qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
+    }
+    RowLayout {
+        visible: panel.acquisition.active
+        Button {
+            objectName: "resumeEpisodes"
+            text: qsTr("继续")
+            visible: panel.acquisition.paused || panel.acquisition.state === "stopped"
+            onClicked: panel.resumeRequested()
+        }
+        Button { text: qsTr("跳过"); visible: panel.acquisition.paused; onClicked: panel.acquisition.skip() }
+        Button {
+            text: qsTr("停止")
+            visible: panel.acquisition.running || panel.acquisition.paused
+            onClicked: panel.acquisition.stop()
+        }
+        Button {
+            visible: !panel.acquisition.running && !panel.acquisition.paused
+            text: qsTr("清除获取结果，返回选集")
+            onClicked: panel.acquisition.reset()
+        }
+    }
+    ListView {
+        id: progress
+        visible: panel.acquisition.active
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        model: panel.acquisition.batch.length
+        C.ScrollBar.vertical: ScrollBar {}
+        currentIndex: Math.min(count - 1, panel.acquisition.results.length)
+        delegate: RowLayout {
+            id: line
+            required property int index
+            readonly property var item: panel.acquisition.batch[index]
+            readonly property var result: panel.acquisition.results[index]
+            width: progress.width - Theme.space3
+            height: Theme.controlHeight + Theme.space2
+            Label {
+                text: qsTr("第 %1 集  ").arg(line.item?.number ?? "") + (line.item?.name || line.item?.title || "")
+                color: line.ListView.isCurrentItem ? Theme.accentFg : Theme.fgDefault
+            }
+            Label {
+                Layout.fillWidth: false
+                text: ({matched:qsTr("已匹配"), review:qsTr("待核对"), timeout:qsTr("超时"),
+                        skipped:qsTr("已跳过")})[line.result?.status] || (line.ListView.isCurrentItem
+                            ? (panel.acquisition.paused ? qsTr("待接管") : panel.acquisition.running ? qsTr("获取中") : qsTr("已停止"))
+                            : qsTr("待获取"))
+            }
+        }
+    }
     ListView {
         id: list
+        visible: !panel.acquisition.active
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true

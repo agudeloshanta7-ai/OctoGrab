@@ -484,6 +484,14 @@ Window {
         // 条目时是另一句；档位被可用性改掉时是 accent 那一句（票 06），所以颜色跟着 tone 走。
         // 行上的失败原因不在这里，在条目行第三行（下载失败要留在原地）。只在非空时出现。
         Text {
+            Layout.leftMargin: Theme.space4
+            Layout.topMargin: Theme.space2
+            visible: !web.showing && !!web.notice
+            text: qsTr("网页视频嗅探 · %1").arg(web.notice)
+            color: Theme.accentFg
+            font.pixelSize: Theme.fontSizeMeta
+        }
+        Text {
             id: noticeLabel
 
             Layout.fillWidth: true
@@ -935,6 +943,7 @@ Window {
         id: web
         anchors.fill: parent
         fullScreen: !!item?.videoFullScreen
+        notice: item?.acquisition.hint ?? ""
         onOpenRequested: window.showWeb()
         panel: WebVideoPane {
             session: app

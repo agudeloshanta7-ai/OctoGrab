@@ -38,12 +38,27 @@
                 href = url.href
             } else if (!(node instanceof HTMLButtonElement) || node.form) continue
             if (++count > 1000) return {}
-            items.push({number, href, title: (match[3] || clean(node.title)).slice(0, 160)})
+            const active = ["true", "page"].includes(node.getAttribute("aria-current"))
+            items.push({number, href, active, title: (match[3] || clean(node.title)).slice(0, 160)})
         }
         if (!items.length) continue
         if (labels.has(name)) return {}
         labels.add(name)
         groups.push({label: name, items})
     }
-    return {show: show.length <= 160 ? show : "", groups}
+    const articles = [...document.querySelectorAll('[itemtype="https://schema.org/TVEpisode"]')].filter(visible)
+    const article = articles.length === 1 ? articles[0] : null
+    const labelsForEpisode = article?.querySelectorAll('[itemprop="episodeNumber"]')
+    const text = labelsForEpisode?.length === 1 ? clean(labelsForEpisode[0].content || labelsForEpisode[0].innerText) : ""
+    const episode = Number(/^(?:第\s*(\d{1,4})\s*集|(?:ep\.?|episode)?\s*(\d{1,4}))$/i.exec(text)?.slice(1).find(Boolean) || 0)
+    const videos = [...(article?.querySelectorAll('[itemprop="video"] video') || [])].filter(visible)
+    const player = videos.length === 1 ? videos[0] : null
+    const links = player?.closest('[itemprop="video"]')?.querySelectorAll('[itemprop="contentUrl"]')
+    const declared = links?.length === 1 ? links[0].href || links[0].content : ""
+    const playback = {
+        page: location.href, episode, players: videos.length, declared,
+        login: [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(visible),
+        src: player?.currentSrc, ready: player?.readyState, duration: player?.duration
+    }
+    return {show: show.length <= 160 ? show : "", groups, playback}
 })()

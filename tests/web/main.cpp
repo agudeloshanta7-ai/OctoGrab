@@ -106,6 +106,7 @@ public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
         engine->rootContext()->setContextProperty("site", this);
+        engine->rootContext()->setContextProperty("linkedSite", qEnvironmentVariable("OCTOGRAB_TEST_SITE"));
     }
 };
 

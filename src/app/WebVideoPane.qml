@@ -41,6 +41,16 @@ Rectangle {
     readonly property int chosen: rows.filter(r => r.checked).length
     readonly property int pending: chosen + episodes.pending
     readonly property EpisodeSelection episodes: EpisodeSelection {}
+    readonly property EpisodeAcquisition acquisition: EpisodeAcquisition {
+        onOpenPage: (token, page, href) => browser.openEpisode(token, page, href)
+        onReleased: browser.releaseEpisode()
+    }
+    Timer {
+        running: root.acquisition.running
+        repeat: true
+        interval: 300
+        onTriggered: browser.sampleEpisode(root.acquisition.token)
+    }
     property bool selecting: false
     readonly property int others: rows.filter(r => r.other).length
     readonly property int panelWidth: videoFullScreen ? 0 : compact ? (showResources ? width : 0)
@@ -54,6 +64,15 @@ Rectangle {
     function present(address, key) {
         if (editor.visible || confirm.visible)
             return
+        if (acquisition.active && !address && !key) {
+            replaceKey = ""
+            selecting = true
+            folded = false
+            showResources = true
+            return
+        }
+        if (address || key)
+            acquisition.pause(acquisition.token)
         if (address || key) {
             folded = false
             showResources = false
@@ -72,6 +91,7 @@ Rectangle {
     }
 
     function visit(address) {
+        acquisition.pause(acquisition.token)
         notice = replaceKey ? qsTr("请重新播放，并点击对应视频的下载按钮") : ""
         locationField.text = address.trim()
         browser.proxyUrl = session.webProxyUrl
@@ -141,6 +161,7 @@ Rectangle {
     }
 
     function shutdown() {
+        acquisition.reset()
         browser.shutdown()
     }
 
@@ -191,7 +212,7 @@ Rectangle {
             Button {
                 objectName: "togglePanel"
                 text: root.panelWidth ? (root.compact ? qsTr("返回网页") : qsTr("收起资源栏"))
-                                      : qsTr("视频资源 (%1)").arg(root.rows.length)
+                                      : root.acquisition.hint || qsTr("视频资源 (%1)").arg(root.rows.length)
                 onClicked: {
                     if (root.compact)
                         root.showResources = !root.showResources
@@ -246,20 +267,35 @@ Rectangle {
         visible: width > 0 && !confirm.visible && !editor.visible && !root.exitPromptVisible
         onAddressChanged: {
             locationField.text = address
-            if (root.episodes.groups.length)
+            if (root.episodes.groups.length && !root.acquisition.active)
                 root.episodes.read("", "", [])
         }
-        onDiscovered: candidate => root.discover(candidate)
+        onInterrupted: token => root.acquisition.pause(token)
+        onPlaybackRead: (token, info, groups) => {
+            const a = root.acquisition
+            const group = groups.find(g => g.label === a.label)
+            const current = group?.items.filter(r => r.active) || []
+            info.active = current.length === 1 && current[0].href === info.page ? current[0].number : 0
+            a.sample(token, info)
+        }
+        onDiscovered: candidate => {
+            root.acquisition.observe(candidate.attempt, candidate)
+            root.discover(candidate)
+        }
         onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
-        onMetadataChanged: (source, url, duration, restricted) => {
+        onMetadataChanged: (source, url, duration, restricted, attempt) => {
             const i = root.rows.findIndex(r => r.media.source === source && r.media.url === url)
             if (i < 0)
                 return
             const media = root.rows[i].media
-            root.discover(Object.assign({}, media, {
+            if (media.attempt !== attempt)
+                return
+            const updated = Object.assign({}, media, {
                 duration: duration > 0 ? duration : media.duration,
                 restricted: restricted || media.restricted
-            }))
+            })
+            root.acquisition.observe(attempt, updated)
+            root.discover(updated)
         }
         onFullScreenChanged: {
             if (fullScreen) {
@@ -364,7 +400,8 @@ Rectangle {
                 role: root.selecting ? Button.Default : Button.Ghost
                 onClicked: {
                     root.selecting = true
-                    browser.readEpisodes()
+                    if (!root.acquisition.active)
+                        browser.readEpisodes()
                 }
             }
             Item { Layout.fillWidth: true }
@@ -396,6 +433,8 @@ Rectangle {
             anchors.topMargin: head.height
             visible: root.selecting
             selection: root.episodes
+            acquisition: root.acquisition
+            onResumeRequested: root.acquisition.resume(browser.address === root.acquisition.target.href)
             onRefresh: browser.readEpisodes()
         }
         Button {

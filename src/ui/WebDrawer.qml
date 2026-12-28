@@ -8,6 +8,7 @@ Item {
     readonly property alias item: loader.item
     property bool fullScreen: false
     property bool opened: false
+    property string notice
     property real reveal: opened ? 1 : 0
     readonly property bool showing: opened || reveal > 0
     signal openRequested()
@@ -97,7 +98,7 @@ Item {
             width: Theme.hitAreaToolbar
             height: Theme.hitAreaToolbar
             enabled: !loader.ending
-            text: drawer.opened ? qsTr("收起网页视频嗅探") : qsTr("网页视频嗅探")
+            text: drawer.opened ? qsTr("收起网页视频嗅探") : drawer.notice || qsTr("网页视频嗅探")
             hint: text
             Accessible.name: text
             Accessible.checkable: true
@@ -106,6 +107,14 @@ Item {
 
             contentItem: Item {
                 scale: toggle.pressAmount
+                Rectangle {
+                    anchors.right: parent.right
+                    visible: !drawer.showing && !!drawer.notice
+                    width: Theme.space2
+                    height: width
+                    radius: width / 2
+                    color: Theme.accentFg
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: Theme.radiusMd

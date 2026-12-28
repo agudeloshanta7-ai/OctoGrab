@@ -12,6 +12,7 @@ qt_add_qml_module(octograb
         SettingsWindow.qml
         WebVideoPane.qml
         EpisodeSelection.qml
+        EpisodeAcquisition.qml
         EpisodePanel.qml
 
     SOURCES

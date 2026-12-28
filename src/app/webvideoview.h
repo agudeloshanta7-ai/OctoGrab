@@ -20,6 +20,9 @@ public:
     Q_INVOKABLE void forward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void readEpisodes();
+    Q_INVOKABLE void openEpisode(int attempt, const QString &page, const QString &href);
+    Q_INVOKABLE void sampleEpisode(int attempt);
+    Q_INVOKABLE void releaseEpisode();
     Q_INVOKABLE void discardPending(const QString &source, const QString &url);
     Q_INVOKABLE void shutdown();
 
@@ -28,7 +31,9 @@ signals:
     void errorTextChanged();
     void proxyUrlChanged();
     void fullScreenChanged();
-    void metadataChanged(QString source, QString url, double duration, QString restricted);
+    void metadataChanged(QString source, QString url, double duration, QString restricted, int attempt);
+    void interrupted(int attempt);
+    void playbackRead(int attempt, QVariantMap info, QVariantList groups);
     void discovered(QVariantMap candidate);
     void episodesRead(QString page, QString site, QString show, QVariantList groups);
 
@@ -39,4 +44,5 @@ private:
     bool m_fullScreen = false;
     bool m_comReady = false;
     void setError(const QString &message);
+    void readPage(int attempt);
 };

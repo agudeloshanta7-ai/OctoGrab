@@ -1,0 +1,93 @@
+import QtQuick
+import QtTest
+import "../src/app" as App
+
+TestCase {
+    name: "Acquisition"
+    Component {
+        id: fixture
+        App.EpisodeAcquisition {
+            property var visits: []
+            onOpenPage: (token, page, href) => visits = visits.concat(href)
+        }
+    }
+
+    function start(numbers) {
+        const a = createTemporaryObject(fixture, this)
+        a.start("https://site/show", "选集", numbers.map(number =>
+            ({number, href:"https://site/" + number})))
+        return a
+    }
+
+    function play(a, url) {
+        const source = a.target.href
+        a.observe(a.token, {source, url, protocol:"MP4"})
+        a.sample(a.token, {page:source, active:a.target.number, episode:a.target.number,
+                 declared:url, src:url, ready:2, players:1})
+    }
+
+    function test_interruptions() {
+        const a = start([1,2,4,5,6,7])
+        play(a, "https://site/main")
+        const old = a.token
+        a.stop()
+        play(a, "https://site/late")
+        compare(a.visits.length, 2)
+        a.resume()
+        compare(a.visits, ["https://site/1","https://site/2","https://site/2"])
+        a.observe(old, {source:a.target.href, url:"https://site/late"})
+        a.sample(a.token, {page:a.target.href, active:2, episode:2})
+        a.timeout(old)
+        compare(a.state, "running")
+        a.timeout(a.token)
+        compare(a.results[1].status, "timeout")
+        a.sample(a.token, {page:"https://site/login"})
+        compare(a.state, "paused")
+        compare(a.target.number, 4)
+        a.resume(true)
+        play(a, "https://site/four")
+        compare(a.visits.length, 5)
+        a.timeout(a.token)
+        compare(a.state, "paused")
+        a.skip()
+        play(a, "https://site/main")
+        a.timeout(a.token)
+        compare(a.results[4].status, "review")
+        a.sample(a.token, {page:a.target.href, active:7, episode:7, players:2})
+        compare(a.results[5].status, "review")
+        a.reset()
+        a.timeout(old)
+        compare(a.state, "idle")
+        compare(a.results.length, 0)
+    }
+
+    function test_hls() {
+        const a = start([2,4])
+        const url = "https://site/master"
+        const master = {source:a.target.href, url, protocol:"HLS", heights:[720,360], audioLanguages:["en"]}
+        const info = {page:a.target.href, active:2, episode:2, players:1, ready:2,
+                      declared:url, src:"blob:https://site/a", duration:10}
+        a.observe(a.token, master)
+        a.sample(a.token, info)
+        compare(a.results.length, 0)
+        a.observe(a.token, Object.assign({}, master, {duration:10}))
+        a.sample(a.token, info)
+        compare(a.results[0].match.audioLanguages, ["en"])
+        play(a, "https://site/ads/show.mp4")
+        a.timeout(a.token)
+        compare(a.results[1].status, "review")
+    }
+
+    function test_serial() {
+        const numbers = [1,2,4,5,6,7,8,9,10]
+        const a = start(numbers)
+        for (const n of numbers) {
+            compare(a.target.number, n)
+            a.observe(a.token, {source:a.target.href, url:"https://site/preview/ad.mp4"})
+            play(a, "https://site/video/" + n)
+        }
+        compare(a.visits, numbers.map(n => "https://site/" + n))
+        compare(a.results.map(r => r.match.url), numbers.map(n => "https://site/video/" + n))
+        compare(a.state, "done")
+    }
+}
