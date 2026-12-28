@@ -20,6 +20,7 @@ class Site : public QTcpServer
     QString mode;
     int actions = 0;
     QPointer<QTcpSocket> expansion;
+    QPointer<QTcpSocket> latePlaylist;
 
     void serve(QTcpSocket *socket)
     {
@@ -91,6 +92,27 @@ class Site : public QTcpServer
                 }
                 fetch("/ready/" + (location.hash.slice(1) || "buttons"))
                 </script>)html";
+        } else if (path == "/late") {
+            body = R"html(<meta charset="utf-8"><nav aria-label="选集"><button>第 4 集</button></nav>
+                <article itemtype="https:&#47;&#47;schema.org/TVEpisode"><h2 itemprop="episodeNumber"></h2>
+                <div itemprop="video"><video></video><link itemprop="contentUrl" href="/master.m3u8"></div>
+                <div itemprop="video"><video></video><link itemprop="contentUrl" href="/other.mp4"></div></article>
+                <script>
+                document.querySelector("button").onclick = event => {
+                    event.target.setAttribute("aria-current", "true")
+                    document.querySelector("h2").innerText = "4"
+                    fetch("/other.mp4")
+                    fetch("/master.m3u8").then(() => fetch("/late.m3u8"))
+                }
+                fetch("/ready/late")
+                </script>)html";
+        } else if (path == "/master.m3u8") {
+            body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nlate.m3u8\n";
+        } else if (path == "/late.m3u8") {
+            latePlaylist = socket;
+            loaded = "held";
+            emit changed();
+            return;
         } else if (path == "/recovery") {
             body = R"(<meta charset="utf-8"><h1>海边</h1>
                 <nav aria-label="选集" data-season-id="sea-s1"><button aria-current="true">第 5 集</button></nav>
@@ -138,6 +160,15 @@ signals:
     void changed();
 
 public slots:
+    void finishLivePlaylist()
+    {
+        if (latePlaylist) {
+            latePlaylist->write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
+                                "Connection: close\r\n\r\n#EXTM3U\n#EXTINF:10,\nclip.ts\n");
+            latePlaylist->disconnectFromHost();
+        }
+    }
+
     void expand()
     {
         if (expansion) {

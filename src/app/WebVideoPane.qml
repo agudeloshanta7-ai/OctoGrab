@@ -161,6 +161,11 @@ Rectangle {
     function updateResource(candidate, round) {
         const next = rows.slice()
         const i = next.findIndex(r => r.media.source === candidate.source && r.media.url === candidate.url)
+        if (i >= 0 && next[i].round === round && next[i].media.attempt === candidate.attempt) {
+            // 重读主清单不一定重读子清单。只沿用已核实的限制和时长，不沿用旧凭据或集号。
+            const {restricted, duration} = next[i].media
+            candidate = acquisition.mergeMedia({restricted, duration}, candidate)
+        }
         const other = (candidate.duration > 0 && candidate.duration < 30)
                       || /\/(ads?|preroll|preview)\//i.test(candidate.url)
         const entry = {media: candidate, round, other: other, checked: false, name: "", language: "",

@@ -318,10 +318,13 @@ struct WebVideoView::Session : QObject
         const int requestAttempt = request->attempt;
         if (!--request->count)
             requests.erase(request);
+        // 已知子清单只能更新原轮次的主清单。切到下一集后仍需接收迟到的直播或保护提示。
+        const auto id = key(source, url, requestAttempt);
+        const bool knownChild = masters.contains(id);
         int code = 0;
         if (!response || FAILED(response->get_StatusCode(&code)) || code / 100 != 2
-            || (requestAttempt && requestAttempt != attempt)
-            || (source != view->m_address && !(samePage && arrived && source == expected))
+            || (!knownChild && requestAttempt && requestAttempt != attempt)
+            || (!knownChild && source != view->m_address && !(samePage && arrived && source == expected))
             || !webUrl(media) || !webUrl(source))
             return;
         ComPtr<ICoreWebView2HttpResponseHeaders> headers;
@@ -333,7 +336,6 @@ struct WebVideoView::Session : QObject
             || (!hls && !path.endsWith(".mp4") && !mime.startsWith("video/mp4")))
             return;
         // 同一集停止后立即继续，新请求不能被前一轮尚未发布的候选去重。
-        const auto id = key(source, url, requestAttempt);
         if (pending.contains(id) || (!hls && children.contains(id)))
             return;
         pending.insert(id);

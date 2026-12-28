@@ -330,6 +330,43 @@ TestCase {
         pane.shutdown()
     }
 
+    function test_repeatedManifestKeepsRestriction() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const media = {source:site.url, url:site.url + "master.m3u8", attempt:1, protocol:"HLS",
+                       restricted:"", duration:0}
+        pane.discover(Object.assign({}, media, {restricted:"暂不支持直播", duration:75}))
+        pane.discover(media)
+        verify(!pane.available(pane.rows[0]))
+        compare(pane.rows[0].media.duration, 75)
+        pane.download(0)
+        compare(host.downloads, 0)
+        pane.discover(Object.assign({}, media, {attempt:2}))
+        verify(pane.available(pane.rows[0]))
+        compare(pane.rows[0].media.duration, 0)
+    }
+
+    function test_latePlaylistRestriction() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const page = site.url + "late"
+        pane.present(page, "")
+        tryCompare(site, "loaded", "late", 8000)
+        const a = pane.acquisition
+        a.start(page, "选集", [{number:4}])
+        tryCompare(site, "loaded", "held")
+        tryCompare(a, "state", "done")
+        const url = site.url + "master.m3u8"
+        verify(a.choose(0, url))
+        compare(a.ready.length, 1)
+        site.finishLivePlaylist()
+        tryVerify(() => a.ready.length === 0)
+        verify(!a.choose(0, url))
+        verify(!pane.available(pane.rows.find(r => r.media.url === url)))
+        compare(pane.rows.length, 2)
+        pane.shutdown()
+    }
+
     function test_changedIdentity() {
         const host = createTemporaryObject(fixture, this, {width:1100})
         const pane = host.pane
