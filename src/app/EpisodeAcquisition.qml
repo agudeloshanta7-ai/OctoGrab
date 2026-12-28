@@ -19,6 +19,7 @@ QtObject {
     property var batch: []
     property var results: []
     property int retryIndex: -1
+    property bool detached: false
     readonly property int accepted: results.filter(r => r.status === "queued").length
     readonly property var ready: results.filter((r,i) => !!r.match && r.status !== "queued" && i !== retryIndex)
 
@@ -122,6 +123,7 @@ QtObject {
 
     function next() {
         deadline.stop()
+        detached = false
         ++token
         verified = false
         previousSource = ""
@@ -148,6 +150,16 @@ QtObject {
         state = "paused"
     }
 
+    function pauseForRecovery() {
+        pause(token)
+        if (paused) {
+            detached = true
+            ++token
+            candidates = []
+        }
+        released()
+    }
+
     function stop() {
         if (!running && !paused)
             return
@@ -168,7 +180,7 @@ QtObject {
     }
 
     function resume(onTarget = false) {
-        if (paused && onTarget) {
+        if (paused && onTarget && !detached) {
             verified = false
             state = "running"
             deadline.start()

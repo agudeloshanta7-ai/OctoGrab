@@ -77,6 +77,9 @@ MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number
         entry.contentId = "web-episode-" + webDigest(scope + "/id/" + episodeId.toUtf8());
     if (season && named)
         entry.collection = Collection{CollectionKind::Playlist, show, "web-season-" + webDigest(scope), number};
+    entry.web->episode = {number, named ? show : QString(),
+                          season ? webDigest(scope) : QString(),
+                          valid(episodeId) ? webDigest(entry.platform.toUtf8() + "/id/" + episodeId.toUtf8()) : QString()};
     return entry;
 }
 
@@ -326,6 +329,13 @@ QJsonObject encode(const QueueRecord &task)
         row.insert("webAddressKey", entry.webAddressKey);
     if (entry.web) {
         row.insert("web", entry.web->discovered ? "discovered" : "playlist");
+        const auto &episode = entry.web->episode;
+        if (episode.number) {
+            row.insert("episodeNumber", episode.number);
+            row.insert("episodeShow", safeFailureReason(episode.show));
+            row.insert("seasonDigest", episode.seasonKey);
+            row.insert("episodeDigest", episode.episodeKey);
+        }
         if (audioLanguage.match(entry.web->audioLanguage).hasMatch())
             row.insert("language", entry.web->audioLanguage);
     }
@@ -395,6 +405,17 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
         media.discovered = row["web"] == "discovered";
         if (media.discovered) {
             media.page = entry.sourceUrl;
+            if (row.contains("episodeNumber")) {
+                auto &episode = media.episode;
+                episode.number = row["episodeNumber"].toInt();
+                episode.show = safeFailureReason(row["episodeShow"].toString());
+                episode.seasonKey = row["seasonDigest"].toString();
+                episode.episodeKey = row["episodeDigest"].toString();
+                static const QRegularExpression digest(QStringLiteral(R"(\A(?:[0-9a-f]{24})?\z)"));
+                if (episode.number < 1 || episode.number > 9999
+                    || !digest.match(episode.seasonKey).hasMatch() || !digest.match(episode.episodeKey).hasMatch())
+                    return std::nullopt;
+            }
         } else {
             media.url = entry.sourceUrl;
             entry.sourceUrl = media.requestSource();

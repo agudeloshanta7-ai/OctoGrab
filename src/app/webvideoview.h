@@ -11,6 +11,7 @@ class WebVideoView : public QQuickItem
     Q_PROPERTY(QString errorText MEMBER m_error NOTIFY errorTextChanged)
     Q_PROPERTY(QString proxyUrl MEMBER m_proxy NOTIFY proxyUrlChanged)
     Q_PROPERTY(bool fullScreen MEMBER m_fullScreen NOTIFY fullScreenChanged)
+    Q_PROPERTY(bool recovering MEMBER m_recovering)
 
 public:
     explicit WebVideoView(QQuickItem *parent = nullptr);
@@ -45,6 +46,7 @@ private:
     Session *m_session = nullptr;
     QString m_address, m_error, m_proxy;
     bool m_fullScreen = false;
+    bool m_recovering = false;
     bool m_comReady = false;
     void setError(const QString &message);
     void readPage(int attempt, const QJsonObject &action = {});

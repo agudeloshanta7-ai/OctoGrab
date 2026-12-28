@@ -1288,10 +1288,15 @@ void EntryListModel::markQueuedFor(const QList<DownloadRequest> &accepted, const
 QVariantMap EntryListModel::webRecoveryInfo(const QString &key) const
 {
     for (const auto &row : m_rows) {
-        if (!row.task || !row.task->entry.web || dedupeKey(row.task->entry) != key)
+        if (!row.task || !row.task->entry.web || dedupeKey(row.task->entry) != key
+            || (row.downloadState != statePaused && row.downloadState != stateFailed))
             continue;
         const auto &entry = row.task->entry;
+        const auto &episode = entry.web->episode;
         return {{"title", entry.title}, {"domain", entry.platform},
+                {"revision", row.queueOrder},
+                {"show", entry.collection ? entry.collection->title : episode.show},
+                {"episodeNumber", entry.collection ? entry.collection->index.value_or(0) : episode.number},
                 {"page", safeTaskSource(entry)}, {"playlist", !entry.web->discovered},
                 {"paused", row.downloadState == statePaused},
                 {"url", entry.web->url.toString(QUrl::FullyEncoded)}};

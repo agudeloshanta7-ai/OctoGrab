@@ -1140,16 +1140,17 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
         || (text("protocol") != QStringLiteral("HLS") && text("protocol") != QStringLiteral("MP4")))
         return QStringLiteral("无法使用这个视频地址。请刷新网页。");
 
+    auto entry = webMediaEntry(media, text("title"), candidate.value("episodeNumber").toInt(),
+                               text("show"), text("seasonId"), text("episodeId"));
     if (!replaceKey.isEmpty()) {
         for (const auto &row : std::as_const(m_taken)) {
             if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
                 return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
         }
-        return m_service.replaceWebSource(replaceKey, media) ? QString() : tr("原任务已变化。请返回队列核对。");
+        return m_service.replaceWebSource(replaceKey, *entry.web) ? QString()
+            : tr("剧集不符、视频已被占用或原任务已变化。请核对原任务。");
     }
 
-    auto entry = webMediaEntry(media, text("title"), candidate.value("episodeNumber").toInt(),
-                               text("show"), text("seasonId"), text("episodeId"));
     if (const auto conflict = m_service.webDownloadConflict(entry); !conflict.isEmpty())
         return conflict;
     if (entry.mediaType == MediaType::Audio)

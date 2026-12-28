@@ -2103,6 +2103,62 @@ private slots:
         QVERIFY(!service.download(item, {}));
     }
 
+    void failedEpisodeRecoveryWithoutPublicPage()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        WebMedia media;
+        media.page = QUrl("https://www.youtube.com/private/secret?auth=secret");
+        media.url = QUrl("https://cdn.test/main.mp4?sig=secret");
+        media.cookie = "sid=secret";
+        media.audioLanguage = "zh-CN";
+        media.tier.quality = QualityTier::Resolution720;
+        media.format = {ContainerFormat::Mkv, VideoCodec::H265};
+        const auto item = webMediaEntry(media, "重逢", 4, "海边", {}, "ep4");
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.scriptDownloadFailure("Authorization: Bearer secret");
+            QVERIFY(first.service.download(item, {}));
+        }
+        MainSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        const auto &task = tasks.first();
+        QVERIFY(task.request.entry.web->page.isEmpty());
+        QCOMPARE(task.request.entry.web->episode.number, 4);
+        QCOMPARE(task.request.entry.web->episode.show, "海边");
+        QVERIFY(!task.failure.contains("secret"));
+        next.service.continueRestoredDownloads();
+        QCOMPARE(next.adapter.startedDownloads(), 0);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("secret"));
+        file.close();
+
+        media.url = QUrl("https://cdn.test/new.mp4?sig=secret");
+        media.audioLanguage.clear();
+        media.tier = {};
+        media.format = {};
+        const auto wrong = webMediaEntry(media, {}, 4, "海边", {}, "another");
+        QVERIFY(!next.service.replaceWebSource(dedupeKey(item), *wrong.web));
+        QVERIFY(next.service.replaceWebSource(dedupeKey(item), media));
+        QCOMPARE(next.adapter.startedDownloads(), 1);
+        const auto sent = *next.adapter.lastRequestedEntry();
+        QCOMPARE(sent.contentId, item.contentId);
+        QCOMPARE(sent.title, item.title);
+        QCOMPARE(sent.web->audioLanguage, "zh-CN");
+        QCOMPARE(sent.web->tier.quality, QualityTier::Resolution720);
+        QCOMPARE(sent.web->format.codec, VideoCodec::H265);
+        QCOMPARE(next.service.library().entries().size(), 1);
+        const auto stored = next.service.library().entries().first();
+        QVERIFY(!stored.web);
+        QFile sidecar(sidecarPathFor(stored.libraryPath));
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QVERIFY(!sidecar.readAll().contains("secret"));
+        QVERIFY(!next.service.replaceWebSource(dedupeKey(item), media));
+    }
+
     void webEpisodeRestart()
     {
         QTemporaryDir data;
@@ -2112,6 +2168,9 @@ private slots:
         media.url = QUrl("https://cdn.test/file?signature=secret");
         media.cookie = "sid=secret";
         auto item = webMediaEntry(media, "重逢", 4, "海边", "sea-s1", "ep4");
+        auto other = media;
+        other.url = QUrl("https://cdn.test/05.mp4?sig=secret");
+        const auto fifth = webMediaEntry(other, "归途", 5, "海边", "sea-s1", "ep5");
         {
             MainSeam first;
             first.service.restoreQueue(path);
@@ -2119,11 +2178,16 @@ private slots:
             first.adapter.scriptPauseSupport(true);
             QVERIFY(first.service.download(item, {}));
             QVERIFY(first.service.pauseDownload(item.platform, item.contentId));
+            QVERIFY(first.service.download(fifth, {}));
+            QVERIFY(first.service.pauseDownload(fifth.platform, fifth.contentId));
         }
         MainSeam next;
         const auto tasks = next.service.restoreQueue(path);
-        QCOMPARE(tasks.size(), 1);
-        const auto &restored = tasks.first().request.entry;
+        QCOMPARE(tasks.size(), 2);
+        QVERIFY(next.service.activeDownloads().value(dedupeKey(fifth)) == ActiveDownload::Paused);
+        QVERIFY(!next.service.replaceWebSource(dedupeKey(item), other));
+        const auto &restored = tasks.first().request.entry.contentId == item.contentId
+            ? tasks.first().request.entry : tasks.last().request.entry;
         QCOMPARE(restored.collection, item.collection);
         QCOMPARE(restored.contentId, item.contentId);
         QCOMPARE(restored.title, item.title);
@@ -2132,6 +2196,18 @@ private slots:
         const auto again = webMediaEntry(media, "改名", 4, "海边", "sea-s1", "ep4");
         QVERIFY(next.service.webDownloadConflict(again).contains("暂停"));
         QVERIFY(!next.service.download(again, {}));
+        for (const auto &wrong : {webMediaEntry(media, {}, 5, "海边", "sea-s1", "ep5"),
+                                  webMediaEntry(media, {}, 4, "海边", "sea-s2", "ep4")})
+            QVERIFY(!next.service.replaceWebSource(dedupeKey(item), *wrong.web));
+        QSignalSpy updated(&next.service, &ApplicationService::pausedWebSourceUpdated);
+        QVERIFY(next.service.replaceWebSource(dedupeKey(item), *again.web));
+        QCOMPARE(updated.size(), 1);
+        const auto sent = get<DownloadRequest>(updated.first().first()).entry;
+        QCOMPARE(sent.title, item.title);
+        QCOMPARE(sent.collection, item.collection);
+        QCOMPARE(sent.web->url, media.url);
+        QCOMPARE(next.service.activeDownloads().value(dedupeKey(item)), ActiveDownload::Paused);
+        QVERIFY(next.service.webDownloadConflict(fifth).contains("暂停"));
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QVERIFY(!file.readAll().contains("secret"));

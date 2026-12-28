@@ -70,6 +70,16 @@
         login: [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(visible),
         src: player?.currentSrc, ready: player?.readyState, duration: player?.duration
     }
+    if (action.candidate) {
+        // 不按页面地址给预取、广告或上一集迟到的请求贴集号。
+        if (!episode || playback.players !== 1 ||
+            (playback.src !== action.candidate && playback.declared !== action.candidate)) return {}
+        const current = groups.flatMap(g => g.items.filter(r => r.active)
+            .map(r => ({...r, seasonId:g.seasonId})))
+        if (current.length > 1 || (current.length && current[0].number !== episode)) return {}
+        return {episodeNumber:episode, show:show.slice(0, 160),
+                seasonId:current[0]?.seasonId, episodeId:current[0]?.episodeId}
+    }
     if (action.number) {
         const group = groups.find(g => g.label === action.label)
         const targets = group?.items.filter(r => r.number === action.number)

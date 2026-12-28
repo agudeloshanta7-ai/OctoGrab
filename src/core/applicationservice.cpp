@@ -1262,7 +1262,7 @@ bool ApplicationService::download(const MediaEntry &entry,
     return !downloadBatch({DownloadRequest{entry, backend}}, tier, format).isEmpty();
 }
 
-QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
+QString ApplicationService::webDownloadConflict(const MediaEntry &entry, const QString &replaceKey) const
 {
     const auto key = dedupeKey(entry);
     // 手选及旧任务只存地址摘要，重启后也能核对相同候选，不改写原键。
@@ -1275,7 +1275,9 @@ QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
                || (other.web && entry.web && !entry.web->url.isEmpty() && other.web->url == entry.web->url);
     };
     const auto active = [&](const Attempt &attempt) { return matches(attempt.entry); };
-    if (std::ranges::any_of(m_paused, active))
+    if (std::ranges::any_of(m_paused, [&](const Attempt &attempt) {
+            return dedupeKey(attempt.entry) != replaceKey && active(attempt);
+        }))
         return tr("原任务已暂停。请在下载列表中继续。");
     if (std::ranges::any_of(m_running, active) || std::ranges::any_of(m_queued, active)
         || std::ranges::any_of(m_pendingRuns, [&](const PendingRun &run) {
@@ -1283,7 +1285,9 @@ QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
                return runKey == key || runKey == addressKey || (run.task && matches(run.task->request.entry));
            }))
         return tr("原任务进行中。请查看下载列表。");
-    if (std::ranges::any_of(m_failed, [&](const QueueRecord &task) { return matches(task.request.entry); }))
+    if (std::ranges::any_of(m_failed, [&](const QueueRecord &task) {
+            return dedupeKey(task.request.entry) != replaceKey && matches(task.request.entry);
+        }))
         return tr("原任务已失败。请回到下载列表处理原任务。");
     if (std::ranges::any_of(m_library.entries(), matches))
         return tr("该视频已入库。请在媒体库中查看。");
@@ -1505,9 +1509,25 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
 {
     if (!media.validSource())
         return false;
+    if (media.discovered && !webDownloadConflict(webMediaEntry(media, {}, 0, {}, {}, {}), key).isEmpty())
+        return false;
     const auto update = [&](MediaEntry &entry, const TaskOptions &options) {
         if (options.localProcessing || !entry.web || entry.web->discovered != media.discovered)
             return false;
+        const auto &original = entry.web->episode;
+        const auto &candidate = media.episode;
+        const int number = original.number ? original.number
+            : entry.collection ? entry.collection->index.value_or(0) : 0;
+        if (number && candidate.number && number != candidate.number)
+            return false;
+        if (!original.seasonKey.isEmpty() && !candidate.seasonKey.isEmpty()) {
+            if (original.seasonKey != candidate.seasonKey)
+                return false;
+        } else if (!original.episodeKey.isEmpty() && !candidate.episodeKey.isEmpty()
+                   && original.episodeKey != candidate.episodeKey) {
+            return false;
+        }
+        media.episode = original;
         media.audioLanguage = entry.web->audioLanguage;
         media.tier = options.tier;
         media.format = options.format;

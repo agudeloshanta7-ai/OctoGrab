@@ -28,6 +28,10 @@ TestCase {
             property int formatCodecIndex: 0
             property int formatAudioIndex: 0
             property int downloads: 0
+            property int revision: 1
+            function webRecoveryInfo(key) {
+                return {title:"重逢", show:"海边", episodeNumber:4, paused:true, revision:revision}
+            }
             function downloadWebVideo() { ++downloads; return "" }
             App.WebVideoPane {
                 id: pane
@@ -36,6 +40,71 @@ TestCase {
                 exitPromptVisible: false
             }
         }
+    }
+
+    function test_recoverOneEpisode() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const item = {source:site.url, url:site.url + "old.mp4", protocol:"MP4", title:"正片"}
+        pane.discover(item)
+        pane.change(0, {checked:true})
+        pane.present("", "four")
+        verify(pane.notice.includes("粘贴"))
+        pane.batch()
+        compare(host.downloads, 0)
+        verify(!pane.available(pane.rows[0]))
+        pane.discover(Object.assign({}, item, {episodeNumber:5, show:"海边"}))
+        pane.download(0)
+        verify(pane.notice.includes("第 5 集"))
+        pane.discover(item)
+        pane.download(0)
+        const prompt = findChild(pane, "recoveryPrompt")
+        verify(prompt.text.includes("海边") && prompt.text.includes("第 4 集"))
+        verify(prompt.text.includes("人工核对"))
+        findChild(pane, "rejectCandidate").click()
+        compare(host.downloads, 0)
+        pane.download(0)
+        ++host.revision
+        findChild(pane, "acceptCandidate").click()
+        compare(host.downloads, 0)
+        verify(pane.notice.includes("变化"))
+        tryCompare(findChild(pane, "candidateEditor"), "visible", false)
+        pane.present("", "four")
+        pane.discover(item)
+        pane.download(0)
+        findChild(pane, "acceptCandidate").click()
+        compare(host.downloads, 1, pane.notice)
+        compare(pane.replaceKey, "")
+    }
+
+    function test_recoveryPlayback() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        pane.present(site.url + "recovery", "four")
+        tryVerify(() => pane.rows.length > 0, 8000)
+        pane.download(0)
+        verify(pane.notice.includes("第 5 集"), pane.notice)
+        compare(host.downloads, 0)
+        pane.shutdown()
+    }
+
+    function test_pauseForRecovery() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const run = pane.acquisition
+        run.start(site.url, "选集", [{number:1}, {number:2}], "海边")
+        const before = run.token
+        pane.present("", "four")
+        verify(run.paused)
+        run.timeout(before)
+        compare(run.target.number, 1)
+        pane.present("", "")
+        compare(pane.replaceKey, "four")
+        findChild(pane, "cancelRecovery").click()
+        findChild(pane, "episodesTab").click()
+        findChild(pane, "resumeEpisodes").click()
+        verify(run.token > before)
+        compare(run.target.number, 1)
     }
 
     function test_cancelPreview() {

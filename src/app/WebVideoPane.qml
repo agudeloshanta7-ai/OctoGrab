@@ -21,7 +21,12 @@ Rectangle {
     required property bool exitPromptVisible
     property bool maximizedBeforeVideo: false
     property string replaceKey
-    readonly property var original: replaceKey ? session.webRecoveryInfo(replaceKey) : ({})
+    property var original: ({})
+    property int recoveryRound: 0
+    function episodeLabel(info) {
+        return info.episodeNumber ? qsTr("第 %1 集 · %2").arg(info.episodeNumber).arg((info.show || "").slice(0, 24)) : ""
+    }
+    onReplaceKeyChanged: if (!replaceKey) original = ({})
     property string notice
     property var rows: []
     property var previewMedia: null
@@ -105,27 +110,34 @@ Rectangle {
     function present(address, key) {
         if (editor.visible || confirm.visible)
             return
-        if (acquisition.active && !address && !key) {
-            replaceKey = ""
+        if (acquisition.active && !replaceKey && !address && !key) {
             selecting = true
             folded = false
             showResources = true
             return
         }
-        if (address || key)
+        if (key)
+            acquisition.pauseForRecovery()
+        else if (address)
             acquisition.pause(acquisition.token)
         if (address || key) {
             folded = false
             showResources = false
             replaceKey = key
             selecting = false
+            if (key) {
+                original = session.webRecoveryInfo(key)
+                ++recoveryRound
+                previewMedia = null
+                browser.discardPending("", "")
+            }
         }
         if (address)
             visit(address)
         else if (locationField.visible) {
             if (key) {
                 locationField.clear()
-                notice = qsTr("未保存来源页。请粘贴网页地址，重新播放并确认视频。")
+                notice = qsTr("未保存来源页。请粘贴网页地址，重新播放并确认视频。") + episodeLabel(original)
             }
             locationField.forceActiveFocus()
         }
@@ -133,7 +145,7 @@ Rectangle {
 
     function visit(address) {
         acquisition.pause(acquisition.token)
-        notice = replaceKey ? qsTr("请重新播放，并点击对应视频的下载按钮") : ""
+        notice = replaceKey ? qsTr("请重新播放，并点击对应视频的下载按钮。") + episodeLabel(original) : ""
         locationField.text = address.trim()
         browser.proxyUrl = session.webProxyUrl
         browser.navigate(locationField.text)
@@ -143,28 +155,29 @@ Rectangle {
     function discover(candidate) {
         if (candidate.attempt)
             acquisition.observe(candidate.attempt, candidate)
-        updateResource(candidate)
+        updateResource(candidate, replaceKey ? recoveryRound : 0)
     }
 
-    function updateResource(candidate) {
+    function updateResource(candidate, round) {
         const next = rows.slice()
         const i = next.findIndex(r => r.media.source === candidate.source && r.media.url === candidate.url)
         const other = (candidate.duration > 0 && candidate.duration < 30)
                       || /\/(ads?|preroll|preview)\//i.test(candidate.url)
-        const entry = {media: candidate, other: other, checked: false, name: "", language: "",
+        const entry = {media: candidate, round, other: other, checked: false, name: "", language: "",
                        queued: acquisition.queuedUrls.includes(candidate.url)}
         if (i < 0)
             next.push(entry)
         else
             next[i] = Object.assign({}, next[i], {
-                media: candidate, other: other,
+                media: candidate, other: other, round: round ?? next[i].round,
                 checked: next[i].checked && !candidate.restricted
             })
         rows = next
     }
 
     function available(r) {
-        return !!r && (!r.queued || (!!replaceKey && original.url === r.media.url)) && !r.media.restricted
+        return !!r && (!replaceKey || r.round === recoveryRound)
+            && (!r.queued || (!!replaceKey && original.url === r.media.url)) && !r.media.restricted
     }
 
     function change(i, patch) {
@@ -179,6 +192,8 @@ Rectangle {
 
     function enqueue(media, title, language, key, episode = null) {
         const data = Object.assign({}, media, {title})
+        if (!key)
+            delete data.episodeNumber
         if (episode) {
             data.episodeNumber = episode.number
             data.episodeId = episode.episodeId || ""
@@ -196,12 +211,18 @@ Rectangle {
             || qsTr("%1 第 %2 集").arg(acquisition.show).arg(r.row.number).trim(), r.language, "", r.row))
     }
 
-    function submit(i) {
+    function submit(i, confirmed = null) {
         const r = rows[i]
+        if (replaceKey) {
+            const current = session.webRecoveryInfo(replaceKey)
+            if (!confirmed || confirmed !== r?.media || current.revision !== original.revision
+                    || current.paused !== original.paused || current.url !== original.url)
+                return qsTr("原任务或候选已变化，请重新核对。")
+        }
         if (!available(r))
             return qsTr("该资源当前不可下载")
         const known = acquisition.results.find(result => result.match?.url === r.media.url)
-        const error = enqueue(r.media, caption(r), r.language, replaceKey, known?.row)
+        const error = enqueue(r.media, caption(r), r.language, replaceKey, replaceKey ? null : known?.row)
         if (error)
             return error
         replaceKey = ""
@@ -211,6 +232,16 @@ Rectangle {
 
     function download(i) {
         if (replaceKey) {
+            if (!available(rows[i]))
+                return
+            const media = rows[i].media
+            const known = acquisition.results.find(result => result.match?.url === media.url)
+            const number = media.episodeNumber || known?.row.number
+            if (original.episodeNumber && number && original.episodeNumber !== number) {
+                notice = qsTr("候选为第 %1 集，不能替换第 %2 集。").arg(number).arg(original.episodeNumber)
+                return
+            }
+            editor.candidate = media
             edit(i, 4)
             return
         }
@@ -218,6 +249,8 @@ Rectangle {
     }
 
     function batch() {
+        if (replaceKey)
+            return
         let error = ""
         for (let i = 0; i < rows.length; ++i) {
             if (rows[i].checked)
@@ -328,6 +361,7 @@ Rectangle {
 
     WebVideoView {
         id: browser
+        recovering: !!root.replaceKey
         width: root.width - root.panelWidth
         y: nav.y + nav.height
         height: Math.max(0, root.height - y - status.height)
@@ -806,10 +840,12 @@ Rectangle {
                 lineHeightMode: Text.FixedHeight
                 lineHeight: Theme.lineHeightBody
                 wrapMode: Text.Wrap
-                text: qsTr("请选择原视频。确认后将沿用原任务的下载参数。")
+                maximumLineCount: 2
+                text: root.episodeLabel(root.original) + " " + (root.original.title || "") + "\n" + qsTr("确认后沿用原任务参数，从头下载。")
             }
             Button {
                 id: submitButton
+                objectName: root.replaceKey ? "cancelRecovery" : ""
                 visible: !root.selecting
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space3
@@ -936,6 +972,9 @@ Rectangle {
     }
     Dialog {
         id: editor
+        objectName: "candidateEditor"
+        property var candidate: null
+        onRejected: candidate = null
         property int idx: 0
         property int mode: 0
         readonly property var row: root.rows[idx]
@@ -948,14 +987,16 @@ Rectangle {
             TextField { id: nameField; width: parent.width; visible: !editor.mode; selectByMouse: true }
             ComboBox { id: language; width: parent.width; visible: editor.mode === 3 }
             Label {
+                objectName: "recoveryPrompt"
                 width: parent.width
                 visible: editor.mode !== 0 && editor.mode !== 3
                 wrapMode: Text.Wrap
                 maximumLineCount: editor.mode === 4 ? 16 : 10
                 text: editor.mode === 2 ? qsTr("链接可能包含临时授权信息，请勿分享给他人。")
-                      : editor.mode === 4 ? qsTr("原任务（%1）\n%2\n\n新视频（%3）\n%4\n\n%5")
-                        .arg(root.original.domain || "").arg((root.original.title || "").slice(0, 60))
-                        .arg(editor.row?.media.domain || "").arg(editor.row ? root.caption(editor.row).slice(0, 60) : "")
+                      : editor.mode === 4 ? qsTr("原任务（%1）\n%2\n\n新视频（%3）\n%4\n\n请人工核对剧集和画面。%5")
+                        .arg(root.original.domain || "").arg(root.episodeLabel(root.original) + " " + (root.original.title || "").slice(0, 40))
+                        .arg(editor.candidate?.domain || "").arg(root.episodeLabel(editor.candidate || {}) + " "
+                            + (editor.candidate?.title || "").slice(0, 40) + "\n" + (editor.candidate ? root.summary(editor.candidate) : ""))
                         .arg(root.original.paused ? qsTr("确认更新地址并保持暂停？恢复时将从头下载。")
                                                   : qsTr("确认按原任务参数从头下载？"))
                       : editor.row ? root.caption(editor.row) + "\n" + root.summary(editor.row.media)
@@ -964,9 +1005,10 @@ Rectangle {
             Row {
                 anchors.right: parent.right
                 spacing: Theme.space2
-                Button { text: qsTr("取消"); visible: editor.mode !== 1; onClicked: editor.reject() }
+                Button { objectName: "rejectCandidate"; text: qsTr("取消"); visible: editor.mode !== 1; onClicked: editor.reject() }
                 Button {
-                    text: editor.mode === 2 ? qsTr("复制") : qsTr("确定")
+                    objectName: "acceptCandidate"
+                    text: editor.mode === 2 ? qsTr("复制") : editor.mode === 4 ? qsTr("已核对，更新地址") : qsTr("确定")
                     role: Button.Primary
                     onClicked: editor.accept()
                 }
@@ -981,7 +1023,8 @@ Rectangle {
                 root.change(idx, {language: language.currentIndex > 0 ? language.currentText : ""})
             if (mode === 4) {
                 const paused = root.original.paused
-                root.notice = root.submit(idx) || (paused ? qsTr("地址已更新，任务仍暂停") : qsTr("已重新加入主窗口下载队列"))
+                root.notice = root.submit(idx, candidate) || (paused ? qsTr("地址已更新，任务仍暂停") : qsTr("已重新加入主窗口下载队列"))
+                candidate = null
             }
         }
     }

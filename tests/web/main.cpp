@@ -91,6 +91,12 @@ class Site : public QTcpServer
                 }
                 fetch("/ready/" + (location.hash.slice(1) || "buttons"))
                 </script>)html";
+        } else if (path == "/recovery") {
+            body = R"(<meta charset="utf-8"><h1>海边</h1>
+                <nav aria-label="选集" data-season-id="sea-s1"><button aria-current="true">第 5 集</button></nav>
+                <article itemtype="https:&#47;&#47;schema.org/TVEpisode"><h2 itemprop="episodeNumber">5</h2>
+                <div itemprop="video"><video src="/fifth.mp4" preload="auto"></video>
+                <link itemprop="contentUrl" href="/fifth.mp4"></div></article>)";
         } else if (path == "/guard") {
             body = R"(<meta charset="utf-8"><nav aria-label="选集">
                 <a href="/redirect">第 1 集</a><a href="/login">第 2 集</a>

@@ -278,7 +278,7 @@ Item {
 
         Button {
             id: recover
-            visible: (row.failed || (row.paused && row.missingSource)) && row.recoveryKey.length > 0
+            visible: (row.failed || (row.paused && (!row.playlist || row.missingSource))) && row.recoveryKey.length > 0
             text: row.playlist ? qsTr("提供 M3U8 地址") : qsTr("重新获取视频")
             onClicked: row.recoveryClicked(row.recoveryKey)
         }
@@ -291,7 +291,8 @@ Item {
             // 四种文案共用一个按钮、位置与尺寸都不动（ui.md：不换图标位置）：
             // 待下载是「下载」，失败之后同一个按钮就是「重试」，已暂停是「恢复」
             //（v0.3 票 09），排队中是禁用进行时。
-            text: row.retrying ? qsTr("立即重试") : row.confirmDirect ? qsTr("核对直投") : row.failed ? qsTr("重试")
+            text: row.retrying ? qsTr("立即重试") : row.confirmDirect ? qsTr("核对直投")
+                               : row.failed && recover.visible && !row.playlist ? qsTr("原地址重试") : row.failed ? qsTr("重试")
                                : row.queued ? qsTr("排队中…")
                                : row.paused ? (row.restartOnResume ? qsTr("从头下载") : qsTr("恢复")) : qsTr("下载")
             height: Theme.controlHeight

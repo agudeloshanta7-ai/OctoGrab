@@ -182,7 +182,7 @@ public:
     void clearPreview();
     const QList<ResolveGroup> &resolveGroups() const { return m_resolveGroups; }
     QHash<QString, ActiveDownload> activeDownloads() const;
-    QString webDownloadConflict(const MediaEntry &entry) const;
+    QString webDownloadConflict(const MediaEntry &entry, const QString &replaceKey = {}) const;
     // 这一次解析是不是直投（票 18）：承担解析的适配器（路由顺序里第一个 canResolve 的）
     // 声明自己只合成 URL-only 载体行。解析开始之前就要问——直投全程不开窗，开关关时
     // 解析窗在解析一开始就开（ADR-0011），等结果到达再决定就晚了。没有适配器接这条链接时返回 false。

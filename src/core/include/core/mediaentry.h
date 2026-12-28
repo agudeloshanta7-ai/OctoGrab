@@ -79,6 +79,13 @@ struct WebMedia {
     TierSelection tier;
     FormatSelection format;
     bool discovered = true;
+    // 仅用于原任务换源核对。无可靠合集时也要记住原集号。
+    struct Episode {
+        int number = 0;
+        QString show;
+        QString seasonKey;
+        QString episodeKey;
+    } episode;
 
     bool validSource() const
     {

@@ -451,12 +451,19 @@ struct WebVideoView::Session : QObject
             auto item = waiting.take(id);
             if (children.contains(id))
                 return;
-            if (item["protocol"] == "MP4" && item["source"] == view->m_address) {
+            if ((item["protocol"] == "MP4" || view->m_recovering) && item["source"] == view->m_address) {
                 const auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                     [self = QPointer<Session>(this), item, id, revision](HRESULT, LPCWSTR json) mutable -> HRESULT {
                         if (!self || self->revisions.value(id, self->epoch) != revision)
                             return S_OK;
-                        const auto video = QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object();
+                        const auto video = json ? QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object()
+                                                : QJsonObject{};
+                        if (self->view->m_address == item["source"].toString()) {
+                            const auto episode = video["episode"].toObject();
+                            for (const auto &field : {"episodeNumber", "show", "seasonId", "episodeId"})
+                                if (episode.contains(field))
+                                    item.insert(field, episode[field].toVariant());
+                        }
                         if (video["src"].toString() == item["url"].toString()) {
                             item["duration"] = video["duration"].toDouble();
                             item["currentPlaying"] = video["playing"].toBool();
@@ -467,10 +474,17 @@ struct WebVideoView::Session : QObject
                         emit self->view->discovered(item);
                         return S_OK;
                     });
-                if (SUCCEEDED(web->ExecuteScript(LR"JS((() => {
+                QByteArray episode = "null";
+                QFile script(":/episodes.js");
+                if (view->m_recovering && script.open(QIODevice::ReadOnly)) {
+                    const QJsonObject action{{"candidate", item["url"].toString()}};
+                    episode = script.readAll() + "(" + QJsonDocument(action).toJson(QJsonDocument::Compact) + ")";
+                }
+                const auto source = QString::fromUtf8(R"JS((() => {
                     const v = document.querySelector('video');
-                    return v && {src:v.currentSrc, duration:v.duration, playing:!v.paused, poster:v.poster};
-                })())JS", done.Get())))
+                    return {src:v?.currentSrc, duration:v?.duration, playing:v && !v.paused, poster:v?.poster,
+                            episode:)JS" + episode + "};})()").toStdWString();
+                if (SUCCEEDED(web->ExecuteScript(source.c_str(), done.Get())))
                     return;
             }
             emit view->discovered(item);
