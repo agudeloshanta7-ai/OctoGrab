@@ -56,6 +56,34 @@ TestCase {
         verify(!a.choose(0, "seven"))
     }
 
+    function test_lateRestrictionForAlreadyPlayingSource() {
+        const a = createTemporaryObject(fixture, this)
+        const source = "https://site/show"
+        a.start(source, "选集", [{number:1}])
+        const url = "https://site/master"
+        a.observe(a.token, {attempt:0, source, url, protocol:"HLS", duration:10})
+        const info = {page:source, active:1, episode:1, players:1, ready:3,
+                      declared:url, src:"blob:one", duration:10}
+        a.sample(a.token, info)
+        a.sample(a.token, info)
+        compare(a.ready.length, 1)
+        a.metadata(0, {source, url, restricted:"受限"})
+        compare(a.ready.length, 0)
+        compare(a.results[0].reason, "受限")
+    }
+
+    function test_restrictionSurvivesRepeatedDiscovery() {
+        const a = start([7])
+        const source = a.target.href
+        const url = "https://site/seven"
+        a.observe(a.token, {source, url, protocol:"MP4", restricted:"受限"})
+        play(a, url)
+        a.timeout(a.token)
+        compare(a.ready.length, 0)
+        compare(a.results[0].candidates[0].restricted, "受限")
+        verify(!a.choose(0, url))
+    }
+
     function test_retryOnlySeven() {
         const a = start([1,2,4,5,6,7,8,9,10])
         for (const n of [1,2,4,5,6,7,8,9,10]) {
@@ -101,7 +129,9 @@ TestCase {
         compare(a.visits.length, 5)
         a.timeout(a.token)
         compare(a.state, "paused")
+        a.observe(a.token, {source:a.target.href, url:"unverified"})
         a.skip()
+        compare(a.results[3].candidates.length, 0)
         play(a, "https://site/main")
         a.timeout(a.token)
         compare(a.results[4].status, "review")

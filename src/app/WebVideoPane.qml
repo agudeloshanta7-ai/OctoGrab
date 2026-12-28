@@ -68,6 +68,15 @@ Rectangle {
     readonly property int pending: chosen + episodes.pending
     readonly property EpisodeSelection episodes: EpisodeSelection {}
     readonly property EpisodeAcquisition acquisition: EpisodeAcquisition {
+        onResultsChanged: {
+            if (!root.selecting || !root.previewMedia)
+                return
+            const media = root.previewMedia
+            const next = results[episodePanel.reviewIndex]?.candidates.find(c =>
+                c.url === media.url && c.source === media.source && c.attempt === media.attempt)
+            if (next?.restricted)
+                root.previewMedia = next
+        }
         onSwitchPage: (token, page, label, number, show) => browser.switchEpisode(token, page, label, number, show)
         onOpenPage: (token, page, href) => browser.openEpisode(token, page, href)
         onReleased: browser.releaseEpisode()
@@ -129,6 +138,10 @@ Rectangle {
     function discover(candidate) {
         if (candidate.attempt)
             acquisition.observe(candidate.attempt, candidate)
+        updateResource(candidate)
+    }
+
+    function updateResource(candidate) {
         const next = rows.slice()
         const i = next.findIndex(r => r.media.source === candidate.source && r.media.url === candidate.url)
         const other = (candidate.duration > 0 && candidate.duration < 30)
@@ -294,7 +307,7 @@ Rectangle {
         width: root.width - root.panelWidth
         y: nav.y + nav.height
         height: Math.max(0, root.height - y - status.height)
-        visible: width > 0 && !confirm.visible && !editor.visible && !root.exitPromptVisible
+        visible: width > 0 && !confirm.visible && !discard.visible && !editor.visible && !root.exitPromptVisible
         onAddressChanged: {
             locationField.text = address
             if (root.episodes.groups.length && !root.acquisition.active)
@@ -322,26 +335,15 @@ Rectangle {
         onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
         onMetadataChanged: (source, url, duration, restricted, attempt) => {
             // 资源栏可能已清空，或同页的相同地址已换到另一次获取。
-            const previous = root.acquisition.results.find(r => r.attempt === attempt)
-            if (previous) {
-                const old = previous.candidates.find(c => c.source === source && c.url === url)
-                if (old)
-                    root.acquisition.observe(attempt, Object.assign({}, old, {
-                        duration: duration > 0 ? duration : old.duration,
-                        restricted: restricted || old.restricted
-                    }))
-            }
+            const metadata = {source, url, duration, restricted}
+            root.acquisition.metadata(attempt, metadata)
             const i = root.rows.findIndex(r => r.media.source === source && r.media.url === url)
             if (i < 0)
                 return
             const media = root.rows[i].media
             if (media.attempt !== attempt)
                 return
-            const updated = Object.assign({}, media, {
-                duration: duration > 0 ? duration : media.duration,
-                restricted: restricted || media.restricted
-            })
-            root.discover(updated)
+            root.updateResource(root.acquisition.mergeMedia(media, metadata))
         }
         onFullScreenChanged: {
             if (fullScreen) {
@@ -481,11 +483,13 @@ Rectangle {
             }
         }
         EpisodePanel {
+            id: episodePanel
             anchors.fill: parent
             anchors.margins: Theme.space3
             anchors.topMargin: head.height
             visible: root.selecting && !preview.visible && !root.reviewOptions
             onPreviewRequested: media => root.openPreview(media)
+            onDiscardRequested: discard.open()
             selection: root.episodes
             acquisition: root.acquisition
             onResumeRequested: root.acquisition.resume(root.acquisition.samePage || browser.address === root.acquisition.target.href)
@@ -748,7 +752,8 @@ Rectangle {
             width: parent.width
             readonly property bool twoPairs: root.compact && panel.width >= 480
             height: root.replaceKey ? 110 : twoPairs ? 136 : 220
-            anchors.bottom: parent.bottom
+            anchors.bottom: root.selecting ? undefined : parent.bottom
+            anchors.top: root.selecting ? head.bottom : undefined
             color: Theme.canvasSubtle
             GridLayout {
                 visible: !root.replaceKey
@@ -850,6 +855,29 @@ Rectangle {
         editor.open()
     }
 
+    Dialog {
+        id: discard
+        objectName: "discardReview"
+        parent: root
+        anchors.centerIn: parent
+        width: Math.min(implicitWidth, root.width - Theme.space6)
+        title: qsTr("清除获取结果并返回选集？")
+        contentItem: ColumnLayout {
+            spacing: Theme.space3
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: qsTr("将清除本批候选和音轨选择，保留勾选的集数和保存标题。")
+            }
+            RowLayout {
+                spacing: Theme.space2
+                Layout.alignment: Qt.AlignRight
+                Button { text: qsTr("取消"); onClicked: discard.reject() }
+                Button { text: qsTr("清除结果"); role: Button.Danger; onClicked: discard.accept() }
+            }
+        }
+        onAccepted: root.acquisition.reset()
+    }
     Dialog {
         id: confirm
         objectName: "confirmEnd"

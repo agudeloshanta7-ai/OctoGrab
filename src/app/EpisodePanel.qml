@@ -12,6 +12,7 @@ ColumnLayout {
     property int reviewIndex: -1
     readonly property var review: done ? acquisition.results[reviewIndex] : null
     signal previewRequested(var media)
+    signal discardRequested()
     onDoneChanged: if (!done) reviewIndex = -1
     readonly property bool samePage: selection.selected.every(r => !r.href)
     readonly property bool supported: samePage || selection.selected.every(r => !!r.href)
@@ -151,6 +152,7 @@ ColumnLayout {
     }
     RowLayout {
         visible: panel.acquisition.active && !panel.review
+        spacing: Theme.space2
         Label {
             objectName: "reviewCount"
             visible: panel.done
@@ -173,8 +175,9 @@ ColumnLayout {
         }
         Button {
             visible: !panel.acquisition.running && !panel.acquisition.paused
+            objectName: "returnToSelection"
             text: qsTr("返回选集")
-            onClicked: panel.acquisition.reset()
+            onClicked: panel.discardRequested()
         }
     }
     ListView {
@@ -189,6 +192,7 @@ ColumnLayout {
                       : Math.min(count - 1, panel.acquisition.results.length)
         delegate: RowLayout {
             id: line
+            spacing: Theme.space2
             required property int index
             readonly property var item: result?.row ?? panel.acquisition.batch[index]
             readonly property var result: index === panel.acquisition.retryIndex ? null : panel.acquisition.results[index]
@@ -215,6 +219,7 @@ ColumnLayout {
     }
     RowLayout {
         visible: !!panel.review
+        spacing: Theme.space2
         Button {
             objectName: "reviewBack"
             text: qsTr("返回列表")
@@ -238,10 +243,16 @@ ColumnLayout {
         Accessible.name: qsTr("保存标题")
         text: panel.review?.row.name || ""
         placeholderText: panel.review?.row.title || qsTr("填写保存标题")
-        onTextEdited: panel.acquisition.rename(panel.reviewIndex, text)
+        onTextEdited: {
+            const index = panel.selection.rows.indexOf(panel.selection.selected[panel.reviewIndex])
+            panel.acquisition.rename(panel.reviewIndex, text)
+            if (index >= 0)
+                panel.selection.edit(index, {name:text})
+        }
     }
     RowLayout {
         visible: !!panel.review?.match?.audioLanguages?.length
+        spacing: Theme.space2
         Label { Layout.fillWidth: false; text: qsTr("音轨") }
         ComboBox {
             objectName: "reviewLanguage"
@@ -298,6 +309,7 @@ ColumnLayout {
                       ? qsTr("与第 %1 集使用同一媒体，不能重复采用").arg(option.conflict) : "")
             }
             RowLayout {
+                spacing: Theme.space2
                 Button {
                     objectName: "episodePreview" + option.index
                     text: qsTr("预览")
@@ -311,7 +323,7 @@ ColumnLayout {
                     role: option.selected ? Button.Default : Button.Primary
                     onClicked: {
                         if (option.selected)
-                            panel.acquisition.update(panel.reviewIndex, {match:null, language:"", status:"review"})
+                            panel.acquisition.unchoose(panel.reviewIndex)
                         else
                             panel.acquisition.choose(panel.reviewIndex, option.media.url)
                     }

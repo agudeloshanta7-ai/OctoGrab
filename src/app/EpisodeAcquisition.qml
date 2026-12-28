@@ -50,6 +50,10 @@ QtObject {
         return true
     }
 
+    function unchoose(index) {
+        update(index, {match:null, status:"review", manual:false, language:""})
+    }
+
     function setLanguage(index, language) {
         if (!language || results[index].match?.audioLanguages?.includes(language))
             update(index, {language})
@@ -134,8 +138,10 @@ QtObject {
     }
 
     function skip() {
-        if (paused)
+        if (paused) {
+            candidates = []
             finish("skipped")
+        }
     }
 
     function timeout(id) {
@@ -147,26 +153,44 @@ QtObject {
             finish(candidates.length ? "review" : "timeout")
     }
 
+    function mergeMedia(old, media) {
+        return Object.assign({}, old, media, {
+            restricted:media.restricted || old?.restricted || "",
+            duration:media.duration > 0 ? media.duration : old?.duration || 0
+        })
+    }
+
+    function metadata(id, media) {
+        // 启动时已在播放的同页候选沿用原请求轮次（可能为 0）。
+        const belongs = c => c.attempt === id && c.source === media.source && c.url === media.url
+        if (candidates.some(belongs))
+            observe(token, media)
+        for (const result of results) {
+            if (result.candidates.some(belongs))
+                observe(result.attempt, media)
+        }
+    }
+
     function observe(id, media) {
-        const index = results.findIndex(r => r.attempt === id)
-        if (index >= 0) {
-            const r = results[index]
-            const old = r.candidates.find(c => c.source === media.source && c.url === media.url)
-            if (!old)
-                return
-            const next = Object.assign({}, old, media, {restricted:media.restricted || old.restricted})
-            const patch = {candidates:r.candidates.map(c => c === old ? next : c)}
-            if (r.match?.url === next.url) {
-                patch.match = next.restricted ? null : next
-                if (next.restricted)
-                    Object.assign(patch, {status:"review", reason:next.restricted, language:""})
-            }
-            update(index, patch)
+        if (id === token && (running || paused) && media.source === (target.href || originPage)) {
+            const old = candidates.find(c => c.url === media.url)
+            candidates = candidates.filter(c => c !== old).concat(mergeMedia(old, media))
             return
         }
-        if (id !== token || (!running && !paused) || media.source !== (target.href || originPage))
+        // 已完成的轮次只接受已知候选的更新。重取后旧轮次不再命中。
+        const index = results.findIndex(r => r.attempt === id)
+        const r = results[index]
+        const old = r?.candidates.find(c => c.source === media.source && c.url === media.url)
+        if (!old)
             return
-        candidates = candidates.filter(c => c.url !== media.url).concat(media)
+        const next = mergeMedia(old, media)
+        const patch = {candidates:r.candidates.map(c => c === old ? next : c)}
+        if (r.match?.url === next.url) {
+            patch.match = next.restricted ? null : next
+            if (next.restricted)
+                Object.assign(patch, {status:"review", manual:false, reason:next.restricted, language:""})
+        }
+        update(index, patch)
     }
 
     function sample(id, info) {
@@ -201,7 +225,7 @@ QtObject {
             if (info.sources?.length === info.players
                     && info.sources.every(url => candidates.some(c => c.url === url))) {
                 candidates = candidates.filter(c => info.sources.includes(c.url))
-                finish("review")
+                finish("review", null, qsTr("本集有多个播放器声明了视频，请预览后选择正片"))
             }
             return
         }
@@ -222,8 +246,8 @@ QtObject {
         }
     }
 
-    function finish(status, match = null) {
-        const result = {row:target, candidates, status, match, attempt:token, language:""}
+    function finish(status, match = null, reason = "") {
+        const result = {row:target, candidates, status, match, reason, attempt:token, language:""}
         if (retryIndex >= 0) {
             const copy = results.slice()
             copy[retryIndex] = result
