@@ -85,7 +85,9 @@
         const targets = group?.items.filter(r => r.number === action.number)
         const selected = group?.items.filter(r => r.active)
         if (location.href.split("#")[0] !== action.page || (action.show && action.show !== show)
-            || playback.login || buttons.length !== 1 || targets?.length !== 1 || selected.length > 1)
+            || playback.login || buttons.length !== 1 || targets?.length !== 1 || selected.length > 1
+            || (action.seasonId && group.seasonId !== action.seasonId)
+            || (action.episodeId && targets[0].episodeId !== action.episodeId))
             return {}
         playback.initial = true
         if (!targets[0].active && episode !== action.number) {

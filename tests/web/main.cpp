@@ -70,8 +70,8 @@ class Site : public QTcpServer
             emit changed();
             return;
         } else if (path == "/buttons") {
-            body = R"html(<meta charset="utf-8"><h1>示例剧</h1><nav aria-label="选集">
-                <button>第 1 集</button><button>第 2 集</button>
+            body = R"html(<meta charset="utf-8"><h1>示例剧</h1><nav aria-label="选集" data-season-id="s2">
+                <button data-episode-id="new">第 1 集</button><button>第 2 集</button>
                 <button>第 4 集</button><button>第 5 集</button></nav>
                 <nav aria-label="选集 另一季"><button>第 1 集</button></nav>
                 <article hidden itemtype="https:&#47;&#47;schema.org/TVEpisode"><h2 itemprop="episodeNumber">1</h2></article>

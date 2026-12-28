@@ -15,7 +15,7 @@ QtObject {
     readonly property bool samePage: !!target && !target.href
     property string beforeSource
     property int beforeNumber: 0
-    signal switchPage(int token, string page, string label, int number, string show)
+    signal switchPage(int token, string page, string label, var row, string show)
     property var batch: []
     property var results: []
     property int retryIndex: -1
@@ -134,7 +134,7 @@ QtObject {
             beforeSource = ""
             beforeNumber = 0
             if (samePage)
-                switchPage(token, originPage, label, target.number, show)
+                switchPage(token, originPage, label, target, show)
             else
                 openPage(token, originPage, target.href)
         } else {
@@ -250,9 +250,10 @@ QtObject {
             return
         const here = samePage ? info.page.split("#")[0] === originPage.split("#")[0]
                               : info.page === target.href
-        if (!here || info.login || (samePage && show && info.show !== show)) {
-            if (samePage)
-                candidates = []
+        if (!here || info.login || (show && (samePage || info.show) && info.show !== show)
+                || (target.seasonId && info.seasonId && target.seasonId !== info.seasonId)
+                || (target.episodeId && info.episodeId && target.episodeId !== info.episodeId)) {
+            candidates = []
             pause(id)
             return
         }

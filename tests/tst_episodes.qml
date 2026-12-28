@@ -44,6 +44,23 @@ TestCase {
         compare(s.selected[0].name, "开端")
     }
 
+    function test_changedEpisodeIdKeepsOriginalSelectionUnmatched() {
+        const s = createTemporaryObject(fixture, this)
+        const page = "https://example.org/show"
+        const g = group([4])
+        g.items[0].episodeId = "first"
+        s.read(page, "海边", [g])
+        s.edit(0, {checked:true, name:"重逢"})
+        g.items[0].episodeId = "second"
+        s.read(page, "海边", [g])
+        compare(s.unmatched, 1)
+        compare(s.available[0].name, "")
+        compare(s.selected.length, 0)
+        g.items[0].episodeId = "first"
+        s.read(page, "海边", [g])
+        compare(s.selected[0].name, "重逢")
+    }
+
     function test_reusedEpisodeIdAcrossSeasons() {
         const s = createTemporaryObject(fixture, this)
         const first = group([1], "第一季")

@@ -330,6 +330,26 @@ TestCase {
         pane.shutdown()
     }
 
+    function test_changedIdentity() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const page = site.url + "buttons"
+        pane.present(page, "")
+        tryCompare(site, "loaded", "buttons", 8000)
+        const a = pane.acquisition
+        for (const row of [{number:1, seasonId:"s1"}, {number:1, seasonId:"s2", episodeId:"old"}]) {
+            a.start(page, "选集", [row], "示例剧")
+            tryVerify(() => a.paused || site.loaded === "changed", 3000)
+            compare(site.loaded, "buttons", "不应点击已换季或换集的按钮")
+            verify(a.paused)
+            a.reset()
+        }
+        a.start(page, "选集", [{number:5, seasonId:"sea-s2", href:site.url + "recovery"}], "海边")
+        tryCompare(a, "paused", true, 4000)
+        compare(a.ready.length, 0)
+        pane.shutdown()
+    }
+
     function test_changedButtons() {
         const host = createTemporaryObject(fixture, this, {width:1100})
         const pane = host.pane

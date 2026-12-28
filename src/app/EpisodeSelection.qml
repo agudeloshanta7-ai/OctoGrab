@@ -55,7 +55,8 @@ QtObject {
             if (!old.checked && !old.name)
                 continue
             const row = byNumber.get(old.number)
-            if (row && !row.conflict && row.href === old.href && (row.href || row.title === old.title)) {
+            if (row && !row.conflict && row.href === old.href && (row.href || row.title === old.title)
+                    && (!old.episodeId || old.episodeId === row.episodeId)) {
                 row.checked = old.checked
                 row.name = old.name
             } else {

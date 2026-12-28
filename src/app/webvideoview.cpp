@@ -561,7 +561,7 @@ void WebVideoView::openEpisode(int attempt, const QString &page, const QString &
 }
 
 void WebVideoView::switchEpisode(int attempt, const QString &page, const QString &label,
-                                 int number, const QString &show)
+                                 const QVariantMap &row, const QString &show)
 {
     auto *s = m_session;
     if (!s || !s->web || !s->watching || !webUrl(page)) {
@@ -580,7 +580,9 @@ void WebVideoView::switchEpisode(int attempt, const QString &page, const QString
         return;
     }
     readPage(attempt, {{"page", page.section('#', 0, 0)}, {"label", label},
-                       {"number", number}, {"show", show}});
+                       {"number", row.value("number").toInt()}, {"show", show},
+                       {"seasonId", row.value("seasonId").toString()},
+                       {"episodeId", row.value("episodeId").toString()}});
 }
 
 void WebVideoView::releaseEpisode()

@@ -87,7 +87,7 @@ Rectangle {
             if (next?.restricted)
                 root.previewMedia = next
         }
-        onSwitchPage: (token, page, label, number, show) => browser.switchEpisode(token, page, label, number, show)
+        onSwitchPage: (token, page, label, row, show) => browser.switchEpisode(token, page, label, row, show)
         onOpenPage: (token, page, href) => browser.openEpisode(token, page, href)
         onReleased: browser.releaseEpisode()
     }
@@ -380,12 +380,16 @@ Rectangle {
             const a = root.acquisition
             const group = groups.find(g => g.label === a.label)
             const current = group?.items.filter(r => r.active) || []
-            const unique = !a.samePage || group?.items.filter(r => r.number === a.target.number).length === 1
+            const targets = group?.items.filter(r => r.number === a.target.number) || []
+            const unique = !a.samePage || targets.length === 1
+            info.seasonId = group?.seasonId
+            info.episodeId = targets.length === 1 ? targets[0].episodeId
+                           : current.length === 1 && current[0].number === a.target.number ? current[0].episodeId : ""
             info.active = unique && current.length === 1 && current[0].href === (a.samePage ? "" : info.page)
                           ? current[0].number : 0
             a.sample(token, info)
             // 已经在播时不再点击，直接核对同页已发现的播放资源。
-            if (a.samePage && info.initial && !info.clicked && info.active === a.target.number
+            if (a.running && a.samePage && info.initial && !info.clicked && info.active === a.target.number
                     && info.episode === info.active) {
                 for (const {media} of root.rows) {
                     if (media.url === info.src || (media.protocol === "HLS" && !media.attempt))
