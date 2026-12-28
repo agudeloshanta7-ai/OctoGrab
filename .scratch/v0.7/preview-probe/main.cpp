@@ -29,6 +29,23 @@ struct Sample {
     double seconds = 0;
     QJsonArray frames;
 
+    static QString responseError(const QNetworkReply &reply, int rangeBytes)
+    {
+        int status = reply.attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status == 403 || status == 401)
+            return "expired";
+        if (status >= 300 && status < 400)
+            return "redirect";
+        if (!rangeBytes)
+            return status == 200 ? QString() : QString("http");
+        auto header = reply.rawHeader("Content-Range");
+        auto prefix = "bytes 0-" + QByteArray::number(rangeBytes - 1) + "/";
+        if (status != 206 || !header.startsWith(prefix)
+            || header.mid(prefix.size()).toLongLong() <= rangeBytes)
+            return "range";
+        return {};
+    }
+
     QByteArray fetch(QUrl url, int limit, bool range = false)
     {
         if (url.scheme() != source.scheme() || url.authority() != source.authority())
@@ -54,19 +71,9 @@ struct Sample {
         QByteArray body;
         QString error;
         auto read = [&] {
-            int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            auto header = reply->rawHeader("Content-Range");
-            if (status == 403 || status == 401)
-                error = "expired";
-            else if (status >= 300 && status < 400)
-                error = "redirect";
-            else if (range && (status != 206 || !header.startsWith(
-                         "bytes 0-" + QByteArray::number(limit - 1) + "/")
-                         || header.split('/').last().toLongLong() <= limit))
-                error = "range";
-            else if (!range && status != 200)
-                error = "http";
-            else if (reply->bytesAvailable()) {
+            if (error.isEmpty())
+                error = responseError(*reply, range ? limit : 0);
+            if (error.isEmpty() && reply->bytesAvailable()) {
                 if (body.size() == limit) {
                     error = "limit";
                     loop.quit();

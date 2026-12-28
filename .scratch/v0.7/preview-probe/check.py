@@ -2,16 +2,19 @@
 from contextlib import chdir, ExitStack
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
-import re
 import time
 from urllib.parse import urlsplit
 import uuid
+
+if not __debug__:
+    sys.exit("Assertions required. Disable Python optimization.")
 
 probe = Path(sys.argv[1]).resolve()
 tool = Path(os.environ["LOCALAPPDATA"]) / "OctoGrab/OctoGrab/backends/ffmpeg/ffmpeg.exe"
@@ -70,13 +73,17 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_response(200)
         self.send_header("Content-Length", str(end + 1))
         self.end_headers()
-        try:
-            self.wfile.write(data[:32768])
-            if url.path == "/slow.mp4":
+        if url.path in ("/slow.mp4", "/ignored.mp4"):
+            try:
+                self.wfile.write(data[:32768])
                 time.sleep(0.4)
-            self.wfile.write(data[32768:end + 1])
-        except OSError:
-            pass
+                for start in range(32768, end + 1, 32768):
+                    self.wfile.write(data[start:start + 32768])
+                    time.sleep(0.002)
+            except ConnectionError:
+                closed.set()
+            return
+        self.wfile.write(data[:end + 1])
 
 
 def run(path, **options):
@@ -102,15 +109,19 @@ def failure(path, reason, **options):
     return result["bytes"]
 
 
+def serve(cleanup):
+    httpd = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    cleanup.callback(httpd.shutdown)
+    return httpd
+
+
 with ExitStack() as cleanup:
     cleanup.enter_context(chdir(cleanup.enter_context(tempfile.TemporaryDirectory())))
-    server = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
-    cleanup.callback(server.shutdown)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    other = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
-    threading.Thread(target=other.serve_forever, daemon=True).start()
-    cleanup.callback(other.shutdown)
+    server = serve(cleanup)
+    other = serve(cleanup)
     disconnected = threading.Event()
+    closed = threading.Event()
     generate("main.mp4", "lime", 64, ["-movflags", "+faststart"])
     print("main", Path("main.mp4").stat().st_size)
     assert Path("main.mp4").stat().st_size > 8 * MiB
@@ -143,12 +154,15 @@ with ExitStack() as cleanup:
     assert failure("tail.mp4", "index") == 2 * MiB
     for name in ("ignored", "slow"):
         os.link("main.mp4", name + ".mp4")
-    assert failure("ignored.mp4", "range") == 0
+    assert failure("ignored.mp4", "range") == 0 and closed.wait(1)
+    closed.clear()
     assert failure("expired.mp4", "expired") == 0
     assert failure("main.mp4", "restricted", restricted=True) == 0 and not requests
     assert failure("main.mp4", "tool", tool="") == 0 and not requests
     assert 0 < failure("slow.mp4", "cancel", cancel="read") <= 32768
-    assert failure("slow.mp4", "timeout", deadline=150) == 32768
+    assert closed.wait(1)
+    closed.clear()
+    assert failure("slow.mp4", "timeout", deadline=150) == 32768 and closed.wait(1)
     assert failure("main.mp4", "cancel", cancel="decode") == 2 * MiB
     assert run("trailer.mp4")["frames"] == ["red"]
     assert failure("redirect.mp4", "redirect") == 0 and len(requests) == 1
