@@ -43,11 +43,24 @@ TestCase {
         }
     }
 
+    function test_manualSubmissionUsesSamePageIdentityOnly() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        const media = {source:site.url + "first", url:site.url + "video.mp4", protocol:"MP4"}
+        pane.acquisition.results = [{row:{number:4, seasonId:"s1"}, match:media, status:"matched"}]
+        pane.discover(Object.assign({}, media, {source:site.url + "other"}))
+        pane.download(0)
+        compare(host.downloads, 1)
+        verify(!host.submitted.episodeNumber)
+        verify(!host.submitted.seasonId)
+    }
+
     function test_recoverOneEpisode() {
         const host = createTemporaryObject(fixture, this, {width:1100})
         const pane = host.pane
         const item = {source:site.url, url:site.url + "old.mp4", protocol:"MP4", title:"正片"}
         pane.discover(item)
+        compare(pane.episodeLabel({episodeNumber:4}), "第 4 集")
         pane.change(0, {checked:true})
         pane.present("", "four")
         verify(pane.notice.includes("粘贴"))

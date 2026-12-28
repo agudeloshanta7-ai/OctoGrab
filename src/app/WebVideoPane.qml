@@ -24,7 +24,8 @@ Rectangle {
     property var original: ({})
     property int recoveryRound: 0
     function episodeLabel(info) {
-        return info.episodeNumber ? qsTr("第 %1 集 · %2").arg(info.episodeNumber).arg((info.show || "").slice(0, 24)) : ""
+        return info.episodeNumber ? [qsTr("第 %1 集").arg(info.episodeNumber), info.show?.slice(0, 24)]
+                                    .filter(Boolean).join(" · ") : ""
     }
     onReplaceKeyChanged: if (!replaceKey) original = ({})
     property string notice
@@ -214,6 +215,11 @@ Rectangle {
             || qsTr("%1 第 %2 集").arg(acquisition.show).arg(r.row.number).trim(), r.language, "", r.row))
     }
 
+    function matchedEpisode(media) {
+        return acquisition.results.find(result => result.match?.url === media.url
+                                        && result.match.source === media.source)
+    }
+
     function submit(i, confirmed = null) {
         const r = rows[i]
         if (replaceKey || confirmed) {
@@ -224,7 +230,7 @@ Rectangle {
         }
         if (!available(r))
             return qsTr("该资源当前不可下载")
-        const known = confirmed ? null : acquisition.results.find(result => result.match?.url === r.media.url)
+        const known = confirmed ? null : matchedEpisode(r.media)
         const error = enqueue(confirmed || r.media, caption(r), r.language, replaceKey, known?.row)
         if (error)
             return error
@@ -238,8 +244,7 @@ Rectangle {
             if (!available(rows[i]))
                 return
             const media = rows[i].media
-            const known = acquisition.results.find(result => result.match?.url === media.url
-                && result.match.source === media.source)
+            const known = matchedEpisode(media)
             const number = media.episodeNumber || known?.row.number
             if (original.episodeNumber && number && original.episodeNumber !== number) {
                 notice = qsTr("候选为第 %1 集，不能替换第 %2 集。").arg(number).arg(original.episodeNumber)
@@ -296,6 +301,9 @@ Rectangle {
         color: Theme.fgDefault
         font.pixelSize: Theme.fontSizeBody
         font.contextFontMerging: true
+        lineHeightMode: Text.FixedHeight
+        lineHeight: font.pixelSize === Theme.fontSizeMeta ? Theme.lineHeightMeta
+                  : font.pixelSize === Theme.fontSizeSection ? Theme.lineHeightSection : Theme.lineHeightBody
         elide: Text.ElideRight
         textFormat: Text.PlainText
         verticalAlignment: Text.AlignVCenter
@@ -658,12 +666,14 @@ Rectangle {
                             }
                         }
                         Button {
+                            id: previewButton
                             objectName: "preview" + card.rowIndex
                             anchors.fill: parent
                             text: qsTr("预览")
                             contentItem: Label {
                                 horizontalAlignment: Text.AlignHCenter
-                                text: parent.text
+                                text: previewButton.text
+                                scale: previewButton.pressAmount
                                 color: cover.status === Image.Ready ? Theme.fgOnEmphasis : Theme.fgDefault
                             }
                             role: cover.status === Image.Ready ? Button.Ghost : Button.Default
@@ -679,6 +689,7 @@ Rectangle {
                             radius: 3
                             Label {
                                 id: duration
+                                font.features: Theme.fontFeaturesTabular
                                 anchors.centerIn: parent
                                 text: root.durationText(card.media.duration)
                                 color: Theme.fgOnEmphasis
@@ -766,6 +777,7 @@ Rectangle {
                 id: content
                 anchors.fill: parent
                 anchors.margins: Theme.space3
+                spacing: Theme.space2
                 Label {
                     Layout.fillWidth: true
                     text: preview.media.title || preview.media.domain || ""
@@ -784,7 +796,10 @@ Rectangle {
                 Label {
                     objectName: "previewStatus"
                     Layout.fillWidth: true
-                    text: preview.media.restricted || ((sample.error || (sample.frame ? qsTr("视频画面")
+                    font.features: Theme.fontFeaturesTabular
+                    wrapMode: Text.Wrap
+                    text: preview.media.restricted || ((sample.error ? qsTr("%1。请回来源页核对。").arg(sample.error)
+                          : (sample.frame ? qsTr("视频画面")
                           : qsTr("正在获取画面…"))) + (preview.seconds > 0 ? " · " + root.durationText(preview.seconds) : ""))
                 }
                 Label {
@@ -797,6 +812,7 @@ Rectangle {
                           ? " · " + preview.media.audioLanguages.join(" / ") : "")
                 }
                 RowLayout {
+                    spacing: Theme.space2
                     Button {
                         objectName: "previewSource"
                         text: qsTr("回来源页核对")

@@ -38,7 +38,7 @@ ColumnLayout {
         spacing: Theme.space2
         Label {
             font.weight: Theme.fontWeightSemibold
-            text: panel.selection.group?.show || qsTr("剧名未知")
+            text: panel.selection.group?.show || ""
         }
         Button { objectName: "refreshEpisodes"; visible: !panel.acquisition.active; text: qsTr("重新识别"); onClicked: panel.refresh() }
     }
@@ -120,6 +120,7 @@ ColumnLayout {
         }
     }
     RowLayout {
+        spacing: Theme.space2
         visible: !panel.acquisition.active && panel.selection.selected.length > 0
         Label {
             wrapMode: Text.Wrap
@@ -317,9 +318,10 @@ ColumnLayout {
             width: choices.width - Theme.space3
             spacing: Theme.space1
             Label {
-                text: qsTr("候选 %1 · ").arg(option.index + 1) + (option.media.protocol || "")
-                    + (option.media.duration > 0 ? qsTr(" · %1 秒").arg(Math.floor(option.media.duration)) : "")
-                    + "  " + (option.media.domain || "")
+                font.features: Theme.fontFeaturesTabular
+                text: [qsTr("候选 %1").arg(option.index + 1), option.media.protocol,
+                       option.media.duration > 0 ? qsTr("%1 秒").arg(Math.floor(option.media.duration)) : "",
+                       option.media.domain].filter(Boolean).join(" · ")
             }
             Label {
                 visible: !!text
@@ -394,7 +396,8 @@ ColumnLayout {
             }
             Label {
                 visible: !!entry.row.unavailable
-                text: entry.row.conflict ? qsTr("目标冲突") : qsTr("未对应 · ") + (entry.row.name || entry.row.title || "")
+                text: entry.row.conflict ? qsTr("目标冲突")
+                    : [qsTr("未对应"), entry.row.name || entry.row.title].filter(Boolean).join(" · ")
                 color: Theme.dangerFg
             }
             Button {
