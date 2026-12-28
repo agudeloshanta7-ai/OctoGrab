@@ -11,6 +11,8 @@ qt_add_qml_module(octograb
         Main.qml
         SettingsWindow.qml
         WebVideoPane.qml
+        EpisodeSelection.qml
+        EpisodePanel.qml
 
     SOURCES
         appsession.h
@@ -105,6 +107,9 @@ if(NOT EXISTS "${webview_dir}/ready")
         PATTERNS "build/native/include/*" "build/native/x64/WebView2LoaderStatic.lib" "LICENSE.txt")
     file(TOUCH "${webview_dir}/ready")
 endif()
-target_include_directories(octograb SYSTEM PRIVATE "${webview_dir}/build/native/include")
-target_link_libraries(octograb PRIVATE "${webview_dir}/build/native/x64/WebView2LoaderStatic.lib" version shlwapi)
+add_library(webview_sdk INTERFACE)
+target_include_directories(webview_sdk SYSTEM INTERFACE "${webview_dir}/build/native/include")
+target_link_libraries(webview_sdk INTERFACE "${webview_dir}/build/native/x64/WebView2LoaderStatic.lib" version shlwapi)
+target_link_libraries(octograb PRIVATE webview_sdk)
+qt_add_resources(octograb episode_reader PREFIX "/" FILES episodes.js)
 install(FILES "${webview_dir}/LICENSE.txt" DESTINATION . RENAME WebView2-LICENSE.txt)

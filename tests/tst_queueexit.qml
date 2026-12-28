@@ -151,6 +151,17 @@ TestCase {
         compare(host.saves, 1)
     }
 
+    function test_episodesOnly() {
+        const host = createTemporaryObject(fixture, test, {
+            chosen: 0, queueSummary: {running: 0, waiting: 0, paused: 0, failed: 0, awaitingConsent: 0}
+        })
+        host.prompt.episodeCount = 9
+        verify(!host.prompt.requestClose(true))
+        verify(findChild(host.prompt, "exitSummary").text.includes("9 集"))
+        compare(host.saves, 0)
+        host.prompt.reject()
+    }
+
     function test_chosenOnlyAndSaveError() {
         const host = createTemporaryObject(fixture, test, {
             writable: false, queueSummary: {running: 0, waiting: 0, paused: 0, failed: 0, awaitingConsent: 0}

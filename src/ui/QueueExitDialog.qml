@@ -6,6 +6,7 @@ Dialog {
     id: dialog
     required property var session
     required property int chosen
+    property int episodeCount: 0
     readonly property var summary: session.queueSummary
     property bool committed: false
     property bool saveFailed: false
@@ -38,7 +39,7 @@ Dialog {
             backgroundRequested()
             return false
         }
-        if (!chosen && (!offerTray || session.closeAction === "save") && trySave(false))
+        if (!chosen && !episodeCount && (!offerTray || session.closeAction === "save") && trySave(false))
             return true
         open()
         return false
@@ -74,6 +75,8 @@ Dialog {
                 }
                 if (dialog.chosen)
                     lines.push(qsTr("网页嗅探还有 %1 项已选资源未提交，退出后将清空选择。").arg(dialog.chosen))
+                if (dialog.episodeCount)
+                    lines.push(qsTr("还有 %1 集未提交，退出后将清空选集。").arg(dialog.episodeCount))
                 if (dialog.offerTray && !dialog.trayReady)
                     lines.push(qsTr("系统托盘不可用。请保持窗口打开或保存退出。"))
                 if (dialog.saveFailed)

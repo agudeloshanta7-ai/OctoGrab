@@ -330,6 +330,14 @@ set_tests_properties(gallery_preview PROPERTIES
 
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shots")
 
+qt_add_executable(tst_webselection web/main.cpp
+    ../src/app/webvideoview.cpp ../src/app/webvideoview.h)
+qt_add_resources(tst_webselection episode_reader PREFIX "/" BASE "../src/app" FILES ../src/app/episodes.js)
+target_link_libraries(tst_webselection PRIVATE Qt6::QuickTest Qt6::QuickControls2
+    Qt6::Network octograb_ui webview_sdk)
+add_test(NAME tst_webselection COMMAND tst_webselection -input "${CMAKE_CURRENT_SOURCE_DIR}/web/selection.qml")
+set_tests_properties(tst_webselection PROPERTIES ENVIRONMENT "QT_FORCE_STDERR_LOGGING=1")
+
 if(WIN32)
     qt_add_executable(tst_secretsettings tst_secretsettings.cpp)
     target_link_libraries(tst_secretsettings PRIVATE Qt6::Test octograb_core)

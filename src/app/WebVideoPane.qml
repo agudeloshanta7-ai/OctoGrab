@@ -39,6 +39,9 @@ Rectangle {
         return order
     }
     readonly property int chosen: rows.filter(r => r.checked).length
+    readonly property int pending: chosen + episodes.pending
+    readonly property EpisodeSelection episodes: EpisodeSelection {}
+    property bool selecting: false
     readonly property int others: rows.filter(r => r.other).length
     readonly property int panelWidth: videoFullScreen ? 0 : compact ? (showResources ? width : 0)
                                      : folded ? 0 : Math.min(width - 410, Math.max(340, side))
@@ -55,6 +58,7 @@ Rectangle {
             folded = false
             showResources = false
             replaceKey = key
+            selecting = false
         }
         if (address)
             visit(address)
@@ -141,7 +145,7 @@ Rectangle {
     }
 
     function requestClose() {
-        if (chosen) {
+        if (pending) {
             editor.close()
             folded = false
             showResources = true
@@ -185,6 +189,7 @@ Rectangle {
                 Layout.fillWidth: true
             }
             Button {
+                objectName: "togglePanel"
                 text: root.panelWidth ? (root.compact ? qsTr("返回网页") : qsTr("收起资源栏"))
                                       : qsTr("视频资源 (%1)").arg(root.rows.length)
                 onClicked: {
@@ -239,8 +244,13 @@ Rectangle {
         y: nav.y + nav.height
         height: Math.max(0, root.height - y - status.height)
         visible: width > 0 && !confirm.visible && !editor.visible && !root.exitPromptVisible
-        onAddressChanged: locationField.text = address
+        onAddressChanged: {
+            locationField.text = address
+            if (root.episodes.groups.length)
+                root.episodes.read("", "", [])
+        }
         onDiscovered: candidate => root.discover(candidate)
+        onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
         onMetadataChanged: (source, url, duration, restricted) => {
             const i = root.rows.findIndex(r => r.media.source === source && r.media.url === url)
             if (i < 0)
@@ -341,28 +351,26 @@ Rectangle {
             width: parent.width - 32
             x: 16
             height: 54
-            Label {
-                text: qsTr("视频资源")
-                font.weight: Theme.fontWeightSemibold
-                font.pixelSize: Theme.fontSizeSection
+            Button {
+                objectName: "resourcesTab"
+                text: qsTr("资源 (%1)").arg(root.rows.length)
+                role: root.selecting ? Button.Ghost : Button.Default
+                onClicked: root.selecting = false
             }
-            Rectangle {
-                implicitWidth: Math.max(height, countLabel.implicitWidth + Theme.space3)
-                implicitHeight: Theme.lineHeightBody
-                radius: Theme.radiusFull
-                color: root.rows.length ? Theme.accentMuted : Theme.neutralMuted
-                Label {
-                    id: countLabel
-                    anchors.centerIn: parent
-                    text: root.rows.length
-                    color: root.rows.length ? Theme.accentFg : Theme.fgMuted
-                    font.pixelSize: Theme.fontSizeMeta
+            Button {
+                objectName: "episodesTab"
+                visible: !root.replaceKey
+                text: qsTr("选集")
+                role: root.selecting ? Button.Default : Button.Ghost
+                onClicked: {
+                    root.selecting = true
+                    browser.readEpisodes()
                 }
             }
             Item { Layout.fillWidth: true }
             Button {
                 text: root.chosen ? qsTr("取消选择") : qsTr("全选")
-                visible: !root.replaceKey
+                visible: !root.replaceKey && !root.selecting
                 enabled: root.chosen > 0 || root.displayOrder.some(i => root.available(root.rows[i]))
                 onClicked: {
                     const select = !root.chosen
@@ -374,6 +382,7 @@ Rectangle {
             IconButton {
                 glyph: Theme.iconDelete
                 hint: qsTr("清除未选候选")
+                visible: !root.selecting
                 enabled: root.rows.length > root.chosen
                 onClicked: {
                     browser.discardPending("", "")
@@ -381,11 +390,19 @@ Rectangle {
                 }
             }
         }
+        EpisodePanel {
+            anchors.fill: parent
+            anchors.margins: Theme.space3
+            anchors.topMargin: head.height
+            visible: root.selecting
+            selection: root.episodes
+            onRefresh: browser.readEpisodes()
+        }
         Button {
             id: more
             anchors.top: head.bottom
             x: 12
-            visible: root.others > 0
+            visible: root.others > 0 && !root.selecting
             height: visible ? Theme.controlHeight : 0
             text: (root.expanded ? qsTr("收起其他资源") : qsTr("展开其他资源")) + " (" + root.others + ")"
             onClicked: root.expanded = !root.expanded
@@ -393,6 +410,7 @@ Rectangle {
 
         ListView {
             id: list
+            visible: !root.selecting
             anchors.top: more.bottom
             anchors.bottom: foot.top
             width: parent.width
@@ -550,6 +568,7 @@ Rectangle {
         }
         Rectangle {
             id: foot
+            visible: !root.selecting
             width: parent.width
             readonly property bool twoPairs: root.compact && panel.width >= 480
             height: root.replaceKey ? 110 : twoPairs ? 136 : 220
@@ -652,6 +671,7 @@ Rectangle {
 
     Dialog {
         id: confirm
+        objectName: "confirmEnd"
         parent: root
         anchors.centerIn: parent
         width: Math.min(implicitWidth, root.width - Theme.space6)
@@ -660,7 +680,7 @@ Rectangle {
             spacing: Theme.space3
             Label {
                 Layout.fillWidth: true
-                text: qsTr("还有 %1 项已选资源未下载，结束后将清空选择。").arg(root.chosen)
+                text: qsTr("还有 %1 项资源、%2 集未提交，结束后将清空选择。").arg(root.chosen).arg(root.episodes.pending)
                 wrapMode: Text.Wrap
                 color: Theme.fgMuted
             }
@@ -676,6 +696,7 @@ Rectangle {
         }
         onAccepted: {
             root.rows = []
+            root.episodes.groups = []
             root.requestClose()
         }
     }

@@ -19,6 +19,7 @@ public:
     Q_INVOKABLE void back();
     Q_INVOKABLE void forward();
     Q_INVOKABLE void reload();
+    Q_INVOKABLE void readEpisodes();
     Q_INVOKABLE void discardPending(const QString &source, const QString &url);
     Q_INVOKABLE void shutdown();
 
@@ -29,6 +30,7 @@ signals:
     void fullScreenChanged();
     void metadataChanged(QString source, QString url, double duration, QString restricted);
     void discovered(QVariantMap candidate);
+    void episodesRead(QString page, QString site, QString show, QVariantList groups);
 
 private:
     struct Session;

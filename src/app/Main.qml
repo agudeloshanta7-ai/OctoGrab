@@ -30,6 +30,7 @@ Window {
         id: exitDialog
         session: app
         chosen: web.item?.chosen ?? 0
+        episodeCount: web.item?.episodes.pending ?? 0
         onSaved: window.close()
         onBackgroundRequested: {
             app.hideSettingsWindow()

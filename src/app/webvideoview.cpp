@@ -8,6 +8,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
@@ -60,6 +62,7 @@ struct WebVideoView::Session : QObject
     QHash<QString, Origin> requests;
     QHash<QString, quint64> revisions;
     quint64 epoch = 0;
+    quint64 episodeRead = 0;
     quint64 serial = 0;
     QSet<QString> children;
     QSet<QString> pending;
@@ -186,6 +189,7 @@ struct WebVideoView::Session : QObject
                 if (self) {
                     LPWSTR text = nullptr;
                     w->get_Source(&text);
+                    ++self->episodeRead;
                     self->view->m_address = take(text);
                     emit self->view->addressChanged();
                 }
@@ -454,6 +458,30 @@ void WebVideoView::navigate(const QString &address)
         if (m_session->web)
             m_session->web->Navigate(target.toStdWString().c_str());
     }
+}
+
+void WebVideoView::readEpisodes()
+{
+    auto *s = m_session;
+    const QUrl page(m_address);
+    QFile script(":/episodes.js");
+    if (s && s->web && webUrl(page) && script.open(QIODevice::ReadOnly)) {
+        const auto done = Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [self = QPointer<Session>(s), revision = ++s->episodeRead, page](HRESULT hr, LPCWSTR json) -> HRESULT {
+                if (!self || revision != self->episodeRead)
+                    return S_OK;
+                QJsonObject data;
+                if (SUCCEEDED(hr) && json && wcsnlen(json, 6000000) < 6000000)
+                    data = QJsonDocument::fromJson(QString::fromWCharArray(json).toUtf8()).object();
+                emit self->view->episodesRead(page.toString(QUrl::FullyEncoded), page.host(),
+                    data.value("show").toString(), data.value("groups").toArray().toVariantList());
+                return S_OK;
+            });
+        const auto source = QString::fromUtf8(script.readAll()).toStdWString();
+        if (SUCCEEDED(s->web->ExecuteScript(source.c_str(), done.Get())))
+            return;
+    }
+    emit episodesRead({}, {}, {}, {});
 }
 
 void WebVideoView::discardPending(const QString &source, const QString &url)
