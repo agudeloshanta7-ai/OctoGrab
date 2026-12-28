@@ -50,10 +50,13 @@ TestCase {
         const second = group([1], "第二季")
         first.items[0].episodeId = second.items[0].episodeId = "1"
         s.read("https://example.org/show", "海边", [first, second])
+        compare(s.groups.length, 2)
         verify(s.groups.every(g => !g.rows[0].episodeId))
+        s.reset()
         first.seasonId = "s1"
         second.seasonId = "s2"
         s.read("https://example.org/show", "海边", [first, second])
+        compare(s.groups.length, 2)
         verify(s.groups.every(g => g.rows[0].episodeId === "1"))
     }
 
