@@ -331,6 +331,7 @@ set_tests_properties(gallery_preview PROPERTIES
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shots")
 
 qt_add_executable(tst_webselection web/main.cpp
+    ../src/app/candidatepreview.h ../src/app/candidatepreview.cpp
     ../src/app/webvideoview.cpp ../src/app/webvideoview.h)
 qt_add_resources(tst_webselection episode_reader PREFIX "/" BASE "../src/app" FILES ../src/app/episodes.js)
 target_link_libraries(tst_webselection PRIVATE Qt6::QuickTest Qt6::QuickControls2

@@ -1,4 +1,5 @@
 #include "../../src/app/webvideoview.h"
+#include "../../src/app/candidatepreview.h"
 #include <QDir>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -13,6 +14,8 @@ class Site : public QTcpServer
     Q_PROPERTY(QString url READ url CONSTANT)
     Q_PROPERTY(QString loaded MEMBER loaded NOTIFY changed)
     Q_PROPERTY(int actions MEMBER actions NOTIFY changed)
+    Q_PROPERTY(int sampling MEMBER sampling NOTIFY changed)
+    int sampling = 0;
     QString loaded;
     QString mode;
     int actions = 0;
@@ -25,6 +28,17 @@ class Site : public QTcpServer
         disconnect(socket, &QTcpSocket::readyRead, this, nullptr);
         const auto path = socket->readLine().split(' ').value(1);
         QByteArray body;
+        if (path == "/slow.mp4") {
+            ++sampling;
+            connect(socket, &QTcpSocket::disconnected, this, [this] {
+                --sampling;
+                emit changed();
+            });
+            socket->write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2097151/4000000\r\n"
+                          "Content-Length: 2097152\r\n\r\nsample");
+            emit changed();
+            return;
+        }
         if (path == "/linked" || path == "/same") {
             mode = QString::fromLatin1(path.mid(1));
             body = R"(<meta charset="utf-8"><h1>海边的一天</h1>
@@ -101,6 +115,11 @@ class Site : public QTcpServer
     }
 
 public:
+    Q_INVOKABLE QColor stripe(const QImage &frame) const
+    {
+        return frame.pixelColor(frame.width() / 2, frame.height() / 6);
+    }
+
     // WebView2 异步释放 InPrivate 目录。测试进程需保持事件循环到清理完成。
     Q_INVOKABLE bool profilesReleased() const
     {
@@ -127,6 +146,7 @@ public slots:
         QCoreApplication::setOrganizationName("OctoGrabTests");
         QCoreApplication::setApplicationName("WebSelection-" + QString::number(QCoreApplication::applicationPid()));
         qmlRegisterType<WebVideoView>("OctoGrab.TestBrowser", 1, 0, "WebVideoView");
+        qmlRegisterType<CandidatePreview>("OctoGrab.TestBrowser", 1, 0, "CandidatePreview");
         qmlRegisterModuleImport("QtQuick", QQmlModuleImportModuleAny, "OctoGrab.TestBrowser");
         if (!listen(QHostAddress::LocalHost))
             qFatal("Cannot start test site");
@@ -139,6 +159,7 @@ public slots:
     void qmlEngineAvailable(QQmlEngine *engine)
     {
         engine->rootContext()->setContextProperty("site", this);
+        engine->rootContext()->setContextProperty("testExecutable", QCoreApplication::applicationFilePath());
         engine->rootContext()->setContextProperty("linkedSite", qEnvironmentVariable("OCTOGRAB_TEST_SITE"));
     }
 };

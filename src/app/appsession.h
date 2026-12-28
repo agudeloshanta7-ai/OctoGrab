@@ -297,6 +297,8 @@ public:
     Q_INVOKABLE void setCollectionGridView(bool grid);
     bool resolving() const;
     QString webProxyUrl() const;
+    Q_INVOKABLE QString previewTool() const { return managedFfmpegOrEmpty(); }
+    Q_INVOKABLE QString previewProxy() const;
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString failedResolveUrl() const;
     Q_INVOKABLE QVariantMap webRecoveryInfo(const QString &key) const;

@@ -15,6 +15,8 @@ TestCase {
             height: 640
             property alias pane: pane
             property string webProxyUrl: ""
+            function previewTool() { return linkedSite ? JSON.parse(linkedSite).tool : testExecutable }
+            function previewProxy() { return webProxyUrl }
             property var mediaTypeLabels: ["视频"]
             property var qualityTierLabels: ["最佳"]
             property var formatContainerLabels: ["MP4"]
@@ -34,6 +36,97 @@ TestCase {
                 exitPromptVisible: false
             }
         }
+    }
+
+    function test_cancelPreview() {
+        const host = createTemporaryObject(fixture, this, {width: 1100})
+        const pane = host.pane
+        const slow = {source: site.url, url: site.url + "slow.mp4", protocol: "MP4"}
+        pane.discover(slow)
+        pane.discover({source: site.url, url: site.url + "other.mp4", protocol: "MP4", restricted: "受限"})
+        tryVerify(() => !!findChild(pane, "preview1"))
+        for (const action of ["preview1", "closePreview", "clearCandidates", "end"]) {
+            pane.discover(slow)
+            tryVerify(() => !!findChild(pane, "preview0"))
+            findChild(pane, "preview0").click()
+            tryCompare(site, "sampling", 1)
+            if (action === "end")
+                pane.shutdown()
+            else
+                findChild(pane, action).click()
+            tryCompare(site, "sampling", 0)
+            compare(findChild(pane, "previewStatus").visible, action === "preview1")
+        }
+        compare(host.downloads, 0)
+    }
+
+    function test_preview() {
+        if (!linkedSite)
+            skip("Run tests/web/preview.py with managed FFmpeg")
+        const config = JSON.parse(linkedSite)
+        const host = createTemporaryObject(fixture, this, {width: 620})
+        const pane = host.pane
+        pane.showResources = true
+        pane.discover({source: config.origin, url: config.origin + "main.mp4?sig=" + config.secret,
+                       title: "正片", protocol: "MP4", cookie: "sid=" + config.secret})
+        pane.change(0, {checked: true, name: "我的标题"})
+        tryVerify(() => !!findChild(pane, "preview0"))
+        findChild(pane, "preview0").click()
+        const frame = findChild(pane, "previewFrame")
+        verify(!!frame)
+        tryCompare(frame, "status", Image.Ready)
+        tryCompare(frame, "visible", true)
+        let color = null
+        verify(frame.grabToImage(result => color = site.stripe(result.image)))
+        tryVerify(() => color !== null)
+        verify(color.g > 0.8 && color.r < 0.2 && color.b < 0.2, String(color))
+        verify(findChild(pane, "previewStatus").text.includes("0:16"))
+        pane.discover({source: config.origin, url: config.origin + "master.m3u8?sig=" + config.secret,
+                       title: "另一个视频", protocol: "HLS", cookie: "sid=" + config.secret})
+        tryVerify(() => !!findChild(pane, "preview1"))
+        findChild(pane, "preview1").click()
+        compare(frame.status, Image.Null)
+        tryCompare(frame, "status", Image.Ready)
+        color = null
+        verify(frame.grabToImage(result => color = site.stripe(result.image)))
+        tryVerify(() => color !== null)
+        verify(color.g > 0.8 && color.r < 0.2 && color.b > 0.8, String(color))
+        verify(findChild(pane, "previewStatus").text.includes("0:16"))
+        host.webProxyUrl = config.origin
+        for (const [path, reason] of [["expired.mp4", "授权"], ["big.m3u8", "上限"],
+                                     ["locked.m3u8", "明文"], ["slow.mp4", "超时"]]) {
+            pane.rows = pane.rows.slice(0, 1)
+            pane.discover({source: config.origin, url: "http://preview.invalid/" + path,
+                           protocol: path.endsWith("mp4") ? "MP4" : "HLS"})
+            tryVerify(() => !!findChild(pane, "preview1"))
+            findChild(pane, "preview1").click()
+            tryVerify(() => findChild(pane, "previewStatus").text.includes(reason), 13000)
+            compare(frame.status, Image.Null)
+            verify(pane.available(pane.rows[1]))
+            verify(findChild(pane, "previewSource").visible)
+        }
+        compare(pane.chosen, 1)
+        compare(pane.rows[0].name, "我的标题")
+        compare(host.downloads, 0)
+    }
+
+    function test_restrictedPreview_data() { return test_selection_data() }
+    function test_restrictedPreview(data) {
+        Qt.styleHints.colorScheme = data.width < 750 ? Qt.ColorScheme.Dark : Qt.ColorScheme.Light
+        const host = createTemporaryObject(fixture, this, {width: data.width})
+        const pane = host.pane
+        pane.showResources = true
+        pane.discover({source: site.url, url: site.url + "blocked.mp4", title: "受限",
+                       protocol: "MP4", restricted: "暂不支持受保护的视频"})
+        tryVerify(() => !!findChild(pane, "preview0"))
+        findChild(pane, "preview0").click()
+        const status = findChild(pane, "previewStatus")
+        compare(status.text, "暂不支持受保护的视频")
+        verify(findChild(pane, "previewSource").visible)
+        verify(!pane.available(pane.rows[0]))
+        findChild(pane, "closePreview").click()
+        verify(!status.visible)
+        compare(host.downloads, 0)
     }
 
     function test_selection_data() {

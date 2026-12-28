@@ -24,6 +24,24 @@ Rectangle {
     readonly property var original: replaceKey ? session.webRecoveryInfo(replaceKey) : ({})
     property string notice
     property var rows: []
+    property var previewMedia: null
+    CandidatePreview { id: sample }
+    onPreviewMediaChanged: {
+        if (previewMedia && !previewMedia.restricted)
+            sample.start(previewMedia, session.previewTool(), session.previewProxy())
+        else
+            sample.cancel()
+    }
+    onRowsChanged: {
+        if (!previewMedia)
+            return
+        const row = rows.find(r => r.media.url === previewMedia.url && r.media.source === previewMedia.source)
+        if (!row || row.media.restricted)
+            previewMedia = row?.media || null
+    }
+    onSelectingChanged: previewMedia = null
+    onVisibleChanged: if (!visible) previewMedia = null
+    onPanelWidthChanged: if (!panelWidth) previewMedia = null
     // 只排序显示下标。编辑与确认始终持有原行号，新网页的资源只追加在数据尾部。
     readonly property var displayOrder: {
         const groups = new Map()
@@ -164,6 +182,7 @@ Rectangle {
     }
 
     function shutdown() {
+        previewMedia = null
         acquisition.reset()
         browser.shutdown()
     }
@@ -426,6 +445,7 @@ Rectangle {
                 }
             }
             IconButton {
+                objectName: "clearCandidates"
                 glyph: Theme.iconDelete
                 hint: qsTr("清除未选候选")
                 visible: !root.selecting
@@ -460,7 +480,7 @@ Rectangle {
             id: list
             visible: !root.selecting
             anchors.top: more.bottom
-            anchors.bottom: foot.top
+            anchors.bottom: preview.visible ? preview.top : foot.top
             width: parent.width
             clip: true
             model: root.displayOrder.length
@@ -525,25 +545,43 @@ Rectangle {
                             fillMode: Image.PreserveAspectCrop
                             source: card.media.thumbnail || ""
                         }
-                        Label {
-                            anchors.centerIn: parent
-                            visible: cover.status !== Image.Ready
-                            text: card.media.protocol || ""
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: cover.status === Image.Ready
+                            color: Theme.overlayBackdrop
+                            Label {
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("网页封面")
+                                color: Theme.fgOnEmphasis
+                                font.pixelSize: Theme.fontSizeMeta
+                            }
+                        }
+                        Button {
+                            objectName: "preview" + card.rowIndex
+                            anchors.fill: parent
+                            text: qsTr("预览")
+                            contentItem: Label {
+                                horizontalAlignment: Text.AlignHCenter
+                                text: parent.text
+                                color: cover.status === Image.Ready ? Theme.fgOnEmphasis : Theme.fgDefault
+                            }
+                            role: cover.status === Image.Ready ? Button.Ghost : Button.Default
+                            onClicked: root.previewMedia = card.media
                         }
                         Rectangle {
-                            visible: card.media.duration > 0
+                            visible: card.media.duration > 0 && !card.media.restricted
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             width: duration.width + 8
                             height: 18
-                            color: "#ad111111"
+                            color: Theme.overlayBackdrop
                             radius: 3
                             Label {
                                 id: duration
                                 anchors.centerIn: parent
                                 text: Math.floor(card.media.duration / 60) + ":" + ("0" + Math.floor(card.media.duration % 60)).slice(-2)
-                                color: "white"
-                                font.pixelSize: 11
+                                color: Theme.fgOnEmphasis
+                                font.pixelSize: Theme.fontSizeMeta
                             }
                         }
                     }
@@ -615,8 +653,74 @@ Rectangle {
             }
         }
         Rectangle {
+            id: preview
+            readonly property var media: root.previewMedia || ({})
+            readonly property real seconds: sample.seconds || media.duration || 0
+            visible: !!root.previewMedia
+            width: parent.width
+            height: content.implicitHeight + Theme.space3 * 2
+            anchors.bottom: parent.bottom
+            color: Theme.canvasSubtle
+            ColumnLayout {
+                id: content
+                anchors.fill: parent
+                anchors.margins: Theme.space3
+                Label {
+                    Layout.fillWidth: true
+                    text: preview.media.title || preview.media.domain || ""
+                    font.weight: Theme.fontWeightSemibold
+                }
+                Image {
+                    objectName: "previewFrame"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.preferredWidth: 160
+                    Layout.preferredHeight: 90
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    visible: !!sample.frame
+                    source: sample.frame
+                }
+                Label {
+                    objectName: "previewStatus"
+                    Layout.fillWidth: true
+                    text: preview.media.restricted || sample.error || (!sample.frame ? qsTr("正在获取画面…")
+                          : qsTr("视频画面") + (preview.seconds > 0 ? " · " + Math.floor(preview.seconds / 60)
+                            + ":" + ("0" + Math.floor(preview.seconds % 60)).slice(-2) : ""))
+                }
+                Label {
+                    Layout.fillWidth: true
+                    color: Theme.fgMuted
+                    font.pixelSize: Theme.fontSizeMeta
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    text: root.summary(preview.media) + (preview.media.audioLanguages?.length
+                          ? " · " + preview.media.audioLanguages.join(" / ") : "")
+                }
+                RowLayout {
+                    Button {
+                        objectName: "previewSource"
+                        text: qsTr("回来源页核对")
+                        enabled: !!preview.media.source
+                        onClicked: {
+                            const page = preview.media.source
+                            root.previewMedia = null
+                            root.showResources = false
+                            if (browser.address !== page)
+                                root.visit(page)
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        objectName: "closePreview"
+                        text: sample.frame || sample.error || preview.media.restricted ? qsTr("关闭预览") : qsTr("取消预览")
+                        onClicked: root.previewMedia = null
+                    }
+                }
+            }
+        }
+        Rectangle {
             id: foot
-            visible: !root.selecting
+            visible: !root.selecting && !preview.visible
             width: parent.width
             readonly property bool twoPairs: root.compact && panel.width >= 480
             height: root.replaceKey ? 110 : twoPairs ? 136 : 220

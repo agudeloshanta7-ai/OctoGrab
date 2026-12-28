@@ -1631,7 +1631,7 @@ QVariantList AppSession::archivePreviews() const
             QVariantMap{{"label", QStringLiteral("缺值")}, {"path", paths.value(1)}}};
 }
 
-void AppSession::applyConnectionSettings()
+QString AppSession::previewProxy() const
 {
     QString proxyUrl;
     if (m_proxyEnabled && proxyConfigured()) {
@@ -1639,6 +1639,12 @@ void AppSession::applyConnectionSettings()
                                       m_proxyUser, m_proxyPassword)
                        .value_or(QString());
     }
+    return proxyUrl;
+}
+
+void AppSession::applyConnectionSettings()
+{
+    const auto proxyUrl = previewProxy();
     m_adapter.setProxyUrl(proxyUrl);
     m_adapter.setLimitRate(m_limitRate);
 }

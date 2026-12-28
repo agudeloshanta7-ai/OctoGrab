@@ -20,6 +20,8 @@ qt_add_qml_module(octograb
         appsession.cpp
         webvideoview.h
         webvideoview.cpp
+        candidatepreview.h
+        candidatepreview.cpp
     IMPORTS
         TARGET octograb_ui
         # 设置窗选目录用 QtQuick.Dialogs 的 FolderDialog。声明在 IMPORTS 里，
