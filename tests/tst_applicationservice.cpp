@@ -2231,6 +2231,42 @@ private slots:
         QVERIFY(!file.readAll().contains("secret"));
     }
 
+    void webEpisodeFallbackAfterReplacement()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        WebMedia media;
+        media.page = kYouTubeUrl;
+        media.url = QUrl("https://cdn.test/old.mp4");
+        const auto item = webMediaEntry(media, "重逢", 4, "海边", {}, {});
+        media.url = QUrl("https://cdn.test/new.mp4?sig=secret");
+        const auto replacement = webMediaEntry(media, "手选", 0, {}, {}, {});
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.holdDownload(true);
+            first.adapter.scriptPauseSupport(true);
+            QVERIFY(first.service.download(item, {}));
+            QVERIFY(first.service.pauseDownload(item.platform, item.contentId));
+            QVERIFY(first.service.replaceWebSource(dedupeKey(item), media));
+        }
+        MainSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        QCOMPARE(tasks.first().request.entry.contentId, item.contentId);
+        QVERIFY(tasks.first().request.entry.web->episode.episodeKey.isEmpty());
+        QVERIFY(next.service.webDownloadConflict(replacement).contains("暂停"));
+        QVERIFY(next.service.replaceWebSource(dedupeKey(item), media));
+        QVERIFY(next.service.resumeDownload(item.platform, item.contentId));
+        MediaLibrary rebuilt(next.libraryDir.path());
+        rebuilt.rebuild();
+        QCOMPARE(rebuilt.entries().size(), 1);
+        QCOMPARE(rebuilt.entries().first().contentId, item.contentId);
+        QVERIFY(!QJsonDocument(rebuilt.exportedEntries()).toJson().contains("secret"));
+        ApplicationService reopened{std::move(rebuilt)};
+        QVERIFY(reopened.webDownloadConflict(replacement).contains("已入库"));
+    }
+
     void webEpisodeFallback()
     {
         WebMedia media;

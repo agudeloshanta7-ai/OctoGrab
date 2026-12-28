@@ -158,13 +158,14 @@ struct MediaEntry {
     QStringList subtitleLanguages;
     // 仅排队、暂停、失败重试使用。入库前移除。
     std::optional<WebMedia> web;
-    // 有稳定单集键时供手选核对同一候选。只保留地址摘要。
+    // 稳定单集键和换源前的地址键都不随换源改变。另存最新地址摘要供手选查重。
     QString webAddressKey;
 
     void readWebAddressKey(const QString &key)
     {
         static const QRegularExpression digest(QStringLiteral(R"(\Aweb-[0-9a-f]{24}\z)"));
-        if (contentId.startsWith("web-episode-") && digest.match(key).hasMatch())
+        if ((contentId.startsWith("web-episode-") || digest.match(contentId).hasMatch())
+            && digest.match(key).hasMatch())
             webAddressKey = key;
     }
 

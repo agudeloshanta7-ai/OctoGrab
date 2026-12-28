@@ -1533,7 +1533,7 @@ bool ApplicationService::replaceWebSource(const QString &key, WebMedia media)
         media.tier = options.tier;
         media.format = options.format;
         entry.web = media;
-        if (!entry.webAddressKey.isEmpty())
+        if (media.discovered)
             entry.webAddressKey = webAddressId(media.url);
         entry.sourceUrl = media.requestSource();
         return true;

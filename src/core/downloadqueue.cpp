@@ -415,7 +415,7 @@ std::optional<QueueRecord> decode(const QJsonObject &row, const QDir &staging)
                 episode.number = row["episodeNumber"].toInt();
                 episode.show = safeFailureReason(row["episodeShow"].toString());
                 episode.seasonKey = row["seasonDigest"].toString();
-                if (!entry.webAddressKey.isEmpty())
+                if (!entry.webAddressKey.isEmpty() && entry.contentId.startsWith("web-episode-"))
                     episode.episodeKey = entry.contentId;
                 static const QRegularExpression digest(QStringLiteral(R"(\A(?:[0-9a-f]{24})?\z)"));
                 if (episode.number < 1 || episode.number > 9999
