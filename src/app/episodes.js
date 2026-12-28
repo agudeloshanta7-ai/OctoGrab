@@ -19,8 +19,9 @@
         if (name.length > 100 || groups.length >= 32) return {}
         const items = []
         for (const node of group.querySelectorAll("a[href],button")) {
+            if (node.closest(selector) !== group) continue
             if (!visible(node) || node.disabled || node.getAttribute("aria-disabled") === "true" ||
-                node.closest('aside,[aria-label*="推荐"],[aria-label*="分页"],.pagination,.recommendations')) continue
+                node.closest('aside,[aria-label*="推荐"],[aria-label*="分页"],[aria-label*="预告"],.pagination,.recommendations')) continue
             const text = clean(node.innerText)
             if (/预告|花絮|推荐|trailer|preview/i.test(text + " " + node.title + " " + node.getAttribute("aria-label"))) continue
             const match = /^(?:第\s*(\d{1,4})\s*集|(?:ep\.?|episode)\s*(\d{1,4})\b)(?:[\s:：·\-]+(.+))?$/i.exec(text)

@@ -41,6 +41,7 @@ TestCase {
     }
 
     function test_selection(data) {
+        Qt.styleHints.colorScheme = data.width < 750 ? Qt.ColorScheme.Dark : Qt.ColorScheme.Light
         const host = createTemporaryObject(fixture, this, {width: data.width})
         const pane = host.pane
         pane.present(site.url + data.tag, "")
@@ -51,7 +52,7 @@ TestCase {
         tab.forceActiveFocus()
         keyClick(Qt.Key_Space)
         const model = pane.episodes
-        tryVerify(() => model.available.length === 10, 5000)
+        tryVerify(() => model.available.length === 5, 5000)
         compare(model.group.show, "海边的一天")
         compare(model.selected.length, 0)
         compare(!!model.rows[0].href, data.tag === "linked")
@@ -61,6 +62,19 @@ TestCase {
         keyClick(Qt.Key_Tab)
         keyClick(Qt.Key_1)
         keyClick(Qt.Key_0)
+        keyClick(Qt.Key_Return)
+        compare(model.selected.length, 5)
+        verify(model.feedback.includes("6–10"))
+        const title = findChild(pane, "episodeName1")
+        title.forceActiveFocus()
+        keyClick(Qt.Key_X)
+        site.expand()
+        tryCompare(site, "loaded", "expanded")
+        findChild(pane, "refreshEpisodes").click()
+        tryVerify(() => model.available.length === 10)
+        compare(model.selected.length, 5)
+        compare(model.selected[0].name, "x")
+        findChild(pane, "lastEpisode").forceActiveFocus()
         keyClick(Qt.Key_Return)
         compare(model.selected.length, 10)
         const third = findChild(pane, "episode3")
@@ -105,5 +119,10 @@ TestCase {
         compare(host.downloads, 0)
         compare(site.actions, 0)
         pane.shutdown()
+    }
+
+    function cleanupTestCase() {
+        Qt.styleHints.colorScheme = Qt.ColorScheme.Unknown
+        tryVerify(() => site.profilesReleased(), 8000)
     }
 }

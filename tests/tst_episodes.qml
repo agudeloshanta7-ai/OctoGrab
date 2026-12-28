@@ -56,6 +56,22 @@ TestCase {
         compare(s.gaps, "1–3")
     }
 
+    function test_missingLine() {
+        const s = createTemporaryObject(fixture, this)
+        const page = "https://example.org/show"
+        const a = group([1,2])
+        const b = group([1,2], "第一季 · 线路 B")
+        s.read(page, "海边", [a,b])
+        s.selectAll(true)
+        s.read(page, "海边", [b])
+        compare(s.group.label, a.label)
+        compare(s.unmatched, 2)
+        compare(s.available.length, 0)
+        s.read(page, "海边", [b,a])
+        compare(s.group.label, a.label)
+        compare(s.selected.length, 2)
+    }
+
     function test_range() {
         const s = createTemporaryObject(fixture, this)
         s.read("https://example.org/show", "海边", [group([10,9,8,7,6,5,4,3,2,1,1])])

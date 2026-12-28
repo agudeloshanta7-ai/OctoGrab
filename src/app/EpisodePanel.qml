@@ -16,16 +16,19 @@ ColumnLayout {
         textFormat: Text.PlainText
         elide: Text.ElideRight
         font.pixelSize: Theme.fontSizeBody
+        lineHeightMode: Text.FixedHeight
+        lineHeight: Theme.lineHeightBody
         font.contextFontMerging: true
         color: Theme.fgDefault
     }
 
     RowLayout {
+        spacing: Theme.space2
         Label {
             font.weight: Theme.fontWeightSemibold
             text: panel.selection.group?.show || qsTr("剧名未知")
         }
-        Button { text: qsTr("重新识别"); onClicked: panel.refresh() }
+        Button { objectName: "refreshEpisodes"; text: qsTr("重新识别"); onClicked: panel.refresh() }
     }
     Label {
         visible: !panel.selection.recognized
@@ -46,6 +49,7 @@ ColumnLayout {
         onActivated: index => panel.selection.current = index
     }
     RowLayout {
+        spacing: Theme.space2
         visible: panel.selection.available.length > 0
         TextField {
             id: first
@@ -72,6 +76,7 @@ ColumnLayout {
         }
     }
     RowLayout {
+        spacing: Theme.space2
         visible: panel.selection.rows.length > 0
         Label {
             color: Theme.accentFg
@@ -97,7 +102,8 @@ ColumnLayout {
             const s = panel.selection
             const other = s.pending - s.selected.length - s.unmatched
             return [s.feedback || (s.gaps && !s.group?.stale ? qsTr("未识别或有冲突：%1").arg(s.gaps) : ""),
-                    s.unmatched ? qsTr("%1 集未对应，已保留，可重新识别或移除").arg(s.unmatched) : "",
+                    s.unmatched ? qsTr("%1 集未对应，已保留，可重新识别或移除").arg(s.unmatched)
+                        : s.group?.stale ? qsTr("当前组未找到，请重新识别或切换组") : "",
                     other ? qsTr("其他组另有 %1 集已选").arg(other) : ""].filter(Boolean).join("\n")
         }
     }
@@ -110,6 +116,7 @@ ColumnLayout {
         C.ScrollBar.vertical: ScrollBar {}
         delegate: RowLayout {
             id: entry
+            spacing: Theme.space2
             required property int index
             readonly property var row: panel.selection.rows[index] ?? ({})
             width: list.width - Theme.space3
@@ -127,6 +134,7 @@ ColumnLayout {
                 Keys.onUpPressed: list.moveFocus(entry.index - 1)
             }
             TextField {
+                objectName: "episodeName" + entry.row.number
                 visible: !entry.row.unavailable
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
@@ -144,7 +152,7 @@ ColumnLayout {
             Button {
                 visible: !!entry.row.unavailable && !entry.row.conflict
                 text: qsTr("移除")
-                onClicked: panel.selection.update(panel.selection.rows.filter((r,i) => i !== entry.index))
+                onClicked: panel.selection.removeUnmatched(entry.index)
             }
         }
         function moveFocus(index) {

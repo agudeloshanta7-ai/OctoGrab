@@ -1,4 +1,5 @@
 #include "../../src/app/webvideoview.h"
+#include <QDir>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickStyle>
@@ -13,7 +14,9 @@ class Site : public QTcpServer
     Q_PROPERTY(QString loaded MEMBER loaded NOTIFY changed)
     Q_PROPERTY(int actions MEMBER actions NOTIFY changed)
     QString loaded;
+    QString mode;
     int actions = 0;
+    QPointer<QTcpSocket> expansion;
 
     void serve(QTcpSocket *socket)
     {
@@ -23,10 +26,13 @@ class Site : public QTcpServer
         const auto path = socket->readLine().split(' ').value(1);
         QByteArray body;
         if (path == "/linked" || path == "/same") {
+            mode = QString::fromLatin1(path.mid(1));
             body = R"(<meta charset="utf-8"><h1>海边的一天</h1>
                 <nav aria-label="分页"><a href="/action">第 20 集</a></nav>
                 <aside><a href="/action">第 21 集</a></aside>
+                <section aria-label="选集">
                 <nav aria-label="选集"><a href="/action">第 11 集 预告</a>
+                <section aria-label="预告"><button>第 13 集</button></section>
                 <a href="/action">12</a>)";
             for (int i = 10; i > 0; --i) {
                 const auto n = QByteArray::number(i);
@@ -34,8 +40,21 @@ class Site : public QTcpServer
                     : "<button type='button' onclick='fetch(\"/action\")'>第 " + n + " 集</button>";
             }
             body += R"(</nav><nav aria-label="选集 · 第二季 · 线路 B">
-                <button type="button">第 1 集 重逢</button></nav>)";
-            body += "<script>fetch('/ready" + path + "')</script>";
+                <button type="button">第 1 集 重逢</button></nav></section>)";
+            body += R"(<script>
+                const list = document.querySelector('nav[aria-label="选集"]');
+                const more = Array.from(list.children).slice(-10, -5);
+                more.forEach(node => node.remove());
+                fetch('/expand').then(() => {
+                    list.prepend(...more.reverse());
+                    fetch('/ready/expanded');
+                });
+                </script>)";
+        } else if (path == "/expand") {
+            expansion = socket;
+            loaded = mode;
+            emit changed();
+            return;
         } else if (path == "/empty") {
             body = "<script>fetch('/ready/empty')</script>";
         } else if (path.startsWith("/ready/")) {
@@ -49,16 +68,31 @@ class Site : public QTcpServer
     }
 
 public:
+    // WebView2 异步释放 InPrivate 目录。测试进程需保持事件循环到清理完成。
+    Q_INVOKABLE bool profilesReleased() const
+    {
+        return QDir::temp().entryList({QCoreApplication::applicationName() + "-*"}, QDir::Dirs).isEmpty();
+    }
+
     QString url() const { return QStringLiteral("http://127.0.0.1:%1/").arg(serverPort()); }
 
 signals:
     void changed();
 
 public slots:
+    void expand()
+    {
+        if (expansion) {
+            expansion->write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            expansion->disconnectFromHost();
+        }
+    }
+
     void applicationAvailable()
     {
         QQuickStyle::setStyle("Basic");
         QCoreApplication::setOrganizationName("OctoGrabTests");
+        QCoreApplication::setApplicationName("WebSelection-" + QString::number(QCoreApplication::applicationPid()));
         qmlRegisterType<WebVideoView>("OctoGrab.TestBrowser", 1, 0, "WebVideoView");
         qmlRegisterModuleImport("QtQuick", QQmlModuleImportModuleAny, "OctoGrab.TestBrowser");
         if (!listen(QHostAddress::LocalHost))

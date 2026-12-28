@@ -77,11 +77,23 @@ QtObject {
         recognized = next.some(g => g.rows.some(r => !r.unavailable))
         for (const old of previous.values()) {
             const rows = reconcile([], old.rows)
-            if (rows.length)
+            if (rows.length || (old.key === active && old.page === page))
                 next.push(Object.assign({}, old, {rows, stale: true}))
         }
         groups = next
-        current = Math.max(0, next.findIndex(g => g.key === active && (!recognized || !g.stale)))
+        current = Math.max(0, next.findIndex(g => g.key === active && (!recognized || g.page === page)))
+    }
+
+    function reset() {
+        groups = []
+        current = 0
+        recognized = false
+        feedback = ""
+    }
+
+    function removeUnmatched(index) {
+        if (rows[index]?.unavailable && !rows[index].conflict)
+            update(rows.filter((r,i) => i !== index))
     }
 
     function update(rows) {

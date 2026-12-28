@@ -696,7 +696,7 @@ Rectangle {
         }
         onAccepted: {
             root.rows = []
-            root.episodes.groups = []
+            root.episodes.reset()
             root.requestClose()
         }
     }
