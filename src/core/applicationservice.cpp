@@ -1262,6 +1262,33 @@ bool ApplicationService::download(const MediaEntry &entry,
     return !downloadBatch({DownloadRequest{entry, backend}}, tier, format).isEmpty();
 }
 
+QString ApplicationService::webDownloadConflict(const MediaEntry &entry) const
+{
+    const auto key = dedupeKey(entry);
+    // 手选及旧任务只存地址摘要，重启后也能核对相同候选，不改写原键。
+    const auto addressId = entry.web ? webAddressId(entry.web->url) : entry.contentId;
+    const auto addressKey = dedupeKey(entry.platform, addressId);
+    const auto matches = [&](const MediaEntry &other) {
+        const auto otherKey = dedupeKey(other);
+        return otherKey == key || otherKey == addressKey
+               || (other.web && entry.web && !entry.web->url.isEmpty() && other.web->url == entry.web->url);
+    };
+    const auto active = [&](const Attempt &attempt) { return matches(attempt.entry); };
+    if (std::ranges::any_of(m_paused, active))
+        return tr("原任务已暂停。请在下载列表中继续。");
+    if (std::ranges::any_of(m_running, active) || std::ranges::any_of(m_queued, active)
+        || std::ranges::any_of(m_pendingRuns, [&](const PendingRun &run) {
+               const auto runKey = dedupeKey(run.platform, run.contentId);
+               return runKey == key || runKey == addressKey;
+           }))
+        return tr("原任务进行中。请查看下载列表。");
+    if (std::ranges::any_of(m_failed, [&](const QueueRecord &task) { return matches(task.request.entry); }))
+        return tr("原任务已失败。请回到下载列表处理原任务。");
+    if (m_library.contains(entry.platform, entry.contentId) || m_library.contains(entry.platform, addressId))
+        return tr("该视频已入库。请在媒体库中查看。");
+    return {};
+}
+
 QHash<QString, ActiveDownload> ApplicationService::activeDownloads() const
 {
     QHash<QString, ActiveDownload> busy;
@@ -1295,7 +1322,9 @@ QList<DownloadRequest> ApplicationService::downloadBatch(const QList<DownloadReq
         const auto failed = std::ranges::find_if(std::as_const(m_failed), [&](const QueueRecord &record) {
             return dedupeKey(record.request.entry) == key;
         });
-        if (failed != m_failed.cend() && (failed->request.options->confirmDirect
+        // 新嗅探提交不能替原任务重试（包括仍持有待入库产物的失败项）。
+        if (failed != m_failed.cend() && ((request.entry.web && request.entry.web->discovered && !request.options)
+                                         || failed->request.options->confirmDirect
                                          || failed->request.options->submissionUncertain))
             continue;
         if (failed != m_failed.cend() && !failed->products.isEmpty()) {

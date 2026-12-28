@@ -14,6 +14,8 @@ from fixture import Site, make_media
 class EpisodeSite(Site):
     def page(self, episode):
         html = super().page(episode)
+        html = html.replace(b"<nav ", b'<nav data-season-id="sea-s1" ')
+        html = html.replace(b"nav.append(link);", b'link.dataset.episodeId = "sea-" + n; nav.append(link);')
         if self.review and episode == 7 and self.actions.count(7) == 1:
             html = html.replace(b"faults && n === 7", b"n === 7")
         elif self.review and episode == 7:

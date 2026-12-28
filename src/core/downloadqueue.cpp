@@ -34,6 +34,49 @@ QString safeFailureReason(const QString &reason)
     return prefix.left(prefix.lastIndexOf(QChar(u'。')) + 1) + QStringLiteral("敏感信息已隐藏。");
 }
 
+static QString webDigest(const QByteArray &data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex().left(24));
+}
+
+QString webAddressId(const QUrl &url)
+{
+    return "web-" + webDigest(url.toEncoded());
+}
+
+MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number,
+                         const QString &show, const QString &seasonId, const QString &episodeId)
+{
+    MediaEntry entry;
+    entry.web = media;
+    entry.platform = media.page.host();
+    entry.author = entry.platform;
+    entry.sourceUrl = media.requestSource();
+    entry.mediaType = media.tier.mediaType;
+    entry.contentId = webAddressId(media.url);
+    entry.title = title.isEmpty() || title.contains("://") ? entry.platform : title;
+    if (number <= 0 || number > 9999)
+        return entry;
+
+    // 只采信显式公开标识。标题、地址和筛选后的下标都不参与剧集键。
+    static const QRegularExpression identifier(QStringLiteral(R"(\A[A-Za-z0-9_-]{1,128}\z)"));
+    const auto valid = [](const QString &id) {
+        return identifier.match(id).hasMatch() && safeFailureReason(id) == id;
+    };
+    const bool season = valid(seasonId);
+    const bool named = !show.isEmpty() && safeFailureReason(show) == show;
+    if (title.isEmpty() || safeFailureReason(title) != title)
+        entry.title = (named ? show + " " : QString()) + QStringLiteral("第 %1 集").arg(number);
+    const auto scope = entry.platform.toUtf8() + '/' + (season ? seasonId.toUtf8() : QByteArray());
+    if (valid(episodeId))
+        entry.contentId = "web-episode-" + webDigest(scope + "/id/" + episodeId.toUtf8());
+    else if (season)
+        entry.contentId = "web-episode-" + webDigest(scope + "/number/" + QByteArray::number(number));
+    if (season && named)
+        entry.collection = Collection{CollectionKind::Playlist, show, "web-season-" + webDigest(scope), number};
+    return entry;
+}
+
 QString safeTaskSource(const MediaEntry &entry)
 {
     // 嗅探只提供来源页，直贴清单没有独立的来源页。来源与媒体同路径时也不复制。

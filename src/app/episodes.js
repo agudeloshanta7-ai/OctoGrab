@@ -8,6 +8,7 @@
     const show = headings.length === 1 ? clean(headings[0].innerText) : ""
     const selector = 'nav,[role="group"],[role="navigation"],section[aria-label],.episode-list,.episodes'
     const groups = []
+    const publicId = value => /^[A-Za-z0-9_-]{1,64}$/.test(value || "") ? value : ""
     const labels = new Set()
     let count = 0
     for (const group of document.querySelectorAll(selector)) {
@@ -42,12 +43,13 @@
             const active = ["true", "page"].includes(node.getAttribute("aria-current"))
             if (!href && name === action.label && number === action.number)
                 buttons.push(node)
-            items.push({number, href, active, title: (match[3] || clean(node.title)).slice(0, 160)})
+            items.push({number, href, active, episodeId: publicId(node.dataset.episodeId),
+                        title: (match[3] || clean(node.title)).slice(0, 160)})
         }
         if (!items.length) continue
         if (labels.has(name)) return {}
         labels.add(name)
-        groups.push({label: name, items})
+        groups.push({label: name, items, seasonId: publicId(group.dataset.seasonId)})
     }
     const articles = [...document.querySelectorAll('[itemtype="https://schema.org/TVEpisode"]')].filter(visible)
     const article = articles.length === 1 ? articles[0] : null

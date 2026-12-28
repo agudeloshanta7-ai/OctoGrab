@@ -1,7 +1,6 @@
 #include "appsession.h"
 
 #include <QClipboard>
-#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QDesktopServices>
 #include <QDir>
@@ -1141,24 +1140,18 @@ QString AppSession::downloadWebVideo(const QVariantMap &candidate, int type, int
         || (text("protocol") != QStringLiteral("HLS") && text("protocol") != QStringLiteral("MP4")))
         return QStringLiteral("无法使用这个视频地址。请刷新网页。");
 
-    for (const auto &row : std::as_const(m_taken)) {
-        if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
-            return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
-    }
-    if (!replaceKey.isEmpty())
+    if (!replaceKey.isEmpty()) {
+        for (const auto &row : std::as_const(m_taken)) {
+            if (dedupeKey(row.entry) != replaceKey && row.entry.web && row.entry.web->url == media.url)
+                return QStringLiteral("这个视频已在列表中。请在原任务上重试。");
+        }
         return m_service.replaceWebSource(replaceKey, media) ? QString() : tr("原任务已变化。请返回队列核对。");
+    }
 
-    MediaEntry entry;
-    entry.web = media;
-    entry.platform = media.page.host();
-    entry.author = entry.platform;
-    entry.sourceUrl = media.requestSource();
-    entry.contentId = QStringLiteral("web-") + QString::fromLatin1(
-        QCryptographicHash::hash(media.url.toEncoded(), QCryptographicHash::Sha256).toHex().left(24));
-    entry.title = text("title");
-    if (entry.title.isEmpty() || entry.title.contains(QStringLiteral("://")))
-        entry.title = entry.platform;
-    entry.mediaType = tier->mediaType;
+    auto entry = webMediaEntry(media, text("title"), candidate.value("episodeNumber").toInt(),
+                               text("show"), text("seasonId"), text("episodeId"));
+    if (const auto conflict = m_service.webDownloadConflict(entry); !conflict.isEmpty())
+        return conflict;
     if (entry.mediaType == MediaType::Audio)
         entry.requestedAudioFormat = *audio;
     const auto seconds = candidate.value(QStringLiteral("duration")).toLongLong();

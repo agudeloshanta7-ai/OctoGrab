@@ -2087,6 +2087,122 @@ private slots:
         QVERIFY(!file.readAll().contains("fresh"));
     }
 
+    void webEpisodeSubmission()
+    {
+        QTemporaryDir libraryDir, staging;
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, staging.path());
+        ApplicationService service{MediaLibrary{libraryDir.path()}};
+        service.addAdapter(&adapter);
+        auto item = candidate("第 4 集", {}, "web-episode-4");
+        item.web.emplace();
+        item.web->url = QUrl("https://cdn.test/movie.mp4?sig=old");
+        adapter.scriptDownloadFailure("timeout");
+        QVERIFY(service.download(item, {}));
+        item.web->url = QUrl("https://cdn.test/movie.mp4?sig=new");
+        QVERIFY(service.webDownloadConflict(item).contains("失败"));
+        QVERIFY(!service.download(item, {}));
+    }
+
+    void webEpisodeRestart()
+    {
+        QTemporaryDir data;
+        const auto path = data.filePath("queue.jsonl");
+        WebMedia media;
+        media.page = kYouTubeUrl;
+        media.url = QUrl("https://cdn.test/file?signature=secret");
+        media.cookie = "sid=secret";
+        auto item = webMediaEntry(media, "重逢", 4, "海边", "sea-s1", "ep4");
+        {
+            MainSeam first;
+            first.service.restoreQueue(path);
+            first.adapter.holdDownload(true);
+            first.adapter.scriptPauseSupport(true);
+            QVERIFY(first.service.download(item, {}));
+            QVERIFY(first.service.pauseDownload(item.platform, item.contentId));
+        }
+        MainSeam next;
+        const auto tasks = next.service.restoreQueue(path);
+        QCOMPARE(tasks.size(), 1);
+        const auto &restored = tasks.first().request.entry;
+        QCOMPARE(restored.collection, item.collection);
+        QCOMPARE(restored.contentId, item.contentId);
+        QCOMPARE(restored.title, item.title);
+        media.url = QUrl("https://other.test/new.mp4");
+        const auto again = webMediaEntry(media, "改名", 4, "海边", "sea-s1", "ep4");
+        QVERIFY(next.service.webDownloadConflict(again).contains("暂停"));
+        QVERIFY(!next.service.download(again, {}));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(!file.readAll().contains("secret"));
+    }
+
+    void webEpisodeFallback()
+    {
+        WebMedia media;
+        media.page = kYouTubeUrl;
+        media.url = QUrl("https://cdn.test/a.mp4");
+        const auto manual = webMediaEntry(media, "手选", 0, {}, {}, {});
+        const auto unsafe = webMediaEntry(media, "Cookie: secret", 4, "token=secret",
+                                          "https://private.test/?sig=secret", "sid=secret");
+        QVERIFY(!unsafe.collection);
+        QCOMPARE(unsafe.title, "第 4 集");
+        QCOMPARE(unsafe.contentId, manual.contentId);
+        MainSeam seam;
+        QVERIFY(seam.service.download(manual, {}));
+        auto known = webMediaEntry(media, {}, 4, "海边", {}, "ep4");
+        QVERIFY(seam.service.webDownloadConflict(known).contains("已入库"));
+        QVERIFY(!known.collection);
+        QCOMPARE(known.title, "海边 第 4 集");
+        media.url = QUrl("https://cdn.test/b.mp4");
+        QCOMPARE(webMediaEntry(media, {}, 4, "海边", {}, "ep4").contentId, known.contentId);
+        QVERIFY(webMediaEntry(media, {}, 4, "海边", {}, {}).contentId != manual.contentId);
+    }
+
+    void webEpisodeArchive()
+    {
+        WebMedia media;
+        media.page = kYouTubeUrl;
+        media.url = QUrl("https://cdn.test/movie.mp4?sig=secret");
+        auto item = webMediaEntry(media, "重逢", 4, "海边", "show1-s1", {});
+        QVERIFY(item.collection);
+        QCOMPARE(item.collection->index.value(), 4);
+        const auto original = item;
+        media.url = QUrl("https://cdn.test/hd.mp4?sig=new");
+        media.audioLanguage = "zh";
+        media.tier.quality = QualityTier::Resolution720;
+        auto other = webMediaEntry(media, "改名", 4, "海边", "show1-s1", {});
+        QCOMPARE(dedupeKey(other), dedupeKey(item));
+        for (const QString season : {"show1-s2", "show2-s1"}) {
+            other = webMediaEntry(media, "重逢", 4, "海边", season, {});
+            QVERIFY(other.contentId != item.contentId);
+            QVERIFY(other.collection->id != item.collection->id);
+        }
+        media.page = QUrl("https://other.test/watch");
+        QVERIFY(dedupeKey(webMediaEntry(media, "重逢", 4, "海边", "show1-s1", {})) != dedupeKey(item));
+        QTemporaryDir libraryDir, staging;
+        FakeBackendAdapter adapter(BackendId::YtDlp, kYouTubeHost, staging.path());
+        MediaLibrary library(libraryDir.path());
+        QVERIFY(library.setNamingPattern("{index} - {title}"));
+        library.setDirectoryRule(DirectoryRule::Collection);
+        ApplicationService service{std::move(library)};
+        service.addAdapter(&adapter);
+        adapter.holdDownload(true);
+        QVERIFY(service.download(item, {}));
+        QVERIFY(service.webDownloadConflict(item).contains("进行中"));
+        QVERIFY(service.webDownloadConflict(webMediaEntry(media, {}, 0, {}, {}, {})).isEmpty());
+        QVERIFY(service.webDownloadConflict(webMediaEntry(*item.web, {}, 0, {}, {}, {})).contains("进行中"));
+        adapter.completeNextDownload();
+        QVERIFY(service.webDownloadConflict(item).contains("已入库"));
+        MediaLibrary rebuilt(libraryDir.path());
+        rebuilt.rebuild();
+        QCOMPARE(rebuilt.entries().size(), 1);
+        const auto &stored = rebuilt.entries().first();
+        QCOMPARE(stored.collection, original.collection);
+        QCOMPARE(stored.contentId, original.contentId);
+        QVERIFY(stored.libraryPath.contains("/海边/4 - 重逢."));
+        QVERIFY(!QJsonDocument(rebuilt.exportedEntries()).toJson().contains("secret"));
+    }
+
     void webMediaKeepsSnapshotAndDropsSessionOnIngest()
     {
         QTemporaryDir libraryDir, staging;

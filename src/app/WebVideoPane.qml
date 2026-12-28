@@ -177,8 +177,14 @@ Rectangle {
         return r.name || r.media.title || r.media.domain
     }
 
-    function enqueue(media, title, language, key) {
+    function enqueue(media, title, language, key, episode = null) {
         const data = Object.assign({}, media, {title})
+        if (episode) {
+            data.episodeNumber = episode.number
+            data.episodeId = episode.episodeId || ""
+            data.seasonId = episode.seasonId || ""
+            data.show = acquisition.show
+        }
         return session.downloadWebVideo(data, kind.currentIndex, quality.currentIndex,
                     container.currentIndex, codec.currentIndex, audio.currentIndex, language, key)
     }
@@ -187,14 +193,15 @@ Rectangle {
         if (!selecting || replaceKey)
             return
         acquisition.submit(r => enqueue(r.match, r.row.name?.trim() || r.row.title
-            || qsTr("%1 第 %2 集").arg(acquisition.show).arg(r.row.number).trim(), r.language, ""))
+            || qsTr("%1 第 %2 集").arg(acquisition.show).arg(r.row.number).trim(), r.language, "", r.row))
     }
 
     function submit(i) {
         const r = rows[i]
         if (!available(r))
             return qsTr("该资源当前不可下载")
-        const error = enqueue(r.media, caption(r), r.language, replaceKey)
+        const known = acquisition.results.find(result => result.match?.url === r.media.url)
+        const error = enqueue(r.media, caption(r), r.language, replaceKey, known?.row)
         if (error)
             return error
         replaceKey = ""

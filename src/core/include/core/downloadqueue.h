@@ -8,6 +8,9 @@ namespace octograb {
 
 QString safeFailureReason(const QString &reason);
 QString safeTaskSource(const MediaEntry &entry);
+QString webAddressId(const QUrl &url);
+MediaEntry webMediaEntry(const WebMedia &media, const QString &title, int number,
+                         const QString &show, const QString &seasonId, const QString &episodeId);
 
 enum class QueueState { Queued, Running, Paused, Failed };
 

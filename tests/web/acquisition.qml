@@ -29,7 +29,9 @@ TestCase {
         property var tasks: []
         readonly property int downloads: tasks.length
         function downloadWebVideo(media, type, quality, container, codec, audio, language, key) {
-            tasks = tasks.concat({url:media.url, title:media.title, quality, language, key})
+            tasks = tasks.concat({url:media.url, title:media.title, quality, language, key,
+                                  number:media.episodeNumber, show:media.show,
+                                  season:media.seasonId, episode:media.episodeId})
             return ""
         }
         WebDrawer {
@@ -107,6 +109,10 @@ TestCase {
             join.click()
             compare(host.tasks.map(t => t.url), config.urls.filter((_,i) => !partial || i !== 5))
             compare(host.tasks[1].title, "重逢")
+            compare(host.tasks[2].number, 4)
+            compare(host.tasks[2].season, "sea-s1")
+            compare(host.tasks[2].episode, "sea-4")
+            compare(host.tasks[2].show, "海边的一天")
             compare(host.tasks[1].language, "zh")
             compare(host.tasks[1].quality, 1)
             compare(pane.chosen, 1)
