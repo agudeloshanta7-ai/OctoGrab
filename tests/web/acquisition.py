@@ -14,6 +14,14 @@ from fixture import Site, make_media
 class EpisodeSite(Site):
     def page(self, episode):
         html = super().page(episode)
+        if self.review and episode == 7 and self.actions.count(7) == 1:
+            html = html.replace(b"faults && n === 7", b"n === 7")
+        elif self.review and episode == 7:
+            # Chromium 可能复用已解码的 MP4，显式请求当前源以验证本轮候选。
+            html = html.replace(b"else player.src = url;", b"""else {
+                fetch(url, {cache:"no-store", headers:{Range:"bytes=0-4095"}});
+                player.src = url;
+            }""")
         if self.current:
             html = html.replace(b"list(0);", b"switchTo(1);")
         if self.fragment:
@@ -48,17 +56,32 @@ with tempfile.TemporaryDirectory() as folder:
                       encoding="utf-8", newline="\n")
     for case in (sys.argv[1:] or ("same-current", "same-fragment", "same-fold", "same-gate",
                                  "same-faults", "same-stale", "same-rebuilt", "same-competing",
-                                 "linked-fold", "linked-gate")):
-        with EpisodeSite(media, case) as site:
+                                 "linked-fold", "linked-gate", "linked-review")):
+        samples = media.copy()
+        if case == "linked-review":
+            # 预览支持前置 moov 的分段读取。保留第 7 集的画面标记，用 free 盒模拟大文件。
+            video = media[7].parent / "seven.mp4"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media[7]),
+                            "-map", "0:v:0", "-c", "copy", "-movflags", "faststart", str(video)],
+                           check=True, timeout=30)
+            with video.open("ab") as output:
+                output.write((2**21 + 8).to_bytes(4, "big") + b"free" + bytes(2**21))
+            samples[7] = video
+        with EpisodeSite(samples, case) as site:
             numbers = [1, 2, 4, 5, 6, 7, 8, 9, 10]
             site.current = case == "same-current"
+            site.review = case == "linked-review"
             site.fragment = case == "same-fragment"
             review = [4, 5, 6, 7, 8] if site.faults else [8] if site.stale or site.rebuilt else []
+            if site.review:
+                review = [7]
             config = dict(home=site.home, gate=site.gate, current=site.current,
+                          seven=site.origin + site.sources[7]["url"] if site.review else "",
+                          tool=str(Path(os.environ["LOCALAPPDATA"]) / "OctoGrab/OctoGrab/backends/ffmpeg/ffmpeg.exe"),
                           urls=["" if n in review else site.origin + site.sources[n]["url"] for n in numbers])
             subprocess.run(["build/msvc-ninja/tst_webselection.exe", "-input", "tests/web/acquisition.qml"],
                            env=dict(os.environ, OCTOGRAB_TEST_SITE=json.dumps(config),
                                     QT_FORCE_STDERR_LOGGING="1"), check=True, timeout=90)
-            assert site.actions == (numbers[1:] if site.current else numbers), site.actions
+            assert site.actions == (numbers[1:] if site.current else numbers + ([7] if site.review else [])), site.actions
             assert site.interventions == ([4] if site.gate else []), site.interventions
             print(case, site.actions, flush=True)

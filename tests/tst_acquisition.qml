@@ -29,6 +29,55 @@ TestCase {
         a.sample(id, info)
     }
 
+    function test_reviewSamePage() {
+        const a = createTemporaryObject(fixture, this)
+        const source = "https://site/show"
+        a.start(source, "选集", [{number:7}, {number:8}])
+        const first = a.token
+        for (const url of ["shared", "seven", "alt"])
+            a.observe(first, {source, url, audioLanguages:["zh"]})
+        a.sample(first, {page:source, active:7, episode:7, players:3, sources:["shared","seven","alt"]})
+        a.observe(a.token, {source, url:"shared", protocol:"MP4"})
+        const info = {page:source, active:8, episode:8, players:1, declared:"shared", src:"shared", ready:3}
+        a.sample(a.token, info)
+        a.sample(a.token, info)
+        compare(a.state, "done")
+        compare(a.ready.length, 1)
+        verify(!a.choose(0, "shared"))
+        verify(a.choose(0, "alt"))
+        verify(a.choose(0, "seven"))
+        a.setLanguage(0, "zh")
+        compare(a.ready[0].language, "zh")
+        compare(a.ready[0].match.url, "seven")
+        a.observe(first, {source, url:"seven", restricted:"受限"})
+        compare(a.ready.length, 1)
+        compare(a.ready[0].row.number, 8)
+        compare(a.results[0].status, "review")
+        verify(!a.choose(0, "seven"))
+    }
+
+    function test_retryOnlySeven() {
+        const a = start([1,2,4,5,6,7,8,9,10])
+        for (const n of [1,2,4,5,6,7,8,9,10]) {
+            play(a, n === 7 ? "https://site/trailer.mp4" : a.target.href + ".mp4")
+            if (n === 7)
+                a.timeout(a.token)
+        }
+        compare(a.ready.length, 8)
+        a.rename(1, "重逢")
+        a.rename(5, "归途")
+        const old = a.results[5].attempt
+        a.retry(5)
+        compare(a.target.number, 7)
+        play(a, "https://site/7.mp4")
+        a.observe(old, {source:"https://site/7", url:"https://site/7.mp4", restricted:"旧结果"})
+        compare(a.ready.length, 9)
+        compare(a.ready[1].row.name, "重逢")
+        compare(a.ready[5].row.name, "归途")
+        compare(a.ready[5].row.number, 7)
+        compare(a.visits.length, 10)
+    }
+
     function test_interruptions() {
         const a = start([1,2,4,5,6,7])
         play(a, "https://site/main")

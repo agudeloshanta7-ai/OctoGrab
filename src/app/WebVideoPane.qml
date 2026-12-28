@@ -43,7 +43,11 @@ Rectangle {
         else
             previewMedia = next
     }
-    onSelectingChanged: previewMedia = null
+    property bool reviewOptions: false
+    onSelectingChanged: {
+        previewMedia = null
+        reviewOptions = false
+    }
     onVisibleChanged: if (!visible) previewMedia = null
     onPanelWidthChanged: if (!panelWidth) previewMedia = null
     // 只排序显示下标。编辑与确认始终持有原行号，新网页的资源只追加在数据尾部。
@@ -317,6 +321,16 @@ Rectangle {
         onDiscovered: candidate => root.discover(candidate)
         onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
         onMetadataChanged: (source, url, duration, restricted, attempt) => {
+            // 资源栏可能已清空，或同页的相同地址已换到另一次获取。
+            const previous = root.acquisition.results.find(r => r.attempt === attempt)
+            if (previous) {
+                const old = previous.candidates.find(c => c.source === source && c.url === url)
+                if (old)
+                    root.acquisition.observe(attempt, Object.assign({}, old, {
+                        duration: duration > 0 ? duration : old.duration,
+                        restricted: restricted || old.restricted
+                    }))
+            }
             const i = root.rows.findIndex(r => r.media.source === source && r.media.url === url)
             if (i < 0)
                 return
@@ -438,6 +452,12 @@ Rectangle {
             }
             Item { Layout.fillWidth: true }
             Button {
+                objectName: "reviewOptions"
+                visible: root.selecting && root.acquisition.state === "done" && !preview.visible
+                text: root.reviewOptions ? qsTr("返回核对") : qsTr("下载参数")
+                onClicked: root.reviewOptions = !root.reviewOptions
+            }
+            Button {
                 text: root.chosen ? qsTr("取消选择") : qsTr("全选")
                 visible: !root.replaceKey && !root.selecting
                 enabled: root.chosen > 0 || root.displayOrder.some(i => root.available(root.rows[i]))
@@ -464,7 +484,8 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: Theme.space3
             anchors.topMargin: head.height
-            visible: root.selecting
+            visible: root.selecting && !preview.visible && !root.reviewOptions
+            onPreviewRequested: media => root.openPreview(media)
             selection: root.episodes
             acquisition: root.acquisition
             onResumeRequested: root.acquisition.resume(root.acquisition.samePage || browser.address === root.acquisition.target.href)
@@ -723,7 +744,7 @@ Rectangle {
         }
         Rectangle {
             id: foot
-            visible: !root.selecting && !preview.visible
+            visible: (!root.selecting || root.reviewOptions) && !preview.visible
             width: parent.width
             readonly property bool twoPairs: root.compact && panel.width >= 480
             height: root.replaceKey ? 110 : twoPairs ? 136 : 220
@@ -740,7 +761,7 @@ Rectangle {
                 Label { text: qsTr("类型") }
                 ComboBox { id: kind; model: root.session.mediaTypeLabels; Layout.fillWidth: true }
                 Label { text: qsTr("质量") }
-                ComboBox { id: quality; model: root.session.qualityTierLabels; Layout.fillWidth: true; enabled: !kind.currentIndex }
+                ComboBox { id: quality; objectName: "webQuality"; model: root.session.qualityTierLabels; Layout.fillWidth: true; enabled: !kind.currentIndex }
                 Label { text: qsTr("格式") }
                 ComboBox { id: container; model: root.session.formatContainerLabels; Layout.fillWidth: true; visible: !kind.currentIndex }
                 ComboBox { id: audio; model: root.session.formatAudioLabels; Layout.fillWidth: true; visible: !!kind.currentIndex }
@@ -759,6 +780,7 @@ Rectangle {
             }
             Button {
                 id: submitButton
+                visible: !root.selecting
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Theme.space3
                 x: Theme.space3

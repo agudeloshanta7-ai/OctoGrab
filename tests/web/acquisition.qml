@@ -15,7 +15,9 @@ TestCase {
         visible: true
         property string webProxyUrl: ""
         property var mediaTypeLabels: ["视频"]
-        property var qualityTierLabels: ["最佳"]
+        property var qualityTierLabels: ["最佳", "720p"]
+        function previewTool() { return config.tool }
+        function previewProxy() { return "" }
         property var formatContainerLabels: ["MP4"]
         property var formatCodecLabels: ["默认"]
         property var formatAudioLabels: ["默认"]
@@ -84,6 +86,46 @@ TestCase {
         compare(host.qualityTierIndex, 0)
         toggle.click()
         compare(pane.pending, 9)
+        if (config.seven) {
+            host.width = 620
+            tryVerify(() => pane.compact && pane.panelWidth > 0)
+            const count = findChild(pane, "reviewCount")
+            verify(!!count)
+            compare(count.text, "8 集可提交，1 集待处理")
+            findChild(pane, "review2").click()
+            const title = findChild(pane, "reviewTitle")
+            title.text = "重逢"
+            title.textEdited()
+            findChild(pane, "reviewLanguage").activated(1)
+            findChild(pane, "reviewBack").click()
+            findChild(pane, "reviewOptions").click()
+            const quality = findChild(pane, "webQuality")
+            tryCompare(quality, "visible", true)
+            quality.currentIndex = 1
+            findChild(pane, "reviewOptions").click()
+            findChild(pane, "review7").click()
+            const i = a.results[5].candidates.findIndex(c => c.url === config.seven)
+            verify(i >= 0)
+            tryVerify(() => !!findChild(pane, "episodePreview" + i))
+            findChild(pane, "episodePreview" + i).click()
+            tryCompare(findChild(pane, "previewFrame"), "status", Image.Ready, 15000)
+            findChild(pane, "closePreview").click()
+            findChild(pane, "togglePanel").click()
+            tryCompare(pane, "panelWidth", 0)
+            findChild(pane, "togglePanel").click()
+            tryCompare(findChild(pane, "retryEpisode"), "visible", true)
+            findChild(pane, "chooseCandidate" + i).click()
+            compare(a.ready[5].match.url, config.seven)
+            findChild(pane, "retryEpisode").click()
+            tryCompare(a, "state", "done", 16000)
+            compare(count.text, "9 集可提交，0 集待处理")
+            compare(a.ready[5].match.url, config.seven)
+            compare(a.ready[1].row.name, "重逢")
+            compare(a.ready[1].language, "zh")
+            compare(quality.currentIndex, 1)
+            compare(host.qualityTierIndex, 0)
+            compare(host.downloads, 0)
+        }
         pane.requestClose()
         const prompt = findChild(pane, "confirmEnd")
         tryCompare(prompt, "visible", true)

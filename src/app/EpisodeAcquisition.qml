@@ -18,7 +18,43 @@ QtObject {
     signal switchPage(int token, string page, string label, int number, string show)
     property var batch: []
     property var results: []
-    readonly property var target: batch[results.length]
+    property int retryIndex: -1
+    readonly property var ready: results.filter((r,i) => !!r.match && i !== retryIndex)
+
+    function rename(index, name) {
+        update(index, {row:Object.assign({}, results[index].row, {name})})
+    }
+
+    function retry(index) {
+        if (state !== "done" || !results[index])
+            return
+        retryIndex = index
+        next()
+    }
+
+    function update(index, patch) {
+        const copy = results.slice()
+        copy[index] = Object.assign({}, copy[index], patch)
+        results = copy
+    }
+
+    function conflict(index, url) {
+        return results.find((r,i) => i !== index && r.match?.url === url)?.row.number
+    }
+
+    function choose(index, url) {
+        const match = results[index]?.candidates.find(c => c.url === url)
+        if (state !== "done" || !match || match.restricted || conflict(index, url))
+            return false
+        update(index, {match, status:"matched", manual:true, language:"", reason:""})
+        return true
+    }
+
+    function setLanguage(index, language) {
+        if (!language || results[index].match?.audioLanguages?.includes(language))
+            update(index, {language})
+    }
+    readonly property var target: retryIndex >= 0 ? results[retryIndex]?.row : batch[results.length]
     property int token: 0
     property var candidates: []
     property bool verified: false
@@ -80,6 +116,7 @@ QtObject {
     function reset() {
         stop()
         state = "idle"
+        retryIndex = -1
         batch = []
         results = []
         candidates = []
@@ -111,6 +148,22 @@ QtObject {
     }
 
     function observe(id, media) {
+        const index = results.findIndex(r => r.attempt === id)
+        if (index >= 0) {
+            const r = results[index]
+            const old = r.candidates.find(c => c.source === media.source && c.url === media.url)
+            if (!old)
+                return
+            const next = Object.assign({}, old, media, {restricted:media.restricted || old.restricted})
+            const patch = {candidates:r.candidates.map(c => c === old ? next : c)}
+            if (r.match?.url === next.url) {
+                patch.match = next.restricted ? null : next
+                if (next.restricted)
+                    Object.assign(patch, {status:"review", reason:next.restricted, language:""})
+            }
+            update(index, patch)
+            return
+        }
         if (id !== token || (!running && !paused) || media.source !== (target.href || originPage))
             return
         candidates = candidates.filter(c => c.url !== media.url).concat(media)
@@ -155,7 +208,7 @@ QtObject {
         const match = candidates.find(c => c.url === info.declared && !c.restricted)
         if ((samePage && beforeSource && info.src === beforeSource) || !match || info.players !== 1 || !(info.ready >= 2)
                 || /[\/_.-](ads?|preroll|preview|trailer|intro)([\/_.?-]|$)/i.test(match.url)
-                || results.some(r => r.match?.url === match.url))
+                || conflict(retryIndex, match.url))
             return
         // blob 本身不标识来源。声明、唯一已加载清单和播放器时长必须互相印证。
         const loaded = candidates.filter(c => c.protocol === "HLS" && c.duration > 0)
@@ -170,7 +223,15 @@ QtObject {
     }
 
     function finish(status, match = null) {
-        results = results.concat({row:target, candidates, status, match})
+        const result = {row:target, candidates, status, match, attempt:token, language:""}
+        if (retryIndex >= 0) {
+            const copy = results.slice()
+            copy[retryIndex] = result
+            results = copy
+            retryIndex = -1
+        } else {
+            results = results.concat(result)
+        }
         next()
     }
 }

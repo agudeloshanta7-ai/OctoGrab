@@ -8,6 +8,11 @@ ColumnLayout {
     id: panel
     required property EpisodeSelection selection
     required property EpisodeAcquisition acquisition
+    readonly property bool done: acquisition.state === "done"
+    property int reviewIndex: -1
+    readonly property var review: done ? acquisition.results[reviewIndex] : null
+    signal previewRequested(var media)
+    onDoneChanged: if (!done) reviewIndex = -1
     readonly property bool samePage: selection.selected.every(r => !r.href)
     readonly property bool supported: samePage || selection.selected.every(r => !!r.href)
     signal resumeRequested()
@@ -130,12 +135,13 @@ ColumnLayout {
         }
     }
     Label {
-        visible: panel.acquisition.active
+        visible: panel.acquisition.active && !panel.done
         color: Theme.accentFg
         text: {
             const a = panel.acquisition
             return (a.hint || qsTr("正在获取第 %1 集").arg(a.target?.number ?? ""))
-                    + qsTr(" · 已处理 %1/%2").arg(a.results.length).arg(a.batch.length)
+                    + (a.retryIndex >= 0 ? qsTr(" · 单集补取")
+                       : qsTr(" · 已处理 %1/%2").arg(a.results.length).arg(a.batch.length))
         }
     }
     Label {
@@ -144,7 +150,15 @@ ColumnLayout {
         text: panel.samePage ? qsTr("请在原网页切到目标集并播放，再继续核对。") : qsTr("请登录或播放目标集，再继续核对。若已离开目标页，继续将重新打开本集。")
     }
     RowLayout {
-        visible: panel.acquisition.active
+        visible: panel.acquisition.active && !panel.review
+        Label {
+            objectName: "reviewCount"
+            visible: panel.done
+            wrapMode: Text.Wrap
+            color: Theme.accentFg
+            text: qsTr("%1 集可提交，%2 集待处理").arg(panel.acquisition.ready.length)
+                    .arg(panel.acquisition.batch.length - panel.acquisition.ready.length)
+        }
         Button {
             objectName: "resumeEpisodes"
             text: qsTr("继续")
@@ -159,24 +173,25 @@ ColumnLayout {
         }
         Button {
             visible: !panel.acquisition.running && !panel.acquisition.paused
-            text: qsTr("清除获取结果，返回选集")
+            text: qsTr("返回选集")
             onClicked: panel.acquisition.reset()
         }
     }
     ListView {
         id: progress
-        visible: panel.acquisition.active
+        visible: panel.acquisition.active && !panel.review
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
         model: panel.acquisition.batch.length
         C.ScrollBar.vertical: ScrollBar {}
-        currentIndex: Math.min(count - 1, panel.acquisition.results.length)
+        currentIndex: panel.acquisition.retryIndex >= 0 ? panel.acquisition.retryIndex
+                      : Math.min(count - 1, panel.acquisition.results.length)
         delegate: RowLayout {
             id: line
             required property int index
-            readonly property var item: panel.acquisition.batch[index]
-            readonly property var result: panel.acquisition.results[index]
+            readonly property var item: result?.row ?? panel.acquisition.batch[index]
+            readonly property var result: index === panel.acquisition.retryIndex ? null : panel.acquisition.results[index]
             width: progress.width - Theme.space3
             height: Theme.controlHeight + Theme.space2
             Label {
@@ -185,11 +200,125 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: false
-                text: ({matched:qsTr("已匹配"), review:qsTr("待核对"), timeout:qsTr("超时"),
+                text: ({matched:qsTr("已匹配"), review:qsTr("待核对"), timeout:qsTr("获取失败"),
                         skipped:qsTr("已跳过")})[line.result?.status] || (line.ListView.isCurrentItem
                             ? (panel.acquisition.paused ? qsTr("待接管") : panel.acquisition.running ? qsTr("获取中") : qsTr("已停止"))
                             : qsTr("待获取"))
             }
+            Button {
+                objectName: "review" + (line.item?.number ?? "")
+                visible: panel.done
+                text: qsTr("核对")
+                onClicked: panel.reviewIndex = line.index
+            }
+        }
+    }
+    RowLayout {
+        visible: !!panel.review
+        Button {
+            objectName: "reviewBack"
+            text: qsTr("返回列表")
+            onClicked: panel.reviewIndex = -1
+        }
+        Label {
+            text: qsTr("第 %1 集").arg(panel.review?.row.number ?? "")
+            font.weight: Theme.fontWeightSemibold
+        }
+        Button {
+            objectName: "retryEpisode"
+            text: qsTr("补取本集")
+            onClicked: panel.acquisition.retry(panel.reviewIndex)
+        }
+    }
+    TextField {
+        objectName: "reviewTitle"
+        visible: !!panel.review
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Accessible.name: qsTr("保存标题")
+        text: panel.review?.row.name || ""
+        placeholderText: panel.review?.row.title || qsTr("填写保存标题")
+        onTextEdited: panel.acquisition.rename(panel.reviewIndex, text)
+    }
+    RowLayout {
+        visible: !!panel.review?.match?.audioLanguages?.length
+        Label { Layout.fillWidth: false; text: qsTr("音轨") }
+        ComboBox {
+            objectName: "reviewLanguage"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            readonly property var languages: Array.from(panel.review?.match?.audioLanguages || [])
+            model: [qsTr("跟随清单")].concat(languages.map(l => l.replace(/</g, "＜")))
+            currentIndex: languages.indexOf(panel.review?.language) + 1
+            onActivated: index => panel.acquisition.setLanguage(panel.reviewIndex, languages[index - 1] || "")
+        }
+    }
+    Label {
+        visible: !!panel.review
+        wrapMode: Text.Wrap
+        color: panel.review?.match ? Theme.fgMuted : Theme.dangerFg
+        text: {
+            const r = panel.review
+            if (!r) return ""
+            if (r.match)
+                return r.manual ? qsTr("已手动选定") : r.match.protocol === "HLS"
+                    ? qsTr("集号一致，唯一已加载清单与播放器时长相符")
+                    : qsTr("集号一致，播放器地址与网页声明相符")
+            return r.reason || (r.status === "timeout" ? qsTr("获取超时，请补取本集")
+                : r.status === "skipped" ? qsTr("已跳过，请补取本集")
+                : qsTr("无法唯一确认正片，请预览后选择，或播放正片再补取"))
+        }
+    }
+    ListView {
+        id: choices
+        visible: !!panel.review
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        model: panel.review?.candidates.length ?? 0
+        C.ScrollBar.vertical: ScrollBar {}
+        delegate: ColumnLayout {
+            id: option
+            required property int index
+            readonly property var media: panel.review?.candidates[index] ?? ({})
+            readonly property bool selected: !!media.url && panel.review?.match?.url === media.url
+            readonly property var conflict: panel.acquisition.conflict(panel.reviewIndex, media.url)
+            width: choices.width - Theme.space3
+            spacing: Theme.space1
+            Label {
+                text: qsTr("候选 %1 · ").arg(option.index + 1) + (option.media.protocol || "")
+                    + (option.media.duration > 0 ? qsTr(" · %1 秒").arg(Math.floor(option.media.duration)) : "")
+                    + "  " + (option.media.domain || "")
+            }
+            Label {
+                visible: !!text
+                color: Theme.dangerFg
+                wrapMode: Text.Wrap
+                text: option.media.restricted || (option.conflict
+                      ? qsTr("与第 %1 集使用同一媒体，不能重复采用").arg(option.conflict) : "")
+            }
+            RowLayout {
+                Button {
+                    objectName: "episodePreview" + option.index
+                    text: qsTr("预览")
+                    enabled: !option.media.restricted
+                    onClicked: panel.previewRequested(option.media)
+                }
+                Button {
+                    objectName: "chooseCandidate" + option.index
+                    enabled: !option.media.restricted && !option.conflict
+                    text: option.selected ? qsTr("取消采用") : qsTr("采用此项")
+                    role: option.selected ? Button.Default : Button.Primary
+                    onClicked: {
+                        if (option.selected)
+                            panel.acquisition.update(panel.reviewIndex, {match:null, language:"", status:"review"})
+                        else
+                            panel.acquisition.choose(panel.reviewIndex, option.media.url)
+                    }
+                }
+                Label { text: option.selected ? qsTr("已采用") : ""; color: Theme.accentFg }
+            }
+            Item { Layout.preferredHeight: Theme.space2 }
         }
     }
     ListView {
