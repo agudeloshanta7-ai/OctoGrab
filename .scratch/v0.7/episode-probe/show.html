@@ -1,0 +1,134 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>海边的一天</title>
+<style>
+  body { margin: 3rem 2rem; font: 16px system-ui; }
+  nav { display: flex; flex-wrap: wrap; gap: .5rem; }
+  [aria-current=true] { font-weight: bold; color: darkgreen; }
+  video { width: 400px; max-width: 100%; }
+</style>
+<h1>海边的一天</h1>
+<nav aria-label="选集"></nav>
+<main></main>
+<script>
+const {pages, sources, current, gate, faults, stale} = /*CONFIG*/;
+const main = document.querySelector("main");
+const nav = document.querySelector("nav");
+const label = n => "第 " + n + " 集";
+
+function list(active) {
+  nav.replaceChildren();
+  for (let i = 0; i < 10; i++) {
+    const n = 10 - (i + active) % 10;
+    const link = document.createElement(pages.length ? "a" : "button");
+    if (pages.length) link.href = pages[n];
+    else {
+      link.type = "button";
+      link.onclick = async () => {
+        document.title = "海边的一天 · " + label(n);
+        await fetch("/selection", {method: "POST", body: String(n)});
+        switchTo(n);
+      };
+    }
+    link.textContent = label(n);
+    if (n === active) link.setAttribute("aria-current", "true");
+    nav.append(link);
+  }
+}
+
+// The local VODs have two fMP4 variants. Play the first through MediaSource.
+async function playHls(player, url) {
+  const mse = new MediaSource();
+  const opened = new Promise(resolve => mse.onsourceopen = resolve);
+  player.src = URL.createObjectURL(mse);
+  const master = await (await fetch(url)).text();
+  const variant = new URL(master.split("\n").find(s => s && !s.startsWith("#")), url);
+  const manifest = await (await fetch(variant)).text();
+  const init = manifest.match(/#EXT-X-MAP:URI="([^"]+)"/)[1];
+  const parts = manifest.split("\n").filter(s => s && !s.startsWith("#"));
+  await opened;
+  const buffer = mse.addSourceBuffer('video/mp4; codecs="' + master.match(/CODECS="([^"]+)"/)[1] + '"');
+  for (const file of [init, ...parts]) {
+    const bytes = await (await fetch(new URL(file, variant))).arrayBuffer();
+    await new Promise(resolve => {
+      buffer.onupdateend = resolve;
+      buffer.appendBuffer(bytes);
+    });
+  }
+  mse.endOfStream();
+}
+
+function play(n) {
+  const media = sources[n];
+  document.title = "海边的一天 · " + label(n);
+  main.innerHTML = '<article itemscope itemtype="https://schema.org/TVEpisode">' +
+      '<h2 itemprop="episodeNumber">' + label(n) + '</h2>' +
+      '<section itemprop="video" itemscope itemtype="https://schema.org/VideoObject">' +
+      '<link itemprop="contentUrl" href="' + media.url + '">' +
+      '<video autoplay muted playsinline controls></video></section></article>';
+  const player = main.querySelector("video");
+  const url = main.querySelector("link").href;
+  if (n === 2) fetch(sources.LATE.url, {keepalive: true, cache: "no-store"});
+  if (n === 4) fetch(sources[5].url).then(r => r.text());
+  fetch(sources.TRAILER.url);
+  if (faults && n === 2) {
+    fetch(sources[4].url, {headers: {Range: "bytes=0-4095"}, keepalive: true, cache: "no-store"});
+  }
+  if (faults && (n === 5 || n === 6)) {
+    // The episode is selected but the common opening is still playing.
+    fetch(url, {cache: "no-store"}).then(r => r.arrayBuffer());
+    // Chromium can reuse a decoded MP4 without a second HTTP transaction.
+    // Keep the opening in both sets of network candidates as well.
+    fetch(sources.INTRO.url, {cache: "no-store"});
+    player.src = sources.INTRO.url;
+  } else if (media.hls) playHls(player, url);
+  else player.src = url;
+  if (faults && n === 7) {
+    const alternate = main.querySelector("section").cloneNode(true);
+    main.querySelector("article").append(alternate);
+    const link = alternate.querySelector("link");
+    link.href = sources.ALTERNATE.url;
+    playHls(alternate.querySelector("video"), link.href);
+  }
+  if (faults && n === 8) {
+    // Only blob: remains visible, and more than one master is requested.
+    main.querySelector("link").remove();
+    fetch(sources.ALTERNATE.url).then(r => r.text());
+  }
+  fetch(sources.AD.url);
+}
+
+function switchTo(n) {
+  document.title = "海边的一天 · " + label(n);
+  if (stale && n === 8) {
+    // Even the selected episode and its public media metadata have changed.
+    // The player is still attached to episode 7's MediaSource.
+    main.querySelector("h2").textContent = label(n);
+    main.querySelector("link").href = sources[n].url;
+    list(n);
+    fetch(sources[n].url).then(r => r.text());
+    fetch(sources.AD.url);
+    fetch(sources.TRAILER.url);
+    return;
+  }
+  if (gate && n === 4) {
+    // On the fixed URL leave episode 2 selected and in the player. Only the title changes.
+    fetch(sources[n + 1].url).then(r => r.text());
+    const manual = document.createElement("button");
+    manual.type = "button";
+    manual.textContent = "继续播放";
+    manual.onclick = async () => {
+      await fetch("/manual", {method: "POST", body: String(n)});
+      play(n);
+      list(n);
+    };
+    main.prepend(manual);
+    return;
+  }
+  play(n);
+  list(n);
+}
+
+list(0);
+if (current) switchTo(current);
+</script>
