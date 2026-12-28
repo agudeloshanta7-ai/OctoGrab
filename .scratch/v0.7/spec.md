@@ -119,4 +119,4 @@ Status: done
 
 ## Further Notes · 验收记录
 
-开发版和本地 Windows 便携包均通过两类受控页面的主验收。每轮核对了 9 份成品的画面标记、剧名和原集号。外部平台和真实账号未验证，未对外发布。收起侧栏后继续获取仅限当前会话。见[验收证据与限制](issues/11-integration.md)、[任务依赖](plan.md#已确认的任务依赖)和[单集去重决策](../../docs/adr/0019-web-episode-identity.md)。
+开发版和 [Windows 便携包](https://github.com/agudeloshanta7-ai/OctoGrab/releases/tag/v0.7)均通过两类受控页面的主验收。每轮核对了 9 份成品的画面标记、剧名和原集号。外部平台和真实账号未验证。收起侧栏后继续获取仅限当前会话。见[验收证据与限制](issues/11-integration.md)、[任务依赖](plan.md#已确认的任务依赖)和[单集去重决策](../../docs/adr/0019-web-episode-identity.md)。

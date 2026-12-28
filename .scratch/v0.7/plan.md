@@ -2,7 +2,7 @@
 
 Status: done
 
-2026-12-28 · 基线 v0.6（9c54e39）。[需求与验收 A–M](spec.md)记录三轮确认的产品范围与测试方式。单集去重见 [ADR-0019](../../docs/adr/0019-web-episode-identity.md)。[票 11](issues/11-integration.md)记录两类受控页面的实际成品、便携包和验证边界。未验证外部平台，未发布。
+2026-12-28 · 基线 v0.6（9c54e39）。[需求与验收 A–M](spec.md)记录三轮确认的产品范围与测试方式。单集去重见 [ADR-0019](../../docs/adr/0019-web-episode-identity.md)。[票 11](issues/11-integration.md)记录两类受控页面的实际成品、[便携包](https://github.com/agudeloshanta7-ai/OctoGrab/releases/tag/v0.7)和验证边界。未验证外部平台。
 
 **先验证同页切集时能否分清每一集，再接入下载。** 沿用单个 WebView2 会话、右侧栏和主队列。用户点「获取所选」后逐集切换，收起侧栏继续获取，核对后才创建任务。预览独立按需取样，失败不影响获取其他集。
 

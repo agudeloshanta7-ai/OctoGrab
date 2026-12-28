@@ -10,6 +10,8 @@
 兼容多个上游后端的 Windows 桌面视频聚合下载工具。<br>
 只做客户端适配、不修改任何上游源码，把多个下载器接到同一个界面和媒体库里。
 
+**[下载 Windows 64 位便携版](https://github.com/agudeloshanta7-ai/OctoGrab/releases/latest/download/OctoGrab-win64.zip)** · [发行说明](https://github.com/agudeloshanta7-ai/OctoGrab/releases/latest) · 完整解压后运行 `octograb.exe`
+
 [工作流程](#它是怎么工作的) · [界面一览](#界面一览) · [后端支持](#后端支持) · [快捷键](#快捷键) · [从源码构建](#从源码构建) · [常见问题](#常见问题)
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat)
