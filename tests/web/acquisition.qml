@@ -72,6 +72,8 @@ TestCase {
         verify(toggle.activeFocus)
         compare(a.results.map(r => r.match?.url), config.urls)
         compare(a.results[1].match.heights.length, 2)
+        compare(a.results[1].match.audioLanguages, ["zh"])
+        verify(!a.results[1].candidates.some(c => c.url.endsWith("/audio.m3u8")))
         compare(host.downloads, 0)
         compare(host.qualityTierIndex, 0)
         toggle.click()

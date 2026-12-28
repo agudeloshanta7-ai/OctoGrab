@@ -22,8 +22,11 @@ TestCase {
     function play(a, url) {
         const source = a.target.href
         a.observe(a.token, {source, url, protocol:"MP4"})
-        a.sample(a.token, {page:source, active:a.target.number, episode:a.target.number,
-                 declared:url, src:url, ready:2, players:1})
+        const info = {page:source, active:a.target.number, episode:a.target.number,
+                      declared:url, src:url, ready:2, players:1}
+        const id = a.token
+        a.sample(id, info)
+        a.sample(id, info)
     }
 
     function test_interruptions() {
@@ -53,8 +56,15 @@ TestCase {
         play(a, "https://site/main")
         a.timeout(a.token)
         compare(a.results[4].status, "review")
-        a.sample(a.token, {page:a.target.href, active:7, episode:7, players:2})
+        const info = {page:a.target.href, active:7, episode:7, players:2,
+                      sources:["https://site/a","https://site/b"]}
+        a.sample(a.token, info)
+        compare(a.results.length, 5)
+        for (const url of info.sources)
+            a.observe(a.token, {source:a.target.href, url})
+        a.sample(a.token, info)
         compare(a.results[5].status, "review")
+        compare(a.results[5].candidates.length, 2)
         a.reset()
         a.timeout(old)
         compare(a.state, "idle")
@@ -72,10 +82,28 @@ TestCase {
         compare(a.results.length, 0)
         a.observe(a.token, Object.assign({}, master, {duration:10}))
         a.sample(a.token, info)
+        compare(a.results.length, 0)
+        a.sample(a.token, info)
         compare(a.results[0].match.audioLanguages, ["en"])
         play(a, "https://site/ads/show.mp4")
         a.timeout(a.token)
         compare(a.results[1].status, "review")
+    }
+
+    function test_loginAndConflictingSelection() {
+        const a = start([4,5])
+        const info = {page:a.target.href, active:4, episode:4, login:true}
+        a.sample(a.token, info)
+        compare(a.state, "paused")
+        a.resume(true)
+        a.sample(a.token, Object.assign({}, info, {login:false, needsPlay:true}))
+        a.timeout(a.token)
+        compare(a.state, "paused")
+        a.resume(true)
+        a.sample(a.token, {page:a.target.href, active:4, episode:5})
+        a.timeout(a.token)
+        compare(a.state, "paused")
+        compare(a.visits.length, 1)
     }
 
     function test_serial() {

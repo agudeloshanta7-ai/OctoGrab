@@ -17,6 +17,7 @@ QtObject {
     property int token: 0
     property var candidates: []
     property bool verified: false
+    property string previousSource
     property Timer deadline: Timer {
         interval: 12000
         onTriggered: run.timeout(run.token)
@@ -37,6 +38,7 @@ QtObject {
         deadline.stop()
         ++token
         verified = false
+        previousSource = ""
         candidates = []
         state = target ? "running" : "done"
         if (target) {
@@ -51,6 +53,7 @@ QtObject {
         if (id !== token || !running)
             return
         deadline.stop()
+        previousSource = ""
         state = "paused"
     }
 
@@ -109,11 +112,16 @@ QtObject {
             pause(id)
             return
         }
-        verified = info.active === target.number && info.episode === target.number
+        const previous = previousSource
+        previousSource = ""
+        verified = info.active === target.number && info.episode === target.number && !info.needsPlay
         if (!verified)
             return
         if (info.players > 1) {
-            finish("review")
+            // 播放器可能早于网络候选到达。等各自的声明都到齐，否则等到总时限。
+            if (info.sources?.length === info.players
+                    && info.sources.every(url => candidates.some(c => c.url === url)))
+                finish("review")
             return
         }
         const match = candidates.find(c => c.url === info.declared && !c.restricted)
@@ -123,10 +131,14 @@ QtObject {
             return
         // blob 本身不标识来源。声明、唯一已加载清单和播放器时长必须互相印证。
         const loaded = candidates.filter(c => c.protocol === "HLS" && c.duration > 0)
-        if (match.protocol === "MP4" ? info.src === match.url
-                : info.src?.startsWith("blob:") && loaded.length === 1 && loaded[0] === match
-                  && Math.abs(match.duration - info.duration) < 0.5)
-            finish("matched", match)
+        const confirmed = match.protocol === "MP4" ? info.src === match.url
+            : info.src?.startsWith("blob:") && loaded.length === 1 && loaded[0] === match
+              && Math.abs(match.duration - info.duration) < 0.5
+        if (confirmed) {
+            previousSource = JSON.stringify([match.url, info.src])
+            if (previousSource === previous)
+                finish("matched", match)
+        }
     }
 
     function finish(status, match = null) {

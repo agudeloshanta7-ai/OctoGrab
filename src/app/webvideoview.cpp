@@ -44,9 +44,9 @@ QString header(Headers *headers, LPCWSTR name)
     return take(text);
 }
 
-QString key(const QString &source, const QString &url)
+QString key(const QString &source, const QString &url, int attempt)
 {
-    return source + '\n' + url;
+    return source + '\n' + url + '\n' + QString::number(attempt);
 }
 }
 
@@ -68,6 +68,8 @@ struct WebVideoView::Session : QObject
     bool opening = false;
     bool arrived = false;
     bool watching = false;
+    UINT64 navigation = 0;
+    bool documentReady = false;
     quint64 serial = 0;
     QSet<QString> children;
     QSet<QString> pending;
@@ -196,12 +198,32 @@ struct WebVideoView::Session : QObject
                 LPWSTR text = nullptr;
                 args->get_Uri(&text);
                 const auto uri = take(text);
-                const bool planned = self->opening && uri == self->expected;
+                UINT64 id = 0;
+                BOOL redirect = FALSE;
+                if (FAILED(args->get_NavigationId(&id)) || FAILED(args->get_IsRedirected(&redirect)))
+                    return E_FAIL;
+                if (redirect && id != self->navigation)
+                    return S_OK;
+                const bool planned = self->opening && uri == self->expected && !redirect;
+                self->navigation = id;
+                self->documentReady = false;
                 self->opening = false;
                 self->arrived = false;
                 ++self->episodeRead;
                 if (!planned)
                     emit self->view->interrupted(self->attempt);
+                return S_OK;
+            }).Get(), &token));
+        watching = watching && SUCCEEDED(web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
+            [self](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *args) -> HRESULT {
+                UINT64 id = 0;
+                BOOL error = FALSE;
+                if (self && self->attempt && SUCCEEDED(args->get_NavigationId(&id))
+                    && id == self->navigation && SUCCEEDED(args->get_IsErrorPage(&error))) {
+                    self->documentReady = !error;
+                    if (error)
+                        emit self->view->interrupted(self->attempt);
+                }
                 return S_OK;
             }).Get(), &token));
         web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>(
@@ -305,7 +327,8 @@ struct WebVideoView::Session : QObject
         if (path.endsWith(".m4s") || path.endsWith(".ts")
             || (!hls && !path.endsWith(".mp4") && !mime.startsWith("video/mp4")))
             return;
-        const auto id = key(source, url);
+        // 同一集停止后立即继续，新请求不能被前一轮尚未发布的候选去重。
+        const auto id = key(source, url, requestAttempt);
         if (pending.contains(id) || (!hls && children.contains(id)))
             return;
         pending.insert(id);
@@ -346,7 +369,7 @@ struct WebVideoView::Session : QObject
     {
         const auto source = c["source"].toString();
         const QUrl url(c["url"].toString());
-        const auto id = key(source, c["url"].toString());
+        const auto id = key(source, c["url"].toString(), c["attempt"].toInt());
         pending.remove(id);
         QVariantList heights;
         QStringList languages;
@@ -359,7 +382,7 @@ struct WebVideoView::Session : QObject
         auto child = [&](const QString &ref, bool playlist = false) {
             if (ref.isEmpty())
                 return;
-            const auto sub = key(source, url.resolved(QUrl(ref)).toString(QUrl::FullyEncoded));
+            const auto sub = key(source, url.resolved(QUrl(ref)).toString(QUrl::FullyEncoded), c["attempt"].toInt());
             children.insert(sub);
             if (playlist && sub != id)
                 masters.insert(sub, id);
@@ -402,7 +425,7 @@ struct WebVideoView::Session : QObject
                 if (!c["restricted"].toString().isEmpty())
                     entry["restricted"] = c["restricted"];
             } else {
-                emit view->metadataChanged(source, parent.section('\n', 1), duration,
+                emit view->metadataChanged(source, parent.section('\n', 1, 1), duration,
                                            c["restricted"].toString(), c["attempt"].toInt());
             }
             return;
@@ -412,7 +435,7 @@ struct WebVideoView::Session : QObject
 
     void publish(QVariantMap c)
     {
-        const auto id = key(c["source"].toString(), c["url"].toString());
+        const auto id = key(c["source"].toString(), c["url"].toString(), c["attempt"].toInt());
         if (waiting.contains(id))
             return;
         waiting.insert(id, c);
@@ -510,6 +533,8 @@ void WebVideoView::openEpisode(int attempt, const QString &page, const QString &
     s->attempt = attempt;
     s->expected = href;
     s->opening = true;
+    s->navigation = 0;
+    s->documentReady = false;
     s->arrived = false;
     if (FAILED(s->web->Navigate(href.toStdWString().c_str())))
         emit interrupted(attempt);
@@ -527,7 +552,7 @@ void WebVideoView::releaseEpisode()
 
 void WebVideoView::sampleEpisode(int attempt)
 {
-    if (m_session && m_session->attempt == attempt && m_session->arrived)
+    if (m_session && m_session->attempt == attempt && m_session->arrived && m_session->documentReady)
         readPage(attempt);
 }
 
@@ -575,12 +600,14 @@ void WebVideoView::discardPending(const QString &source, const QString &url)
         s->pending.clear();
         s->waiting.clear();
     } else {
-        const auto id = key(source, url);
-        s->revisions[id] = ++s->serial;
+        for (int attempt : {0, s->attempt}) {
+            const auto id = key(source, url, attempt);
+            s->revisions[id] = ++s->serial;
+            s->pending.remove(id);
+            s->waiting.remove(id);
+        }
         if (auto it = s->requests.find(url); it != s->requests.end() && it->source == source)
             it->source.clear();
-        s->pending.remove(id);
-        s->waiting.remove(id);
     }
 }
 

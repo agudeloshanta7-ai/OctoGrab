@@ -53,10 +53,15 @@
     const episode = Number(/^(?:第\s*(\d{1,4})\s*集|(?:ep\.?|episode)?\s*(\d{1,4}))$/i.exec(text)?.slice(1).find(Boolean) || 0)
     const videos = [...(article?.querySelectorAll('[itemprop="video"] video') || [])].filter(visible)
     const player = videos.length === 1 ? videos[0] : null
-    const links = player?.closest('[itemprop="video"]')?.querySelectorAll('[itemprop="contentUrl"]')
-    const declared = links?.length === 1 ? links[0].href || links[0].content : ""
+    const sources = videos.map(video => {
+        const links = video.closest('[itemprop="video"]').querySelectorAll('[itemprop="contentUrl"]')
+        return links.length === 1 ? links[0].href || links[0].content : ""
+    })
     const playback = {
-        page: location.href, episode, players: videos.length, declared,
+        page: location.href, episode, players: videos.length, sources, declared: sources[0],
+        needsPlay: (player?.paused && !player.readyState && !player.autoplay) ||
+            (!videos.length && [...document.querySelectorAll('main button,main [role="button"]')]
+                .some(n => visible(n) && /^(点击|继续|开始)?播放(正片)?$|^play$/i.test(clean(n.innerText)))),
         login: [...document.querySelectorAll('input[type=password],input[autocomplete="one-time-code"]')].some(visible),
         src: player?.currentSrc, ready: player?.readyState, duration: player?.duration
     }

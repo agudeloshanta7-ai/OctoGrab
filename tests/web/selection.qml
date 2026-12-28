@@ -121,6 +121,44 @@ TestCase {
         pane.shutdown()
     }
 
+    function test_navigation() {
+        const host = createTemporaryObject(fixture, this, {width:1100})
+        const pane = host.pane
+        pane.present(site.url + "guard", "")
+        tryCompare(site, "loaded", "guard", 8000)
+        findChild(pane, "episodesTab").click()
+        tryVerify(() => pane.episodes.available.length === 4)
+        pane.episodes.selectAll(true)
+        findChild(pane, "acquireEpisodes").click()
+        const a = pane.acquisition
+        tryCompare(site, "loaded", "empty")
+        tryCompare(a, "paused", true)
+        compare(a.target.number, 1)
+        a.skip()
+        tryCompare(site, "loaded", "login")
+        tryCompare(a, "paused", true)
+        compare(a.target.number, 2)
+        a.skip()
+        tryCompare(site, "loaded", "empty")
+        compare(a.state, "running")
+        pane.visit(site.url + "guard")
+        tryCompare(site, "loaded", "guard")
+        compare(a.state, "paused")
+        compare(a.target.number, 4)
+        a.stop()
+        a.resume()
+        tryCompare(site, "loaded", "empty")
+        pane.requestClose()
+        const prompt = findChild(pane, "confirmEnd")
+        tryCompare(prompt, "visible", true)
+        prompt.accept()
+        compare(a.state, "idle")
+        compare(a.results.length, 0)
+        compare(pane.pending, 0)
+        compare(site.actions, 0)
+        compare(host.downloads, 0)
+    }
+
     function cleanupTestCase() {
         Qt.styleHints.colorScheme = Qt.ColorScheme.Unknown
         tryVerify(() => site.profilesReleased(), 8000)

@@ -100,6 +100,8 @@ Rectangle {
 
     // 以来源页和媒体地址去重。再次播放可刷新临时会话信息，保留用户修改。
     function discover(candidate) {
+        if (candidate.attempt)
+            acquisition.observe(candidate.attempt, candidate)
         const next = rows.slice()
         const i = next.findIndex(r => r.media.source === candidate.source && r.media.url === candidate.url)
         const other = (candidate.duration > 0 && candidate.duration < 30)
@@ -278,10 +280,7 @@ Rectangle {
             info.active = current.length === 1 && current[0].href === info.page ? current[0].number : 0
             a.sample(token, info)
         }
-        onDiscovered: candidate => {
-            root.acquisition.observe(candidate.attempt, candidate)
-            root.discover(candidate)
-        }
+        onDiscovered: candidate => root.discover(candidate)
         onEpisodesRead: (page, site, show, groups) => root.episodes.read(page, show, groups, site)
         onMetadataChanged: (source, url, duration, restricted, attempt) => {
             const i = root.rows.findIndex(r => r.media.source === source && r.media.url === url)
@@ -294,7 +293,6 @@ Rectangle {
                 duration: duration > 0 ? duration : media.duration,
                 restricted: restricted || media.restricted
             })
-            root.acquisition.observe(attempt, updated)
             root.discover(updated)
         }
         onFullScreenChanged: {

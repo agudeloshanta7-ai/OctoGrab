@@ -14,6 +14,9 @@ from fixture import Site, make_media
 class LinkedSite(Site):
     def page(self, episode):
         html = super().page(episode)
+        if episode == 2:
+            audio = self.sources[2]["url"].rsplit("/", 1)[0] + "/audio.m3u8"
+            html += f"<script>fetch('{audio}')</script>".encode()
         if episode == 4 and self.gate:
             # Simulate the user's play gesture only after the drawer is reopened.
             html += b"""<script>
@@ -26,6 +29,14 @@ class LinkedSite(Site):
 
 with tempfile.TemporaryDirectory() as folder:
     media = make_media(Path(folder))
+    master = media[2]
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                    "anullsrc=sample_rate=44100", "-t", "10", "-c:a", "aac", "-f", "hls",
+                    "-hls_playlist_type", "vod", "audio.m3u8"], cwd=master.parent, check=True, timeout=30)
+    playlist = master.read_text().replace("#EXTM3U\n", '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,'
+        'GROUP-ID="sound",NAME="中文",LANGUAGE="zh",URI="audio.m3u8"\n')
+    master.write_text(playlist.replace("#EXT-X-STREAM-INF:", '#EXT-X-STREAM-INF:AUDIO="sound",'),
+                      encoding="utf-8", newline="\n")
     for case in ("linked-fold", "linked-gate"):
         with LinkedSite(media, case) as site:
             numbers = [1, 2, 4, 5, 6, 7, 8, 9, 10]

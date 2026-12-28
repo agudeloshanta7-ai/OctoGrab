@@ -55,6 +55,17 @@ class Site : public QTcpServer
             loaded = mode;
             emit changed();
             return;
+        } else if (path == "/guard") {
+            body = R"(<meta charset="utf-8"><nav aria-label="选集">
+                <a href="/redirect">第 1 集</a><a href="/login">第 2 集</a>
+                <a href="/empty">第 4 集</a><a href="/action">第 5 集</a>
+                </nav><script>fetch('/ready/guard')</script>)";
+        } else if (path == "/redirect") {
+            socket->write("HTTP/1.1 302 Found\r\nLocation: /empty\r\nConnection: close\r\n\r\n");
+            socket->disconnectFromHost();
+            return;
+        } else if (path == "/login") {
+            body = "<input type=password><script>fetch('/ready/login')</script>";
         } else if (path == "/empty") {
             body = "<script>fetch('/ready/empty')</script>";
         } else if (path.startsWith("/ready/")) {

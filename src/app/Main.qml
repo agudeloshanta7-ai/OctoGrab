@@ -490,6 +490,9 @@ Window {
             text: qsTr("网页视频嗅探 · %1").arg(web.notice)
             color: Theme.accentFg
             font.pixelSize: Theme.fontSizeMeta
+            font.contextFontMerging: true
+            lineHeightMode: Text.FixedHeight
+            lineHeight: Theme.lineHeightMeta
         }
         Text {
             id: noticeLabel
