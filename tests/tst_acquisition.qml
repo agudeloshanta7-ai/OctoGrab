@@ -29,6 +29,52 @@ TestCase {
         a.sample(id, info)
     }
 
+    function test_manualSubmissionSharesCandidateAcrossReviews() {
+        const a = start([1,2])
+        play(a, "one")
+        a.markQueued("one")
+        a.markQueued("two")
+        play(a, "two")
+        compare(a.accepted, 2)
+        compare(a.ready.length, 0)
+        a.reset()
+        a.start("https://site/show", "选集", [{number:2, href:"https://site/2"}])
+        play(a, "two")
+        compare(a.accepted, 1)
+    }
+
+    function test_submitOnlyAcceptedEpisodesOnce() {
+        const a = start([1,2,4,5,6,7,8,9,10])
+        while (a.running) {
+            if (a.target.number === 7) {
+                a.sample(a.token, {page:a.target.href, active:7, episode:7})
+                a.timeout(a.token)
+            } else {
+                play(a, "video" + a.target.number)
+            }
+        }
+        const tasks = []
+        function accept(r) {
+            tasks.push(r.match.url)
+            return ""
+        }
+        a.submit(r => r.row.number === 4 ? "队列不可用" : accept(r))
+        compare(a.results[2].error, "队列不可用")
+        compare(a.ready.length, 1)
+        a.submit(accept)
+        a.submit(accept)
+        compare(tasks, ["video1","video2","video5","video6","video8","video9","video10","video4"])
+        a.retry(0)
+        compare(a.state, "done")
+        a.retry(5)
+        play(a, "video7")
+        a.submit(accept)
+        compare(tasks.length, 9)
+        compare(tasks[8], "video7")
+        compare(a.visits.length, 10)
+        compare(a.accepted, 9)
+    }
+
     function test_reviewSamePage() {
         const a = createTemporaryObject(fixture, this)
         const source = "https://site/show"

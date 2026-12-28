@@ -11,8 +11,10 @@ ColumnLayout {
     readonly property bool done: acquisition.state === "done"
     property int reviewIndex: -1
     readonly property var review: done ? acquisition.results[reviewIndex] : null
+    onReviewChanged: if (review?.status === "queued") reviewIndex = -1
     signal previewRequested(var media)
     signal discardRequested()
+    signal submitRequested()
     onDoneChanged: if (!done) reviewIndex = -1
     readonly property bool samePage: selection.selected.every(r => !r.href)
     readonly property bool supported: samePage || selection.selected.every(r => !!r.href)
@@ -158,8 +160,9 @@ ColumnLayout {
             visible: panel.done
             wrapMode: Text.Wrap
             color: Theme.accentFg
-            text: qsTr("%1 集可提交，%2 集待处理").arg(panel.acquisition.ready.length)
-                    .arg(panel.acquisition.batch.length - panel.acquisition.ready.length)
+            text: (panel.acquisition.accepted ? qsTr("%1 集已加入，").arg(panel.acquisition.accepted) : "")
+                + qsTr("%1 集可提交，%2 集待处理").arg(panel.acquisition.ready.length)
+                    .arg(panel.acquisition.batch.length - panel.acquisition.accepted - panel.acquisition.ready.length)
         }
         Button {
             objectName: "resumeEpisodes"
@@ -204,18 +207,29 @@ ColumnLayout {
             }
             Label {
                 Layout.fillWidth: false
-                text: ({matched:qsTr("已匹配"), review:qsTr("待核对"), timeout:qsTr("获取失败"),
+                color: line.result?.error ? Theme.dangerFg : Theme.fgDefault
+                text: line.result?.error ? qsTr("未加入") :
+                      ({queued:qsTr("已加入队列"), matched:qsTr("已匹配"), review:qsTr("待核对"), timeout:qsTr("获取失败"),
                         skipped:qsTr("已跳过")})[line.result?.status] || (line.ListView.isCurrentItem
                             ? (panel.acquisition.paused ? qsTr("待接管") : panel.acquisition.running ? qsTr("获取中") : qsTr("已停止"))
                             : qsTr("待获取"))
             }
             Button {
                 objectName: "review" + (line.item?.number ?? "")
-                visible: panel.done
+                visible: panel.done && line.result?.status !== "queued"
                 text: qsTr("核对")
                 onClicked: panel.reviewIndex = line.index
             }
         }
+    }
+    Button {
+        objectName: "submitEpisodes"
+        Layout.fillWidth: true
+        visible: panel.done && !panel.review
+        enabled: panel.acquisition.ready.length > 0
+        role: Button.Primary
+        text: qsTr("加入 %1 集").arg(panel.acquisition.ready.length)
+        onClicked: panel.submitRequested()
     }
     RowLayout {
         visible: !!panel.review
@@ -244,7 +258,7 @@ ColumnLayout {
         text: panel.review?.row.name || ""
         placeholderText: panel.review?.row.title || qsTr("填写保存标题")
         onTextEdited: {
-            const index = panel.selection.rows.indexOf(panel.selection.selected[panel.reviewIndex])
+            const index = panel.selection.rows.findIndex(r => !r.unavailable && r.number === panel.review.row.number)
             panel.acquisition.rename(panel.reviewIndex, text)
             if (index >= 0)
                 panel.selection.edit(index, {name:text})
@@ -267,10 +281,11 @@ ColumnLayout {
     Label {
         visible: !!panel.review
         wrapMode: Text.Wrap
-        color: panel.review?.match ? Theme.fgMuted : Theme.dangerFg
+        color: panel.review?.match && !panel.review.error ? Theme.fgMuted : Theme.dangerFg
         text: {
             const r = panel.review
             if (!r) return ""
+            if (r.error) return r.error
             if (r.match)
                 return r.manual ? qsTr("已手动选定") : r.match.protocol === "HLS"
                     ? qsTr("集号一致，唯一已加载清单与播放器时长相符")
@@ -319,7 +334,8 @@ ColumnLayout {
                 Button {
                     objectName: "chooseCandidate" + option.index
                     enabled: !option.media.restricted && !option.conflict
-                    text: option.selected ? qsTr("取消采用") : qsTr("采用此项")
+                    text: panel.acquisition.queuedUrls.includes(option.media.url) ? qsTr("关联已入队项")
+                        : option.selected ? qsTr("取消采用") : qsTr("采用此项")
                     role: option.selected ? Button.Default : Button.Primary
                     onClicked: {
                         if (option.selected)

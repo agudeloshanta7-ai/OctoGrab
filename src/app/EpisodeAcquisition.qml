@@ -7,7 +7,7 @@ QtObject {
     readonly property bool running: state === "running"
     readonly property bool paused: state === "paused"
     readonly property string hint: paused ? qsTr("第 %1 集待接管").arg(target?.number)
-        : state === "done" ? qsTr("获取完成，待确认")
+        : state === "done" ? (accepted === batch.length ? qsTr("已加入队列") : qsTr("获取完成，待确认"))
         : state === "stopped" ? qsTr("获取已停止") : ""
     property string originPage
     property string show
@@ -19,20 +19,50 @@ QtObject {
     property var batch: []
     property var results: []
     property int retryIndex: -1
-    readonly property var ready: results.filter((r,i) => !!r.match && i !== retryIndex)
+    readonly property int accepted: results.filter(r => r.status === "queued").length
+    readonly property var ready: results.filter((r,i) => !!r.match && r.status !== "queued" && i !== retryIndex)
+
+    // 会话内两种入口共享，返回选集清除本批结果时仍保留。
+    property var queuedUrls: []
+    signal episodeQueued(int number)
+
+    function markQueued(url) {
+        if (!queuedUrls.includes(url))
+            queuedUrls = queuedUrls.concat(url)
+        const index = results.findIndex(r => r.match?.url === url && r.status !== "queued")
+        if (index >= 0 && index !== retryIndex) {
+            update(index, {status:"queued", error:""})
+            episodeQueued(results[index].row.number)
+        }
+    }
+
+    function submit(enqueue) {
+        if (state !== "done")
+            return
+        for (const r of ready) {
+            const index = results.indexOf(r)
+            const error = enqueue(r)
+            if (error)
+                update(index, {error})
+            else
+                markQueued(r.match.url)
+        }
+    }
 
     function rename(index, name) {
         update(index, {row:Object.assign({}, results[index].row, {name})})
     }
 
     function retry(index) {
-        if (state !== "done" || !results[index])
+        if (state !== "done" || !results[index] || results[index].status === "queued")
             return
         retryIndex = index
         next()
     }
 
     function update(index, patch) {
+        if (results[index]?.status === "queued")
+            return
         const copy = results.slice()
         copy[index] = Object.assign({}, copy[index], patch)
         results = copy
@@ -44,14 +74,16 @@ QtObject {
 
     function choose(index, url) {
         const match = results[index]?.candidates.find(c => c.url === url)
-        if (state !== "done" || !match || match.restricted || conflict(index, url))
+        if (state !== "done" || results[index]?.status === "queued" || !match || match.restricted || conflict(index, url))
             return false
-        update(index, {match, status:"matched", manual:true, language:"", reason:""})
+        update(index, {match, status:"matched", manual:true, language:"", reason:"", error:""})
+        if (queuedUrls.includes(url))
+            markQueued(url)
         return true
     }
 
     function unchoose(index) {
-        update(index, {match:null, status:"review", manual:false, language:""})
+        update(index, {match:null, status:"review", manual:false, language:"", error:""})
     }
 
     function setLanguage(index, language) {
@@ -188,7 +220,7 @@ QtObject {
         if (r.match?.url === next.url) {
             patch.match = next.restricted ? null : next
             if (next.restricted)
-                Object.assign(patch, {status:"review", manual:false, reason:next.restricted, language:""})
+                Object.assign(patch, {status:"review", manual:false, reason:next.restricted, language:"", error:""})
         }
         update(index, patch)
     }
@@ -256,6 +288,8 @@ QtObject {
         } else {
             results = results.concat(result)
         }
+        if (match && queuedUrls.includes(match.url))
+            markQueued(match.url)
         next()
     }
 }

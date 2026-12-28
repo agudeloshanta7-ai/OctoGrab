@@ -26,8 +26,12 @@ TestCase {
         property int formatContainerIndex: 0
         property int formatCodecIndex: 0
         property int formatAudioIndex: 0
-        property int downloads: 0
-        function downloadWebVideo() { ++downloads; return "" }
+        property var tasks: []
+        readonly property int downloads: tasks.length
+        function downloadWebVideo(media, type, quality, container, codec, audio, language, key) {
+            tasks = tasks.concat({url:media.url, title:media.title, quality, language, key})
+            return ""
+        }
         WebDrawer {
             id: drawer
             anchors.fill: parent
@@ -43,6 +47,8 @@ TestCase {
 
     function test_fold() {
         drawer.expand()
+        host.requestActivate()
+        tryCompare(host, "active", true)
         const pane = drawer.item
         pane.present(config.home, "")
         tryVerify(() => {
@@ -73,7 +79,7 @@ TestCase {
         tryVerify(() => a.paused || a.state === "done", 75000)
         compare(a.state, "done")
         verify(toggle.text.includes("待确认"))
-        verify(toggle.activeFocus)
+        verify(toggle.activeFocus, "active=" + host.active + ", focus=" + host.activeFocusItem + ", toggle=" + toggle.focus)
         compare(a.results.map(r => r.match?.url ?? ""), config.urls)
         for (let i = 0; i < config.urls.length; ++i)
             compare(a.results[i].status, config.urls[i] ? "matched" : "review")
@@ -86,6 +92,38 @@ TestCase {
         compare(host.qualityTierIndex, 0)
         toggle.click()
         compare(pane.pending, 9)
+        if (config.current || config.case === "linked-fold") {
+            const join = findChild(pane, "submitEpisodes")
+            verify(!!join)
+            const partial = !config.current
+            if (partial)
+                a.unchoose(5)
+            a.rename(1, "重逢")
+            a.setLanguage(1, "zh")
+            findChild(pane, "webQuality").currentIndex = 1
+            const first = pane.rows.findIndex(r => r.media.url === config.urls[0])
+            pane.change(first, {checked:true})
+            pane.updateResource({url:"other", source:"other"})
+            pane.change(pane.rows.length - 1, {checked:true})
+            compare(join.text, partial ? "加入 8 集" : "加入 9 集")
+            join.click()
+            compare(host.tasks.map(t => t.url), config.urls.filter((_,i) => !partial || i !== 5))
+            compare(host.tasks[1].title, "重逢")
+            compare(host.tasks[1].language, "zh")
+            compare(host.tasks[1].quality, 1)
+            compare(pane.chosen, 1)
+            compare(pane.episodes.pending, partial ? 1 : 0)
+            verify(!!pane.submit(first))
+            if (partial) {
+                verify(a.choose(5, config.urls[5]))
+                compare(join.text, "加入 1 集")
+                join.click()
+                compare(host.tasks[8].url, config.urls[5])
+            }
+            compare(host.downloads, 9)
+            compare(pane.pending, 1)
+            verify(!join.enabled)
+        }
         if (config.seven) {
             host.width = 620
             tryVerify(() => pane.compact && pane.panelWidth > 0)

@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as folder:
             review = [4, 5, 6, 7, 8] if site.faults else [8] if site.stale or site.rebuilt else []
             if site.review:
                 review = [7]
-            config = dict(home=site.home, gate=site.gate, current=site.current,
+            config = dict(home=site.home, gate=site.gate, current=site.current, case=case,
                           seven=site.origin + site.sources[7]["url"] if site.review else "",
                           tool=str(Path(os.environ["LOCALAPPDATA"]) / "OctoGrab/OctoGrab/backends/ffmpeg/ffmpeg.exe"),
                           urls=["" if n in review else site.origin + site.sources[n]["url"] for n in numbers])

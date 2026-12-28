@@ -68,6 +68,15 @@ Rectangle {
     readonly property int pending: chosen + episodes.pending
     readonly property EpisodeSelection episodes: EpisodeSelection {}
     readonly property EpisodeAcquisition acquisition: EpisodeAcquisition {
+        onEpisodeQueued: number => {
+            const index = root.episodes.rows.findIndex(r => !r.unavailable && r.number === number)
+            if (index >= 0)
+                root.episodes.edit(index, {checked:false})
+        }
+        onQueuedUrlsChanged: {
+            root.rows = root.rows.map(r => !r.queued && queuedUrls.includes(r.media.url)
+                ? Object.assign({}, r, {checked:false, queued:true}) : r)
+        }
         onResultsChanged: {
             if (!root.selecting || !root.previewMedia)
                 return
@@ -146,7 +155,8 @@ Rectangle {
         const i = next.findIndex(r => r.media.source === candidate.source && r.media.url === candidate.url)
         const other = (candidate.duration > 0 && candidate.duration < 30)
                       || /\/(ads?|preroll|preview)\//i.test(candidate.url)
-        const entry = {media: candidate, other: other, checked: false, name: "", language: "", queued: false}
+        const entry = {media: candidate, other: other, checked: false, name: "", language: "",
+                       queued: acquisition.queuedUrls.includes(candidate.url)}
         if (i < 0)
             next.push(entry)
         else
@@ -158,7 +168,7 @@ Rectangle {
     }
 
     function available(r) {
-        return (!r.queued || (!!replaceKey && original.url === r.media.url)) && !r.media.restricted
+        return !!r && (!r.queued || (!!replaceKey && original.url === r.media.url)) && !r.media.restricted
     }
 
     function change(i, patch) {
@@ -171,17 +181,28 @@ Rectangle {
         return r.name || r.media.title || r.media.domain
     }
 
+    function enqueue(media, title, language, key) {
+        const data = Object.assign({}, media, {title})
+        return session.downloadWebVideo(data, kind.currentIndex, quality.currentIndex,
+                    container.currentIndex, codec.currentIndex, audio.currentIndex, language, key)
+    }
+
+    function submitEpisodes() {
+        if (!selecting || replaceKey)
+            return
+        acquisition.submit(r => enqueue(r.match, r.row.name?.trim() || r.row.title
+            || qsTr("%1 第 %2 集").arg(acquisition.show).arg(r.row.number).trim(), r.language, ""))
+    }
+
     function submit(i) {
         const r = rows[i]
         if (!available(r))
             return qsTr("该资源当前不可下载")
-        const data = Object.assign({}, r.media, {title: caption(r)})
-        const error = session.downloadWebVideo(data, kind.currentIndex, quality.currentIndex,
-                    container.currentIndex, codec.currentIndex, audio.currentIndex, r.language, replaceKey)
+        const error = enqueue(r.media, caption(r), r.language, replaceKey)
         if (error)
             return error
         replaceKey = ""
-        change(i, {checked: false, queued: true})
+        acquisition.markQueued(r.media.url)
         return ""
     }
 
@@ -489,6 +510,7 @@ Rectangle {
             anchors.topMargin: head.height
             visible: root.selecting && !preview.visible && !root.reviewOptions
             onPreviewRequested: media => root.openPreview(media)
+            onSubmitRequested: root.submitEpisodes()
             onDiscardRequested: discard.open()
             selection: root.episodes
             acquisition: root.acquisition
