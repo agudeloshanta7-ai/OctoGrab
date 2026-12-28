@@ -106,6 +106,37 @@ TestCase {
         compare(a.visits.length, 1)
     }
 
+    function test_lateSelectionAfterRetry() {
+        const a = createTemporaryObject(fixture, this)
+        const source = "https://site/show"
+        a.start(source, "选集", [{number:4, href:""}])
+        const stale = a.token
+        a.stop()
+        a.resume()
+        const id = a.token
+        const media = {source, url:"four", protocol:"MP4"}
+        const info = {page:source, active:2, episode:4, players:1, ready:3,
+                      declared:"four", src:"four"}
+        a.sample(id, {page:source, initial:true, clicked:true, active:2, src:"two"})
+        a.observe(stale, media)
+        a.sample(id, info)
+        a.sample(id, info)
+        compare(a.state, "running")
+        info.active = 4
+        a.sample(id, info)
+        a.sample(id, info)
+        compare(a.results.length, 0)
+        a.observe(id, media)
+        a.sample(id, info)
+        a.sample(stale, {page:"https://site/other"})
+        a.sample(id, info)
+        compare(a.results[0].match.url, "four")
+        a.reset()
+        a.observe(id, media)
+        a.sample(id, info)
+        compare(a.results.length, 0)
+    }
+
     function test_samePageTakeoverAndReview() {
         const a = createTemporaryObject(fixture, this)
         const source = "https://site/show"

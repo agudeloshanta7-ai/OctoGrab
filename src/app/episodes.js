@@ -61,7 +61,7 @@
         return links.length === 1 ? links[0].href || links[0].content : ""
     })
     const playback = {
-        page: location.href, episode, players: videos.length, sources, declared: sources[0],
+        page: location.href, show, episode, players: videos.length, sources, declared: sources[0],
         needsPlay: (player?.paused && !player.readyState && !player.autoplay) ||
             (!videos.length && [...document.querySelectorAll('main button,main [role="button"]')]
                 .some(n => visible(n) && /^(点击|继续|开始)?播放(正片)?$|^play$/i.test(clean(n.innerText)))),

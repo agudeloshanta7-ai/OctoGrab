@@ -233,12 +233,12 @@ struct WebVideoView::Session : QObject
                     LPWSTR text = nullptr;
                     w->get_Source(&text);
                     self->view->m_address = take(text);
-                    const bool fragment = self->samePage && self->arrived
+                    const bool originalPage = self->samePage
                         && self->view->m_address.section('#', 0, 0) == self->expected.section('#', 0, 0);
-                    if (!fragment)
+                    if (!originalPage || !self->arrived)
                         ++self->episodeRead;
                     if (self->attempt) {
-                        self->arrived = fragment || self->view->m_address == self->expected;
+                        self->arrived = originalPage || self->view->m_address == self->expected;
                         if (!self->arrived)
                             emit self->view->interrupted(self->attempt);
                     }
@@ -550,15 +550,21 @@ void WebVideoView::switchEpisode(int attempt, const QString &page, const QString
                                  int number, const QString &show)
 {
     auto *s = m_session;
-    if (!s || !s->web || !s->watching || !webUrl(page)
-        || page.section('#', 0, 0) != m_address.section('#', 0, 0)) {
+    if (!s || !s->web || !s->watching || !webUrl(page)) {
         emit interrupted(attempt);
         return;
     }
     s->attempt = attempt;
     s->expected = page;
-    s->samePage = s->arrived = true;
+    // 离页时也登记本次尝试，用户返回原页面后只采样，不补点。
+    ++s->episodeRead;
+    s->samePage = true;
     s->opening = s->documentReady = false;
+    s->arrived = page.section('#', 0, 0) == m_address.section('#', 0, 0);
+    if (!s->arrived) {
+        emit interrupted(attempt);
+        return;
+    }
     readPage(attempt, {{"page", page.section('#', 0, 0)}, {"label", label},
                        {"number", number}, {"show", show}});
 }

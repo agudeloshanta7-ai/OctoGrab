@@ -56,10 +56,11 @@ class Site : public QTcpServer
             emit changed();
             return;
         } else if (path == "/buttons") {
-            body = R"html(<meta charset="utf-8"><nav aria-label="选集">
+            body = R"html(<meta charset="utf-8"><h1>示例剧</h1><nav aria-label="选集">
                 <button>第 1 集</button><button>第 2 集</button>
                 <button>第 4 集</button><button>第 5 集</button></nav>
                 <nav aria-label="选集 另一季"><button>第 1 集</button></nav>
+                <article hidden itemtype="https:&#47;&#47;schema.org/TVEpisode"><h2 itemprop="episodeNumber">1</h2></article>
                 <script>
                 const [one,two,four,five] = document.querySelectorAll("button")
                 document.addEventListener("click", e => {
@@ -69,7 +70,12 @@ class Site : public QTcpServer
                     five.after(five.cloneNode(true))
                     fetch("/ready/changed")
                 })
-                fetch("/ready/buttons")
+                if (location.hash) {
+                    if (location.hash.slice(1) === "other") document.querySelector("h1").innerText = "另一部剧"
+                    one.setAttribute("aria-current", "true")
+                    document.querySelector("article").hidden = false
+                }
+                fetch("/ready/" + (location.hash.slice(1) || "buttons"))
                 </script>)html";
         } else if (path == "/guard") {
             body = R"(<meta charset="utf-8"><nav aria-label="选集">

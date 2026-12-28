@@ -121,7 +121,9 @@ QtObject {
             return
         const here = samePage ? info.page.split("#")[0] === originPage.split("#")[0]
                               : info.page === target.href
-        if (!here || info.login) {
+        if (!here || info.login || (samePage && show && info.show !== show)) {
+            if (samePage)
+                candidates = []
             pause(id)
             return
         }
